@@ -9582,14 +9582,12 @@ def main() -> int:
 
     check_remote_execution_guard()
 
-    # Bound the whole run (#190). Armed here rather than around a specific phase
-    # because the phases that bound themselves are not the problem — the hazard
-    # is a wait nobody has thought to bound yet, and only a budget over the run
-    # as a whole covers those. Idempotent, so the remote_validation wrapper
-    # arming it first simply wins.
-    from cpv_watchdog import arm as _arm_watchdog  # noqa: PLC0415
-
-    _arm_watchdog()
+    # NOTE (#190, TRDD-IZ4GB2KF): the wall-clock watchdog is NOT armed here.
+    # main() is called in-process by tests and by remote_validation.py, and an
+    # arm inside main() leaked a live 1800s timer into the pytest suite that
+    # later killed it with os._exit(124). The arm lives at the process entry
+    # points only: the __main__ block below (via _run_cli) and
+    # remote_validation.py main() itself.
 
     from cpv_validation_common import launcher_epilog
 
@@ -10067,5 +10065,22 @@ def main() -> int:
     return report.exit_code
 
 
+def _run_cli() -> int:
+    """Process entry point: arm the wall-clock watchdog, then run main().
+
+    Armed at the process entry point (TRDD-IZ4GB2KF), NOT inside main(),
+    because main() is called in-process by tests and the launcher: an arm
+    there leaked a live timer into every caller. remote_validation.py arms
+    itself at its own entry BEFORE importing and calling main(), so the
+    launcher path keeps its bound; a process reaches at most one arm site
+    and arm() is idempotent either way.
+    """
+    from cpv_watchdog import arm as _arm_watchdog  # noqa: PLC0415
+
+    _arm_watchdog()
+
+    return main()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_run_cli())

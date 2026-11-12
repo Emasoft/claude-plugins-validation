@@ -65,6 +65,7 @@ _lock = threading.Lock()
 _current_phase: str | None = None
 _phase_started_at: float = 0.0
 _armed = False
+_timer: threading.Timer | None = None
 
 
 def note_phase_start(name: str) -> None:
@@ -212,18 +213,43 @@ def arm(budget_s: float | None = None) -> bool:
     a single interpreter (the ``plugin`` subcommand also runs under the test
     suite in-process); a second timer would fire early on an unrelated run.
     """
-    global _armed
+    global _armed, _timer
     with _lock:
         if _armed:
             return False
         _armed = True
-
-    budget = resolve_budget_s() if budget_s is None else budget_s
-    started_at = time.monotonic()
-
-    timer = threading.Timer(budget, _fire, args=(budget, started_at))
-    # Daemon so a run that finishes normally is never held open by the pending
-    # timer — the whole point is to bound a hang, not to add one.
-    timer.daemon = True
-    timer.start()
+        budget = resolve_budget_s() if budget_s is None else budget_s
+        started_at = time.monotonic()
+        # The handle MUST be stored module-globally, not dropped as a local: a
+        # dropped handle can never be cancelled, so every in-process caller of
+        # main() (tests, the launcher) leaked a live 1800s timer that eventually
+        # killed the whole pytest suite with os._exit(124) (TRDD-IZ4GB2KF).
+        # Constructed, published to _timer, and started ALL inside the lock —
+        # an arm racing _reset() must never leave a live untracked timer:
+        # if _reset ran between start() and the publish, the started timer
+        # would be untracked and uncancellable for the rest of the process.
+        timer = threading.Timer(budget, _fire, args=(budget, started_at))
+        # Daemon so a run that finishes normally is never held open by the pending
+        # timer — the whole point is to bound a hang, not to add one.
+        timer.daemon = True
+        _timer = timer
+        timer.start()
     return True
+
+def _reset() -> None:
+    """Cancel the armed timer and clear the armed flag.
+
+    Private on purpose — test-isolation helper. Tests that import this module
+    and call vp.main() in-process need a way to undo an arm without leaking a
+    live timer into the rest of the pytest suite, but no production path may
+    ever cancel the budget once armed: a guard the process can switch off is a
+    guard an attacker can switch off. Underscore-private is a convention, not
+    a reachability guarantee; the boundary is enforced by review, not by the
+    name.
+    """
+    global _armed, _timer
+    with _lock:
+        if _timer is not None:
+            _timer.cancel()
+        _armed = False
+        _timer = None

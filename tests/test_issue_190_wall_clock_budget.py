@@ -214,9 +214,9 @@ def test_phase_start_is_recorded_even_with_progress_disabled(monkeypatch):
 
 def test_arm_is_idempotent():
     """A second arm must not start a second timer that would fire early."""
-    cpv_watchdog._armed = False
+    cpv_watchdog._reset()
     try:
         assert cpv_watchdog.arm(budget_s=3600.0) is True
         assert cpv_watchdog.arm(budget_s=3600.0) is False
     finally:
-        cpv_watchdog._armed = False
+        cpv_watchdog._reset()
