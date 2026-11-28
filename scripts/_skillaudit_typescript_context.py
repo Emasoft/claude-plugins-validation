@@ -723,6 +723,21 @@ def _is_generic_env_assignment(line: str, match: str) -> bool:
     return bool(_GENERIC_ENV_ASSIGN_RE.search(line) or _GENERIC_ENV_ASSIGN_RE.search(match))
 
 
+# One complete quoted string literal on its own line, optionally followed by ``,`` / ``+`` (an element of a string
+# array, or a piece of a ``+`` chain). Group 1 = single-quoted contents, group 2 = double-quoted contents.
+_WHOLE_LINE_QUOTED_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*(?:'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\")\s*[,+]*\s*$"
+)
+_REQUIRE_BINDING_PATTERN: Final[str] = (
+    r"(?:\{[^}]*\}|[A-Za-z_$][\w$]*)\s*=\s*require\s*\(\s*(?:'[^'\\\n]*'|\"[^\"\\\n]*\")\s*\)"
+)
+# ``const a = require("x")`` or a comma-joined list of such bindings, and NOTHING after the last one (no call, no
+# member access, no second statement).
+_REQUIRE_BINDINGS_ONLY_RE: Final[re.Pattern[str]] = re.compile(
+    rf"^\s*(?:const|let|var)\b\s*{_REQUIRE_BINDING_PATTERN}(?:\s*,\s*{_REQUIRE_BINDING_PATTERN})*\s*;?\s*$"
+)
+
+
 _IMPORT_LINE_RE: Final[re.Pattern[str]] = re.compile(
     r"^\s*(?:"
     r"import\b.*\bfrom\b\s*['\"`]"  # ES module import
@@ -738,15 +753,37 @@ _IMPORT_LINE_RE: Final[re.Pattern[str]] = re.compile(
 
 def _line_is_import_or_require(source_line: str) -> bool:
     """True iff ``source_line`` is a Python-style import or JS/TS
-    ``import .. from ..`` / ``const X = require(..)`` line.
+    ``import .. from ..`` / ``const X = require(..)`` line, or a quoted string
+    element holding only ``require`` bindings.
 
     SHELL_EXEC patterns like ``child_process``, ``execSync``, ``spawn``
     fire on the import line itself (``const { execSync } = require(
     'child_process');``). The import binds the function but does NOT
     invoke it — actual calls fire on separate lines and are scanned
     normally.
+
+    WHY the quoted form: a string array such as ``['const { spawn } = require("child_process"), os = require("os")',
+    …].join('\n')`` is script text for another process (``node -e``); its require line is the same binding and not a
+    call. The unwrapped content must be ONLY a comma-joined list of ``name = require("…")`` bindings: a call after
+    the require (``require("child_process").execSync(cmd)``) or any other statement keeps the line firing.
     """
-    return bool(_IMPORT_LINE_RE.match(source_line))
+    if _IMPORT_LINE_RE.match(source_line):
+        return True
+    content = _quoted_line_content(source_line)
+    return content is not None and bool(_REQUIRE_BINDINGS_ONLY_RE.match(content))
+
+
+def _quoted_line_content(line: str) -> str | None:
+    """Contents of ``line`` when it is ONE complete single- or double-quoted string literal (escapes honoured), with
+    nothing after the closing quote except an optional ``,`` / ``+``; else ``None``.
+
+    Why: such a line (an element of a string array, a piece of a ``+`` chain) holds no code of this file, only text for
+    another process. Whole-line matching is deliberate: no tokenizer that pairs quotes inside a line can tell a regex
+    literal quote from a string quote (``/'/; let id = u; x = 'y'``), so quotes are never paired across code."""
+    qm = _WHOLE_LINE_QUOTED_RE.match(line)
+    if qm is None:
+        return None
+    return qm.group(1) if qm.group(1) is not None else qm.group(2)
 
 
 _STATIC_EXEC_CALL_RE: Final[re.Pattern[str]] = re.compile(
@@ -2111,6 +2148,24 @@ def _bundled_var_literal_match(ident: str, source: str) -> re.Match[str] | None:
     return am
 
 
+_DYNAMIC_CODE_CALL_RE: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])(?:eval|Function)\s*\(")
+
+
+def _blank_string_element_lines(source: str) -> str:
+    """``source`` with every line that is ONE complete quoted string literal (see ``_quoted_line_content``) replaced
+    by spaces of the same length, so every offset still lines up with ``source``.
+
+    Why: ``'const id = look()'`` as an element of a string array that is run later with ``node -e`` is code for
+    another process, not a declaration in this file; counting it made a unique ``const id = "<literal>"`` look
+    redeclared. Only a whole-line string is blanked, and never one holding ``${`` (it may be the text of a multi-line
+    template whose ``${}`` is real code): a line holding any code (``x = 'a'; let id = u; y = 'b'``, a
+    regex literal followed by a declaration, a template) is left untouched and counts as before."""
+    return "\n".join(
+        " " * len(line) if "${" not in line and _quoted_line_content(line) is not None else line
+        for line in source.split("\n")
+    )
+
+
 def _resolve_const_string(name: str, source: str, depth: int) -> str | None:
     """Value of the file-level ``const NAME = "<string>"`` (single-quote,
     double-quote or backtick literal; a ``: string`` annotation is allowed), or
@@ -2127,10 +2182,18 @@ def _resolve_const_string(name: str, source: str, depth: int) -> str | None:
     # matches hand-written ES5, not only esbuild output, so the helper's occurrence ALLOWLIST (declaration,
     # one bare assignment, ${NAME}, plain reads) is what keeps every unprovable shape unresolved and firing.
     m: re.Match[str] | None = None
-    if len(re.findall(rf"(?<![\w$.])(?:const|let|var)\s+{ident}(?![\w$])", source)) == 1:
+    # WHY the const path counts and searches on text with the whole-line string elements blanked: a declaration
+    # spelled in a line that is only a quoted string (script text for another process) is not a declaration in this
+    # file. WHY only here and not in ``_bundled_var_literal_match``: a ``var`` can be rebound through a sloppy-mode
+    # string (``eval("NAME = x")``), so that helper must keep seeing every string mention of NAME and fail closed; a
+    # ``const`` cannot be.
+    # A file with a direct ``eval(`` or a ``Function(`` / ``new Function(`` call can run a string-array element in a
+    # nested scope, where its ``var id`` shadows the outer const: no line is discounted there (fails toward firing).
+    code = source if _DYNAMIC_CODE_CALL_RE.search(source) else _blank_string_element_lines(source)
+    if len(re.findall(rf"(?<![\w$.])(?:const|let|var)\s+{ident}(?![\w$])", code)) == 1:
         m = re.search(
             rf"(?<![\w$.])const\s+{ident}\s*(?::\s*string\s*)?=\s*{_STRING_LITERAL_PATTERN}[ \t]*(?:;|$)",
-            source,
+            code,
             re.MULTILINE,
         )
     if m is None:

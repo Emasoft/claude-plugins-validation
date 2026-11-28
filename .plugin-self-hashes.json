@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-28T19:47:44+00:00",
+  "computed_at": "2026-11-28T20:48:52+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:52df7c2437215ea42059bcef674741049b9195ff81dee7aea937f2d27a21479c",
@@ -271,7 +271,7 @@
     "scripts/_skillaudit_python_context.py": "sha256:a7e38a1b6b55731bb00ba548f35ee857c218813a71926d397054e4e5324ec54f",
     "scripts/_skillaudit_rust_context.py": "sha256:3089d7cb314aa3124c7735013a62747f787b5140ff67057c392d77c5b768ea35",
     "scripts/_skillaudit_shell_context.py": "sha256:3af34a396433190c0089fbcb6ef8280bc8b118068eaad68a3567127a972a8595",
-    "scripts/_skillaudit_typescript_context.py": "sha256:a3b5e3c0d3b504aea4fc88f0b75f6a5c3c1b5f89fe8c810d4dddb5863bd2a2bc",
+    "scripts/_skillaudit_typescript_context.py": "sha256:e49680655d870da381a8304a926d044ceee003ea07e891535ee481f4ae6496ff",
     "scripts/_skillaudit_yaml_context.py": "sha256:6ac65540af512e841433f6d0ffa323a0db8ddc1dd8a155950cf32d460c4584c1",
     "scripts/add_component.py": "sha256:060ce217689f1df5589aad57a24555710343df71a3114b866dbd4b541cad2d27",
     "scripts/add_dependencies.py": "sha256:991069ebe458d55acfa2accb50e2eb04b799699ae7f526735a8fb1257aeca45b",
@@ -2133,6 +2133,7 @@
     "tests/test_trdd_sovac6jf_forkparity_env.py": "sha256:3205aeb28869617d4254df408ed77d45893afd36638d30439e0235a1ca8b1e0d",
     "tests/test_trdd_vchylhcv_fetch_fail_closed.py": "sha256:692d5855f871b88a5ce8f4fe6d9f7d90549f25b25f256918724d676a859b8fcd",
     "tests/test_trdd_wc2gedoc_atomic_push_retry.py": "sha256:6d96bf8443c7cc7143b516ea7cc818712644610118a549f4825837a671860a49",
+    "tests/test_ts_string_array_classifier.py": "sha256:e6af1fdacc2322fef2d96eeb576fbed1c0b9d3da0e851bedea08f2af12293f28",
     "tests/test_uncovered_component_contracts.py": "sha256:8bc85dafb3c6108e549ad292c28ddc5d0b23322c79c865c09ad8f25a27a696a6",
     "tests/test_uncovered_scripts.py": "sha256:9950f4fc52dfd68489e49dc9884e54a8ef0f1e1159dd33a5846e261ca9fbff9d",
     "tests/test_untested_until_release.py": "sha256:19c1350a78d72387498a5f7a6ffa0abef208a86d28fc186af43e7d6e9f53f621",
