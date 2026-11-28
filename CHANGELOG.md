@@ -2,6 +2,24 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.31.0] - 2026-11-28
+
+### Bug Fixes
+
+- **security:** Anchor the dev/design scratch-dir exemption at the plugin root ([#298](https://github.com/Emasoft/claude-plugins-validation/issues/298))
+- **skillaudit:** Anchor the unshipped-dir skip at the scan root ([#298](https://github.com/Emasoft/claude-plugins-validation/issues/298))
+- **skillaudit:** Narrow rel_parts before indexing it (pyright MINOR)
+
+### Documentation
+
+- CLAUDE.md counts 631 test files, 148 scripts for 5.31.0
+
+### Miscellaneous Tasks
+
+- **mods:** CI-only native parity cross-check for mod module-body rules (TRDD-29QP66H2)
+- Regenerate self-hash manifests for 5.31.0
+- Regenerate self-hash manifests for 5.31.0
+
 ## [5.30.0] - 2026-11-28
 
 ### Bug Fixes
