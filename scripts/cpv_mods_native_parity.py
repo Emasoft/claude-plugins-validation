@@ -21,7 +21,8 @@ as well; a CPV value native does not give FAILS the gate.
 Modes:
   gate    (default) the CLI must be the version the manifest names; fails on a CPV-only finding and
           on a native verdict that differs from the manifest.
-  drift   any CLI version; prints every difference and exits 0. The CLI exposes no event-name list
+  drift   any CLI version; prints every difference and exits 0; when the CLI is not the release the C1 event table is
+          pinned to (EVENT_TABLE_CLAUDE_VERSION) it also prints a `::warning` annotation. The CLI exposes no event-name list
           (probed on 2.1.332: `plugin validate` and `plugin test` write no types file, which needs a
           loaded session, and the npm package ships only sdk-tools.d.ts, the tool inputs), so drift
           compares native verdicts only: an event the CLI removed or renamed shows as a verdict change
@@ -54,6 +55,9 @@ from typing import Any, NoReturn
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+
+# TRDD-29QP66H2 (C1 pin): the driver reads the table's pinned release from the scanner itself, never a second copy.
+from cpv_mod_register_scan import EVENT_TABLE_CLAUDE_VERSION  # noqa: E402
 
 REPO_ROOT = SCRIPTS_DIR.parent
 DEFAULT_FIXTURES = REPO_ROOT / "tests" / "fixtures" / "mods_native_parity"
@@ -571,6 +575,22 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     return args
 
 
+# TRDD-29QP66H2 (C1 pin): drift cannot see an ADDED event (the CLI exposes no event list), so the one thing it can
+# do is notice that the CLI moved past the release `_EVENT_NAMES` was generated from. The drift job has
+# `continue-on-error: true`, which keeps a failure from failing the workflow, and exit 2 already means "CLI unusable"
+# (the coordinator decided against a new exit code); a GitHub `::warning` annotation printed unredirected by the workflow step
+# is what surfaces on the run summary, with no exit-code change. Pure, so a test can run both outcomes without a CLI.
+def _drift_pin_text(version: str) -> tuple[str, bool]:
+    """The C1 pin text drift mode prints and whether the CLI is the pinned release; a mismatch adds a `::warning` line."""
+    if version == EVENT_TABLE_CLAUDE_VERSION:
+        return f"C1 event table pinned to Claude Code {EVENT_TABLE_CLAUDE_VERSION}; CLI is {version}", True
+    message = (
+        f"C1 event table pinned to Claude Code {EVENT_TABLE_CLAUDE_VERSION}, CLI is {version}; the CLI is NOT the "
+        "pinned release: regenerate _EVENT_NAMES from its types file and re-record the manifest"
+    )
+    return f"{message}\n::warning title=C1 event table pin::{message}", False
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the mode the arguments name; return the exit code."""
     args = _parse_args(argv)
@@ -668,6 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "event names: the CLI exposes no event-name list without a loaded session, so drift compares native "
             "verdicts only; a removed or renamed event shows as a verdict change of e-all-events, an added one is not seen"
         )
+        print(_drift_pin_text(version)[0])
         return finish(EXIT_PASS, "drift: differences printed above; drift mode never fails")
     failed = summary["cpv_only"] or summary["cpv_only_detail"] or summary["verdict_changed"]
     if failed:

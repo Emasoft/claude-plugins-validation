@@ -27,7 +27,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Literal
+from typing import Final, Literal
 
 VerdictCode = Literal["OK", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "UNDECIDED"]
 
@@ -1039,6 +1039,11 @@ BodyCode = Literal["C1", "C2", "C3", "C3-undecided", "C4-specifier", "C4-dynamic
 _TELEMETRY_EVENTS = frozenset({"telemetry.log", "telemetry.mark"})
 # These events stream, so their hook is an async generator (p14, p34).
 _STREAMING_EVENTS = frozenset({"turn.step", "process.spawn"})
+# TRDD-29QP66H2 (C1 pin): the one machine-readable record of the release `_EVENT_NAMES` was generated from. Without it
+# the pin existed only in a comment, so nothing could tie the table to the CLI version the parity driver sees.
+# Change it only together with the table, manifest.json `claude_version` and CLAUDE_CODE_VERSION in
+# .github/workflows/mods-native-parity.yml (test_event_table_pin_matches_manifest_and_workflow enforces it).
+EVENT_TABLE_CLAUDE_VERSION: Final = "2.1.332"
 # C1: every event name of Claude Code 2.1.332, the 171 string literals of `EventName` in the types that
 # release writes (.claude-plugin/types/claude-code/index.d.ts, first line "Written by Claude Code 2.1.332"),
 # read with the TypeScript checker; one fixture hooking all 171 passes native validate (probe e-all-events).

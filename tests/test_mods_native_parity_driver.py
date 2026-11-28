@@ -6,6 +6,7 @@ and the exit code when the CLI is missing. The full native comparison runs in CI
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,11 +16,13 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
 
+from cpv_mod_register_scan import _EVENT_NAMES, EVENT_TABLE_CLAUDE_VERSION  # noqa: E402
 from cpv_mods_native_parity import (  # noqa: E402
     DEFAULT_FIXTURES,
     EXIT_CLI_UNUSABLE,
     Finding,
     ManifestError,
+    _drift_pin_text,
     case_dirs,
     compare_case,
     cpv_findings,
@@ -117,3 +120,26 @@ def test_missing_cli_exits_2_and_never_passes(tmp_path):
     assert proc.returncode == EXIT_CLI_UNUSABLE, proc.stdout + proc.stderr
     assert "CLI unusable" in proc.stderr
     assert json.loads(out.read_text(encoding="utf-8"))["exit_code"] == EXIT_CLI_UNUSABLE
+
+
+def test_event_table_pin_matches_manifest_and_workflow():
+    """TRDD-29QP66H2 (C1 pin): the scanner constant, manifest claude_version, workflow CLAUDE_CODE_VERSION and table size agree."""
+    assert load_manifest(MANIFEST).claude_version == EVENT_TABLE_CLAUDE_VERSION
+    workflow = (REPO / ".github" / "workflows" / "mods-native-parity.yml").read_text(encoding="utf-8")
+    pinned = re.search(r"CLAUDE_CODE_VERSION:\s*\"([^\"]+)\"", workflow)
+    assert pinned is not None
+    assert pinned.group(1) == EVENT_TABLE_CLAUDE_VERSION
+    assert len(_EVENT_NAMES) == 171
+
+
+def test_drift_pin_text_warns_only_when_the_cli_is_not_the_pinned_release():
+    """TRDD-29QP66H2 (C1 pin): drift prints a `::warning` annotation naming both versions only when the CLI is not the pinned release."""
+    text, pin_matches = _drift_pin_text(EVENT_TABLE_CLAUDE_VERSION)
+    assert pin_matches is True
+    assert "::warning" not in text
+    assert EVENT_TABLE_CLAUDE_VERSION in text
+    text, pin_matches = _drift_pin_text("9.9.999")
+    assert pin_matches is False
+    warning = [line for line in text.splitlines() if line.startswith("::warning")]
+    assert len(warning) == 1
+    assert EVENT_TABLE_CLAUDE_VERSION in warning[0] and "9.9.999" in warning[0]
