@@ -2571,8 +2571,9 @@ def _refresh_remote_tracking_refs(plugin_root: Path) -> bool:
     interrupted-publish recovery all reason from it.
 
     Tries up to `len(_FETCH_RETRY_BACKOFF_SEC) + 1` times, sleeping the listed
-    seconds between attempts, because a single fetch failure under host load is
-    transient (2026-11-28) and must not decide a release. Returns False when
+    seconds between attempts, because one transient fetch failure must not decide
+    a release. (The 2026-11-28 failure was not host load: `--tags` exited 1 on
+    stale local tags, fixed by fetching with `--no-tags`.) Returns False when
     there is no origin to fetch or every attempt failed. The caller then
     reports the remote version as UNKNOWN rather than reading a stale ref —
     "we could not look" must never render as "we looked and it is in sync";
@@ -2749,7 +2750,7 @@ def stage_bump(plugin_root: Path, bump_type: str, dry_run: bool) -> tuple[int, s
         # recovered. Drop the memo and fetch once more here, outside the busy phase.
         _refresh_remote_tracking_refs.cache_clear()
         remote = _read_remote_version(plugin_root)
-    # WHY fail closed: on 2026-11-28 a fetch that failed under host load made this
+    # WHY fail closed: on 2026-11-28 a failed fetch (`--tags` on stale local tags) made this
     # fall back to the local plugin.json (already 5.31.0, origin at 5.30.0), so it
     # double-bumped to 5.32.0 and pushed with the remote state unknown. An
     # unreadable remote must never become "bump from local" when an origin exists;
