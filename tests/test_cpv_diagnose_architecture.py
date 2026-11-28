@@ -159,29 +159,77 @@ def test_bin_is_never_flagged(tmp_path: Path) -> None:
     assert "rust/" in finding_paths
 
 
-def test_build_source_gets_strip_extract_entry(tmp_path: Path) -> None:
-    """A BUILD_SOURCE finding carries a concrete cpv.strip.extract[] entry."""
+def test_build_source_gets_no_strip_recommendation(tmp_path: Path) -> None:
+    """A BUILD_SOURCE finding carries NO cpv.strip.extract[] entry and no strip wording.
+
+    Why (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): the compile source that
+    builds bin/ must stay git-tracked and shipped, so the diagnostic must never
+    recommend moving or stripping it. Before the ruling the entry was
+    ``rust/`` -> ``Emasoft/rustplug-rust``.
+    """
     root = _make_rust_plugin(tmp_path)
     res = cda.diagnose(root)
     rust = next(f for f in res.findings if f.path == "rust/")
-    assert rust.strip_extract_entry is not None
-    assert rust.strip_extract_entry.src == "rust/"
-    assert rust.strip_extract_entry.submodule == "Emasoft/rustplug-rust"
-    # Two-sided: the recommendation bucket also lists it.
-    srcs = [e.src for e in res.strip_extract]
-    assert "rust/" in srcs
+    assert rust.category == cda.CAT_BUILD_SOURCE
+    assert rust.strip_extract_entry is None
+    # Two-sided: the recommendation bucket does not list it either.
+    assert "rust/" not in [e.src for e in res.strip_extract]
+    low = rust.remediation.lower()
+    assert "strip" not in low
+    assert "submodule" not in low
+    assert "move" not in low
+    # Source ships, so it is not recoverable install savings.
+    assert res.strippable_bytes == 0
 
 
-# ── git-submodule = already-separated (never re-recommend stripping) ───────────
+def test_src_rs_with_cargo_and_bin_gets_no_recommendation(tmp_path: Path) -> None:
+    """A plugin with top-level src/*.rs + Cargo.toml + bin/ binaries gets NO
+    strip/move recommendation for its source (owner src/ ruling 2026-11-28,
+    TRDD-NFKQ65E1: src/ holds the sources that build bin/ and must be tracked)."""
+    root = tmp_path / "srcplug"
+    _write(root, ".claude-plugin/plugin.json", _manifest("srcplug"))
+    _write(root, "skills/foo/SKILL.md", "---\nname: foo\ndescription: d\n---\nbody")
+    _write(root, "Cargo.toml", '[package]\nname = "x"\n')
+    _write(root, "src/main.rs", "fn main(){}\n")
+    _write(root, "src/lib.rs", "pub fn f(){}\n")
+    _write(root, "bin/srcplug-darwin-arm64", "MACHO...binary...")
+    _write(root, "bin/srcplug-linux-x64", "ELF...binary...")
+    _init_git(root)
+    res = cda.diagnose(root)
+    assert res.strip_extract == []
+    assert all(f.strip_extract_entry is None for f in res.findings)
+    assert res.strippable_bytes == 0
+    payload = res.to_json_dict()
+    recs = payload["recommendations"]
+    assert isinstance(recs, dict)
+    assert recs["strip_extract"] == []
+    for f in res.findings:
+        low = f.remediation.lower()
+        assert "strip" not in low
+        assert "submodule" not in low
+        assert "move" not in low
+    # Two-sided: bin/ is never surfaced, and the source is still classified
+    # (inventory), proving the silence is deliberate and not a blind spot.
+    paths = {f.path: f.category for f in res.findings}
+    assert "bin/" not in paths
+    assert paths.get("src/") == cda.CAT_BUILD_SOURCE
+    assert paths.get("Cargo.toml") == cda.CAT_BUILD_SOURCE
+
+
+# ── git submodule = its content ships; no recommendation either way ────────────
 
 
 def test_gitmodules_rust_submodule_is_not_recommended_for_strip(tmp_path: Path) -> None:
-    """A `rust/` declared as a git submodule in `.gitmodules` is ALREADY separated.
+    """A `rust/` declared as a git submodule in `.gitmodules` gets NO strip recommendation.
 
-    Claude Code's shallow-clone install never recurses submodules, so the
-    submodule content never ships — even without a `cpv.strip.extract[]` entry.
-    So `rust/` must produce NO BUILD_SOURCE strip finding and must NOT appear in
-    the strip_extract recommendation bucket (in-memory AND in the JSON contract).
+    Corrected premise (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): Claude Code
+    recursively clones submodules on install, so the submodule's content SHIPS —
+    it is NOT "already separated". The diagnostic still recommends nothing for it
+    because (a) compile source is required and is never recommended for a strip,
+    and (b) the module has no way to tell the plugin's own source from a
+    third-party library living in a submodule, so it makes no recommendation for
+    any submodule path. It must not appear as a finding nor in the strip_extract
+    bucket (in-memory AND in the JSON contract).
     """
     root = _make_rust_plugin(tmp_path, init_git=False)
     # Declare rust/ as a raw git submodule (no cpv.strip.extract[] entry).
@@ -194,13 +242,15 @@ def test_gitmodules_rust_submodule_is_not_recommended_for_strip(tmp_path: Path) 
     res = cda.diagnose(root)
 
     finding_paths = {f.path for f in res.findings}
-    assert "rust/" not in finding_paths, "a submodule rust/ must not be a finding"
+    assert "rust/" not in finding_paths, "a submodule rust/ gets no recommendation"
     strip_srcs = [e.src for e in res.strip_extract]
     assert "rust/" not in strip_srcs, "a submodule rust/ must not be recommended for strip"
     # The JSON contract (Agent B consumes recommendations.strip_extract) agrees.
     payload = res.to_json_dict()
     json_srcs = [e["src"] for e in payload["recommendations"]["strip_extract"]]
     assert "rust/" not in json_srcs
+    # Its content ships, so it is counted as shipped runtime mass.
+    assert res.shipped_runtime_bytes >= sum(p.stat().st_size for p in (root / "rust").rglob("*") if p.is_file())
 
     # Two-sided control: a node_modules/ in the SAME tree (NOT a submodule) is
     # still classified RUNTIME_DEP, proving the diagnostic is active and the
@@ -213,18 +263,19 @@ def test_gitmodules_rust_submodule_is_not_recommended_for_strip(tmp_path: Path) 
     assert "rust/" not in {f.path for f in res2.findings}
 
 
-def test_rust_without_gitmodules_is_still_build_source(tmp_path: Path) -> None:
-    """The contrast case: an identical `rust/` with NO `.gitmodules` entry STILL
-    classifies BUILD_SOURCE and IS recommended for stripping.
+def test_rust_without_gitmodules_is_build_source_without_strip(tmp_path: Path) -> None:
+    """The contrast case: an identical `rust/` with NO `.gitmodules` entry is
+    classified BUILD_SOURCE and surfaced as inventory, but is NOT recommended for
+    stripping (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1: compile source ships).
 
-    This is the two-sided proof that the submodule-skip is driven by `.gitmodules`
-    membership alone — remove that single signal and the same crate is flagged.
+    The only difference from the submodule case is that the crate IS listed as a
+    (recommendation-free) finding — the skip is driven by `.gitmodules` membership.
     """
     root = _make_rust_plugin(tmp_path)  # identical rust/ crate, no .gitmodules
     res = cda.diagnose(root)
     cats = {f.path: f.category for f in res.findings}
     assert cats.get("rust/") == cda.CAT_BUILD_SOURCE
-    assert "rust/" in [e.src for e in res.strip_extract]
+    assert "rust/" not in [e.src for e in res.strip_extract]
 
 
 # ── RUNTIME_DEP ───────────────────────────────────────────────────────────────
@@ -249,6 +300,13 @@ def test_runtime_dep_recommends_data_dir_and_gitignore(tmp_path: Path) -> None:
     assert "node_modules/" in res.gitignore_add
     # Two-sided: it must NOT be recommended for a submodule strip.
     assert "node_modules/" not in [e.src for e in res.strip_extract]
+    # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): a tracked dependency tree is
+    # regenerable content — the recommendation is untrack + gitignore, not a strip.
+    nm = next(f for f in res.findings if f.path == "node_modules/")
+    assert nm.tracked is True
+    assert "untrack" in nm.remediation.lower()
+    assert "gitignore" in nm.remediation.lower()
+    assert "submodule" not in nm.remediation.lower()
 
 
 # ── BUILD_CACHE + git accuracy ────────────────────────────────────────────────
@@ -265,6 +323,11 @@ def test_tracked_build_cache_is_surfaced(tmp_path: Path) -> None:
     target = next(f for f in res.findings if f.path == "target/")
     assert target.tracked is True
     assert "target/" in res.gitignore_add
+    # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): regenerable content is untracked
+    # and gitignored, never "stripped to a separate repo".
+    assert "untrack" in target.remediation.lower()
+    assert "gitignore" in target.remediation.lower()
+    assert "submodule" not in target.remediation.lower()
     # Two-sided: the lean bin/ is still not surfaced.
     assert "bin/" not in {f.path for f in res.findings}
 
@@ -485,7 +548,9 @@ def test_vendored_dir_is_runtime(tmp_path: Path) -> None:
 
 def test_json_schema_shape(tmp_path: Path) -> None:
     """The JSON dict matches the documented schema exactly (Agent B's contract)."""
-    root = _make_rust_plugin(tmp_path)
+    root = _make_rust_plugin(tmp_path, init_git=False)
+    _write(root, "tests/test_x.py", "def test_x(): assert True")  # DEV_ONLY, carries a strip entry
+    _init_git(root)
     res = cda.diagnose(root)
     d = res.to_json_dict()
     # Top-level keys.
@@ -525,8 +590,13 @@ def test_json_schema_shape(tmp_path: Path) -> None:
     assert isinstance(finding["reason"], str)
     assert isinstance(finding["remediation"], str)
     assert isinstance(finding["tracked"], bool)
-    # strip_extract_entry is an object with exactly src + submodule.
-    sxe = finding["strip_extract_entry"]
+    # BUILD_SOURCE carries no strip entry (owner src/ ruling 2026-11-28,
+    # TRDD-NFKQ65E1: the compile source must stay tracked and shipped).
+    assert finding["strip_extract_entry"] is None
+    # strip_extract_entry on a DEV_ONLY finding (tests/) is an object with
+    # exactly src + submodule.
+    dev = next(f for f in d["findings"] if f["path"] == "tests/")
+    sxe = dev["strip_extract_entry"]
     assert isinstance(sxe, dict)
     assert set(sxe.keys()) == {"src", "submodule"}
 
@@ -539,11 +609,15 @@ def test_json_strip_extract_entry_is_null_for_runtime_dep(tmp_path: Path) -> Non
     d = json.loads(json.dumps(cda.diagnose(root).to_json_dict()))
     nm = next(f for f in d["findings"] if f["path"] == "node_modules/")
     assert nm["strip_extract_entry"] is None
-    # Two-sided: a BUILD_SOURCE-style plugin would have a non-null entry.
-    rust_root = _make_rust_plugin(root.parent)
-    rd = json.loads(json.dumps(cda.diagnose(rust_root).to_json_dict()))
-    rust = next(f for f in rd["findings"] if f["path"] == "rust/")
-    assert rust["strip_extract_entry"] is not None
+    # Two-sided: a DEV_ONLY dir would have a non-null entry. (Owner src/ ruling
+    # 2026-11-28, TRDD-NFKQ65E1: BUILD_SOURCE no longer carries an entry — the
+    # compile source must stay tracked — so tests/ is the contrasting case.)
+    dev_root = _make_clean_lean_plugin(root.parent, init_git=False)
+    _write(dev_root, "tests/test_x.py", "def test_x(): assert True")
+    _init_git(dev_root)
+    dd = json.loads(json.dumps(cda.diagnose(dev_root).to_json_dict()))
+    tests_f = next(f for f in dd["findings"] if f["path"] == "tests/")
+    assert tests_f["strip_extract_entry"] is not None
 
 
 # ── CLI contract ──────────────────────────────────────────────────────────────
