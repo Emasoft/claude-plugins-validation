@@ -1394,6 +1394,20 @@ def lint_rust(
     return ok
 
 
+def _is_root_design_archived(repo_root: Path, path: Path) -> bool:
+    """True when ``path`` lies under ``<repo_root>/design/archived/`` (issue #290).
+
+    Anchored at the repo root: only the first two path components count, so a
+    nested ``skills/x/design/archived/y.md`` is NOT matched. A path that cannot be
+    expressed relative to the root (outside the tree, unresolvable) is kept.
+    """
+    try:
+        rel = (repo_root / path).resolve().relative_to(repo_root.resolve())
+    except (ValueError, OSError):
+        return False
+    return rel.parts[:2] == ("design", "archived")
+
+
 def lint_markdown(
     repo_root: Path,
     files: list[Path],
@@ -1411,6 +1425,14 @@ def lint_markdown(
     # scan the full tree). Mirrors the mypy fixtures-exclude precedent
     # (_is_own_script) so foreign/test data is treated consistently.
     files = [f for f in files if "fixtures" not in f.parts]
+    # Issue #290 (owner ruling 2026-11-28): archived TRDD cards under the repo-root
+    # `design/archived/` are immutable history (trddgrep refuses every edit), so a
+    # markdownlint NIT on one (MD056 seen) could never be fixed and would block
+    # `--strict` forever. Skip them as a CPV-side rule, like the fixtures skip above —
+    # no plugin-side marker, no repair path. Style-tier only: this never touches the
+    # security scanners, which scan the full tree. Anchored at the repo root (the #298
+    # lesson): a nested `skills/x/design/archived/` is shipped content and stays linted.
+    files = [f for f in files if not _is_root_design_archived(repo_root, f)]
     if not files:
         return True
 
