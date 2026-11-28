@@ -3871,12 +3871,16 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
         verify_binary_licences,
         verify_build_roles,
         verify_extract_records,
+        verify_tracked_regenerable,
     )
 
     for _rule_id, _message in (
         *verify_extract_records(plugin_root),
         *verify_binary_licences(plugin_root),
         *verify_build_roles(plugin_root),
+        # RC-TRACKED-REGENERABLE (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): src/ builds into
+        # bin/; dependency dirs, caches and compile intermediates are regenerable and must not ship.
+        *verify_tracked_regenerable(plugin_root),
     ):
         if _rule_id == "RC-EXTRACT-UNVERIFIED":
             report.info(_message)
