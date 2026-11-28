@@ -2,6 +2,14 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.32.1] - 2026-11-28
+
+### Bug Fixes
+
+- **publish:** Refuse to bump when the remote version is unknown (TRDD-VCHYLHCV)
+- **skillaudit:** Treat whole-line string-array elements as data in the TS classifier (TRDD-AQMC71MF)
+- **publish:** Fetch origin branch refs without tags so a stale local tag cannot block the bump (TRDD-VCHYLHCV)
+
 ## [5.32.0] - 2026-11-28
 
 ### Bug Fixes
