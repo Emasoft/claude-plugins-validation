@@ -243,3 +243,38 @@ def test_empty_remote_bumps_from_local(tmp_path: Path) -> None:
 
     assert (rc, new_version) == (0, "5.31.1")
     assert "5.31.1" in (plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
+
+
+def _rev(cwd: Path, ref: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", ref], cwd=str(cwd), check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def test_local_tag_differing_from_origin_does_not_block_the_fetch(tmp_path: Path) -> None:
+    """A local tag that differs from origin's same-name tag must not read as "origin unreachable".
+
+    On 2026-11-28 `git fetch --tags origin` exited 1 on 485 such tags ("would clobber
+    existing tag") and Gate 7 refused every release from that clone. The fetch now
+    refreshes branch refs only; it must succeed, move origin/master, and leave the
+    local tag where it was.
+    """
+    plugin = _make_plugin_with_origin(tmp_path, "5.30.0")
+    seed = tmp_path / "seed"
+    _git(seed, "tag", "v1")
+    _git(seed, "push", "origin", "v1")
+    (plugin / "local.txt").write_text("local\n", encoding="utf-8")
+    _git(plugin, "add", "local.txt")
+    _git(plugin, "commit", "-m", "local")
+    _git(plugin, "tag", "v1")
+    local_tag = _rev(plugin, "refs/tags/v1")
+    _write_version_files(seed, "5.31.0")
+    _git(seed, "commit", "-am", "bump")
+    _git(seed, "push", "origin", "master")
+    new_master = _rev(seed, "HEAD")
+
+    assert publish._refresh_remote_tracking_refs(plugin) is True
+    assert _rev(plugin, "refs/remotes/origin/master") == new_master
+    assert _rev(plugin, "refs/tags/v1") == local_tag
+    assert publish._remote_state_unknown(plugin) is False
+    assert publish._read_remote_version(plugin) == "5.31.0"

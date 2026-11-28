@@ -2563,7 +2563,7 @@ def _origin_configured(plugin_root: Path) -> bool:
 
 @lru_cache(maxsize=None)
 def _refresh_remote_tracking_refs(plugin_root: Path) -> bool:
-    """Fetch origin once per process so the tracking refs are not stale.
+    """Fetch origin's branch refs (no tags) once per process so they are not stale.
 
     Nothing in this pipeline used to fetch, so `origin/master` was whatever the
     last manual `git pull` left behind. On a stale clone the "remote version"
@@ -2591,7 +2591,12 @@ def _refresh_remote_tracking_refs(plugin_root: Path) -> bool:
             time.sleep(_FETCH_RETRY_BACKOFF_SEC[attempt - 1])
         try:
             result = git_with_retry(
-                ["git", "fetch", "--tags", "origin"],
+                # --no-tags: this fetch only refreshes origin/master|main for the version
+                # baseline; every remote-tag question is answered by `git ls-remote`.
+                # With --tags, one local tag that differs from origin's makes git exit 1
+                # ("would clobber existing tag"), which read as "origin unreachable" and
+                # blocked every release from that clone (2026-11-28).
+                ["git", "fetch", "--no-tags", "origin"],
                 cwd=str(plugin_root),
                 check=False,
                 capture_output=True,
