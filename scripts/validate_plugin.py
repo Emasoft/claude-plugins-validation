@@ -3848,22 +3848,10 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
     for _rule_id, _message in verify_attestations(plugin_root):
         report.major(_message)
 
-    # Issue #185 §1 — the canon told plugins to commit EVERY platform×arch
-    # binary, so on a real install ~79% of the shipped bytes are native code
-    # the host can never execute, against the ~1% that source-stripping saves.
-    # The canon optimised the wrong thing. WARNING (never blocking): unlike the
-    # rules above there is no defect here — the plugin did exactly what the
-    # canon asked — so this reports a cost and names the cheaper shape
-    # (fetch-on-install with a checksum-verified release asset) rather than
-    # failing a compliant plugin.
-    from cpv_platform_delivery import verify_platform_delivery  # noqa: PLC0415
-
-    for _rule_id, _message in verify_platform_delivery(plugin_root):
-        if _rule_id.endswith("-OK"):
-            report.info(_message)
-        else:
-            report.warning(_message)
-
+    # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): the plugin must ship binaries for all
+    # platforms in bin/, so the old RC-PLATFORM-BLOAT / RC-PLATFORM-DELIVERY-OK reporting
+    # (which called that shape bloat) is gone; the coverage check in section 3 enforces it.
+    #
     # Issue #185 §5/§6/§7 — the three remaining holes the canon opened.
     #
     # §5 extracted-repo rot: `cpv.strip.extract[]` records {path,url,sha} for the

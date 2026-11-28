@@ -29,7 +29,8 @@ maps `.rs`/`.go`/`.c`/`.cs`/…), so it is structurally blind to a `dist/` bundl
 source is `.ts` — a transpiled plugin ships both halves of its build graph and draws
 nothing. `classify_build_role` asks what a path's ROLE is (does the build produce it,
 or consume it?) instead of what its extension is, and `RC-BUILD-OUTPUT-SHIPS-SOURCE`
-fires when both a build output and its generating source ship in the same tree.
+fires when build output is committed OUTSIDE bin/ beside its generating source (owner
+src/ ruling 2026-11-28, TRDD-NFKQ65E1: built output in bin/ is the required shape).
 
 WHAT THESE DO NOT PROVE. §5 verifies a commit is REACHABLE, never that it contains
 the source the binary was built from (only a rebuild can — see the attestation
@@ -476,6 +477,16 @@ def _under_output_dir(rel: str) -> bool:
     )
 
 
+def _under_bin_dir(rel: str) -> bool:
+    """Is this path inside the plugin's top-level `bin/` — where built output SHIPS?
+
+    Top-level only, matching `iter_shipped_binaries`; a nested `<pkg>/bin/` is not the
+    plugin's shipped-binary directory. A regenerable output directory sitting under
+    `bin/` (`bin/dist/…`) is NOT exempt — see `classify_build_role`.
+    """
+    return rel.startswith("bin/") and not _under_output_dir(rel)
+
+
 def _load_json(path: Path) -> dict[str, Any] | None:
     """Parse a JSON config, or None. A tsconfig with comments is JSONC and will not
     parse — that yields NO signal rather than a guessed one."""
@@ -701,16 +712,20 @@ def classify_build_role(plugin_root: Path) -> dict[str, Any]:
 
     findings: list[tuple[str, str]] = []
     for output in outputs:
+        # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): built output in bin/ beside its
+        # src/ source is the REQUIRED shape, so it is never a finding. What stays is
+        # build output committed anywhere else (dist/, build/, out/, a declared outDir):
+        # a regenerable intermediate the ruling says must not be git-tracked.
+        if _under_bin_dir(output):
+            continue
         for source in _generating_sources(output, shipped, output_set, input_roots):
             findings.append(
                 (
                     "RC-BUILD-OUTPUT-SHIPS-SOURCE",
-                    f"RC-BUILD-OUTPUT-SHIPS-SOURCE: '{output}' is build output and its generating source "
-                    f"'{source}' ships beside it, so this plugin distributes both halves of its build "
-                    f"graph. The existing compiled-source rule keys on file EXTENSION and is blind to "
-                    f"this pair, because a transpiled bundle's source is not a compiled-language file. "
-                    f"Ship the output and reference the source out-of-tree, or ship the source and let "
-                    f"the consumer build — shipping both means nobody can tell which one runs.",
+                    f"RC-BUILD-OUTPUT-SHIPS-SOURCE: '{output}' is build output committed outside bin/, "
+                    f"beside its generating source '{source}'. Only the built output in bin/ ships; a "
+                    f"build directory is a regenerable intermediate and must not be tracked. Build "
+                    f"'{source}' into bin/ and untrack '{output}' (gitignore its directory).",
                 )
             )
     return {

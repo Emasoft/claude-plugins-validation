@@ -586,6 +586,68 @@ class TestBuildRoleClassification:
         )
         assert len(verify_build_roles(root)) == 2
 
+    def test_built_output_in_bin_beside_its_src_source_is_the_required_shape(self, tmp_path: Path) -> None:
+        """Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): src/ holds the sources and the
+        plugin ships the compiled output in bin/, so the pair is the REQUIRED shape —
+        including when the tsconfig names bin/ as its outDir."""
+        root = _plugin(
+            tmp_path,
+            files={
+                "tsconfig.json": json.dumps({"include": ["src/**/*"], "compilerOptions": {"outDir": "bin"}}),
+                "src/index.ts": "export const x = 1;\n",
+                "bin/index.js": "export const x = 1;\n",
+            },
+        )
+        assert verify_build_roles(root) == []
+
+    @pytest.mark.parametrize(
+        "extra_files",
+        [
+            {"bin/app.min.js": "x\n"},
+            {"bin/app.js": "x\n", "bin/app.js.map": "{}"},
+        ],
+    )
+    def test_bin_output_is_exempt_however_it_is_marked_as_output(
+        self, tmp_path: Path, extra_files: dict[str, str]
+    ) -> None:
+        """A minified bundle or a sourcemap sibling in bin/ marks it as build output by
+        shape, but bin/ is where the ruling requires the built output to ship."""
+        root = _plugin(tmp_path, files={"src/app.ts": "x\n", **extra_files})
+        assert verify_build_roles(root) == []
+
+    def test_a_committed_dist_directory_is_still_reported_beside_a_clean_bin(self, tmp_path: Path) -> None:
+        """The same source built into BOTH dist/ and bin/: bin/ is the required shape, the
+        committed dist/ intermediate is regenerable and still draws the finding."""
+        root = _plugin(
+            tmp_path,
+            files={
+                "tsconfig.json": TSCONFIG,
+                "src/index.ts": "x\n",
+                "dist/index.js": "x\n",
+                "bin/index.js": "x\n",
+            },
+        )
+        findings = verify_build_roles(root)
+        assert _rules(findings) == ["RC-BUILD-OUTPUT-SHIPS-SOURCE"]
+        assert "'dist/index.js'" in findings[0][1]
+        assert "bin/index.js" not in findings[0][1]
+
+    def test_a_build_directory_nested_inside_bin_is_still_reported(self, tmp_path: Path) -> None:
+        """Minimal mutation of the exempt case: bin/index.js -> bin/dist/index.js. A
+        regenerable output directory does not become the shipped binary by sitting
+        under bin/."""
+        root = _plugin(tmp_path, files={"src/index.ts": "x\n", "bin/dist/index.js": "x\n"})
+        assert _rules(verify_build_roles(root)) == ["RC-BUILD-OUTPUT-SHIPS-SOURCE"]
+
+    def test_a_compiled_binary_in_bin_beside_its_src_source_is_clean(self, tmp_path: Path) -> None:
+        """src/*.rs plus a binary under bin/ is the required shape and draws nothing."""
+        root = _plugin(
+            tmp_path,
+            files={"Cargo.toml": "[package]\nname='t'\n", "src/tool.rs": "fn main(){}\n"},
+            binaries={"bin/tool": ELF + b"BUILD"},
+        )
+        assert verify_build_roles(root) == []
+
     def test_a_nested_workspace_output_directory_is_recognised(self, tmp_path: Path) -> None:
         root = _plugin(
             tmp_path,

@@ -242,6 +242,40 @@ class TestSrcCanonOwnerRuling:
         validate_cross_platform(p, report)
         self._assert_no_retired_ids(report)
 
+    def test_bin_binaries_for_several_platforms_draw_no_platform_bloat(self, tmp_path):
+        """The ruling REQUIRES binaries for every platform in bin/, so shipping five of them
+        is the mandated shape and draws no RC-PLATFORM-BLOAT / RC-PLATFORM-DELIVERY-OK."""
+        p = tmp_path / "all-platforms"
+        (p / "bin").mkdir(parents=True)
+        for name in (
+            "tool-darwin-arm64",
+            "tool-darwin-x86_64",
+            "tool-linux-arm64",
+            "tool-linux-x86_64",
+            "tool-windows-x86_64.exe",
+        ):
+            (p / "bin" / name).write_bytes(b"\x7fELF\x02\x01\x01\x00" + b"\0" * (100 * 1024))
+        report = ValidationReport()
+        validate_cross_platform(p, report)
+        for r in report.results:
+            assert "RC-PLATFORM-BLOAT" not in r.message, r.message
+            assert "RC-PLATFORM-DELIVERY-OK" not in r.message, r.message
+
+    def test_src_typescript_with_bin_javascript_draws_no_build_output_finding(self, tmp_path):
+        """src/*.ts plus the built bin/*.js is the required shape: no RC-BUILD-OUTPUT-SHIPS-SOURCE."""
+        p = tmp_path / "ts-src-and-bin"
+        (p / ".claude-plugin").mkdir(parents=True)
+        (p / ".claude-plugin" / "plugin.json").write_text('{"name":"ts-src-and-bin","version":"1.0.0","description":"t"}')
+        (p / "tsconfig.json").write_text('{"include":["src/**/*"],"compilerOptions":{"outDir":"bin"}}')
+        (p / "src").mkdir()
+        (p / "src" / "x.ts").write_text("export const x = 1;\n")
+        (p / "bin").mkdir()
+        (p / "bin" / "x.js").write_text("export const x = 1;\n")
+        report = ValidationReport()
+        validate_cross_platform(p, report)
+        for r in report.results:
+            assert "RC-BUILD-OUTPUT-SHIPS-SOURCE" not in r.message, r.message
+
     @pytest.mark.parametrize("sub_path", ["src", "src/core", "rust", "engine", "tests"])
     def test_gitmodules_submodule_draws_no_finding(self, tmp_path, sub_path):
         """A .gitmodules entry (src/ holds the plugin's own tracked source) => no finding."""
