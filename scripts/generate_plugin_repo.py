@@ -2951,24 +2951,34 @@ def _fork_parity_probe(root: Path, suite_timeout: float) -> int:
         shutil.rmtree(_site, ignore_errors=True)
 
 
-def _git_tracked_only(root: Path, candidates: list[Path]) -> list[Path] | None:
-    """Return the candidates that git TRACKS, or None when git cannot answer.
+def _git_tracked_set(root: Path, *, recurse_submodules: bool = False) -> set[str] | None:
+    """Return the posix paths (relative to `root`) git TRACKS, or None when git cannot answer.
 
     Issue #292: G2f ran shellcheck on everything `rglob` found, including gitignored
     untracked scratch that neither CI nor any other gate ever sees, and that blocked
     a real pre-push. `git ls-files` lists exactly the shipped population; a tracked
     file under an ignored directory is still listed, so it is never skipped. None
     means git failed (not a repo, timeout): the caller BLOCKS rather than guessing.
+    `recurse_submodules` (TRDD-EC72XAC1) also lists the files of checked-out
+    submodules, as `<submodule path>/<file>`, so a build-source submodule is kept.
     """
+    cmd = [_exe("git"), "ls-files", "-z"]
+    if recurse_submodules:
+        cmd.append("--recurse-submodules")
     try:
-        r = subprocess.run(
-            [_exe("git"), "ls-files", "-z"], cwd=str(root), capture_output=True,
-            timeout=_GIT_TIMEOUT_S)
+        r = subprocess.run(cmd, cwd=str(root), capture_output=True, timeout=_GIT_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:
         return None
-    tracked = {os.fsdecode(p) for p in r.stdout.split(b"\0") if p}
+    return {os.fsdecode(p) for p in r.stdout.split(b"\0") if p}
+
+
+def _git_tracked_only(root: Path, candidates: list[Path]) -> list[Path] | None:
+    """Return the candidates that git TRACKS, or None when git cannot answer (see `_git_tracked_set`)."""
+    tracked = _git_tracked_set(root)
+    if tracked is None:
+        return None
     return [s for s in candidates if s.relative_to(root).as_posix() in tracked]
 
 
@@ -3029,13 +3039,20 @@ def run_gate(root: Path) -> int:
 
     # Gate 1: Version bump check — local vs remote
     # Resolves <publish remote>/HEAD dynamically so the gate works on both `main` and
-    # `master` default branches (and any other name). If none of the
-    # candidates return a remote plugin.json, it's a first push and we allow.
+    # `master` default branches (and any other name). Skips only when the remote state
+    # provably does not exist (no remote configured / no branch yet); an unreadable remote blocks.
     cprint(f"\n{BLUE}[G1] Checking version bump...{NC}")
     local_ver = get_current_version(root)
     if local_ver:
-        # Try <publish remote>/HEAD first (most reliable), then explicit main/master
         gate_remote = _publish_remote(root)
+        # TRDD-D348LE41: fetch first (local tracking refs may be stale) and tell "no remote
+        # state exists" (skip) apart from "remote state exists but is unreadable" (unknown).
+        _g1_unknown = ""
+        _g1_checkable = _remote_configured(root, gate_remote)
+        if _g1_checkable and not _refresh_remote_tracking_refs(root, gate_remote):
+            _g1_checkable = False
+            _g1_unknown = f"cannot fetch publish remote '{gate_remote}' after retrying"
+        # Try <publish remote>/HEAD first (most reliable), then explicit main/master
         candidates: list[str] = []
         try:
             sym = subprocess.run(
@@ -3053,7 +3070,7 @@ def run_gate(root: Path) -> int:
                 candidates.append(fallback)
         remote_ver: str | None = None
         matched_ref: str | None = None
-        for ref in candidates:
+        for ref in (candidates if _g1_checkable else []):
             try:
                 r = subprocess.run(
                     [_exe("git"), "show", f"{ref}:.claude-plugin/plugin.json"],
@@ -3071,8 +3088,21 @@ def run_gate(root: Path) -> int:
                         break
                 except json.JSONDecodeError:
                     continue
-        if remote_ver is None:
-            cprint(f"  {YELLOW}No remote plugin.json found (first push?) — skipping version-bump check.{NC}")
+        if remote_ver is None and _g1_checkable and _remote_branch_ref_exists(root, gate_remote):
+            _g1_unknown = (f"the branch on publish remote '{gate_remote}' exists but its "
+                           f".claude-plugin/plugin.json could not be read")
+        if _g1_unknown:
+            # WHY (TRDD-D348LE41): with the remote state UNKNOWN, "skip the check" would render
+            # "we could not look" as "nothing to compare". In a push context (or unknown
+            # ancestry) that lets an unbumped version through, so BLOCK; a standalone run
+            # pushes nothing, so it warns and continues.
+            if push_ctx is False:
+                cprint(f"  {YELLOW}WARNING: {_g1_unknown}: the remote version is UNKNOWN, version-bump check SKIPPED (standalone run, no push to protect).{NC}")
+            else:
+                cprint(f"  {RED}BLOCKED: {_g1_unknown}: the remote version is UNKNOWN, so the version bump cannot be verified.{NC}")
+                return 1
+        elif remote_ver is None:
+            cprint(f"  {YELLOW}No publish remote configured or it has no branch yet (first push) — skipping version-bump check.{NC}")
         elif local_ver == remote_ver:
             # Same principle as G0 (issue cpv#192): "version must be bumped"
             # is an invariant about a PUSH. During a real publish the bump has
@@ -3228,10 +3258,21 @@ def run_gate(root: Path) -> int:
     _compiled_skip = {"target", ".git", "node_modules", ".venv", "vendor",
                       "dist", "build", "obj", "zig-out", "zig-cache", ".zig-cache"}
 
+    # TRDD-EC72XAC1: build only what git TRACKS (submodule contents included). rglob also
+    # finds gitignored scratch (e.g. a Cargo.toml under scripts_dev/) that CI never builds,
+    # and clippy on it blocked a real push. Unanswerable git query -> BLOCK (fail closed).
+    _g2e_tracked = _git_tracked_set(root, recurse_submodules=True)
+    if _g2e_tracked is None:
+        cprint(f"  {RED}BLOCKED: `git ls-files` failed, cannot tell which compiled components are tracked.{NC}")
+        return 1
+
     def _find_manifests(pattern):
+        # Tracked filter runs BEFORE the top-level pruning below, so an untracked
+        # manifest higher up cannot hide a tracked nested one.
         found = [
             m for m in root.rglob(pattern)
-            if not any(part in _compiled_skip for part in m.relative_to(root).parts)
+            if m.relative_to(root).as_posix() in _g2e_tracked
+            and not any(part in _compiled_skip for part in m.relative_to(root).parts)
         ]
         # Keep only top-level manifests: a workspace/module root covers its members, so
         # a nested manifest inside another matched manifest dir is not run standalone.
@@ -3289,8 +3330,10 @@ def run_gate(root: Path) -> int:
     # RC-SHIP-BINARY-ONLY (in the remote validator, G3) still enforces the ship-only-binary
     # canon for C/C++.
     def _tree_has(pattern):
+        # Tracked files only (same population as the manifest gates above).
         return any(
-            not any(part in _compiled_skip for part in p.relative_to(root).parts)
+            p.relative_to(root).as_posix() in _g2e_tracked
+            and not any(part in _compiled_skip for part in p.relative_to(root).parts)
             for p in root.rglob(pattern)
         )
 
