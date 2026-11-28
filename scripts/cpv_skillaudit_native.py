@@ -4358,7 +4358,12 @@ def _file_passes_scan_filters(
     # shipped-surface check below, which skips iff the file is genuinely
     # unshipped (gitignored AND untracked) and SCANS a tracked payload,
     # closing the name-skip false negative (issue #176 follow-up).
-    if unshipped is None and any(part in _SKIP_IF_UNSHIPPED_DIRS for part in rel_parts):
+    # Issue #298: ONLY the FIRST component of the scan-root-relative path counts. These names
+    # are skipped because the owner gitignores them at the plugin ROOT; matched at any depth,
+    # a shipped skills/x/docs_dev/evil.md on a non-git (installed) tree skipped the scan: scan evasion.
+    # rel_parts is root-relative (an absolute or ..-climbing path yields (), so it is never skipped).
+    # Tool caches regenerated at any depth (__pycache__, node_modules, ...) live in _ALWAYS_SKIP_DIRS (Tier 1).
+    if unshipped is None and rel_parts[:1] and rel_parts[0] in _SKIP_IF_UNSHIPPED_DIRS:
         return False
     # Point 1 (v2.114.0) — scan EVERY text file, not a 14-suffix
     # allowlist. Text → always scanned; binary → scanned by the binary

@@ -94,3 +94,18 @@ def test_end_to_end_top_level_design_tasks_is_not_flagged(tmp_path: Path) -> Non
 def test_end_to_end_nested_design_requirements_is_flagged(tmp_path: Path) -> None:
     """A skill resource under skills/x/design/requirements/ is scanned too."""
     assert _scan(tmp_path, "skills/x/design/requirements/evil.md")
+
+
+def test_end_to_end_nested_docs_dev_is_flagged(tmp_path: Path) -> None:
+    """skillaudit name-skip: a file under skills/demo/docs_dev/ on a non-git tree is scanned, not skipped."""
+    assert _scan(tmp_path, "skills/demo/docs_dev/evil.md")
+
+
+def test_end_to_end_top_level_docs_dev_is_not_flagged(tmp_path: Path) -> None:
+    """Control: the identical file at the top-level docs_dev/ stays skipped on a non-git tree."""
+    assert _scan(tmp_path, "docs_dev/evil.md") == []
+
+
+def test_end_to_end_nested_pycache_is_still_skipped(tmp_path: Path) -> None:
+    """A tool cache (__pycache__, always-skip tier) stays skipped at any depth."""
+    assert _scan(tmp_path, "skills/demo/__pycache__/x.pyc") == []
