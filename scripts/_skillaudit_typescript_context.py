@@ -1763,6 +1763,117 @@ def _regex_group_is_delimiter_anchored(body: str) -> bool:
     return not any(_regex_token_can_match(tok, delimiter) for tok, _ in tokens[1:])
 
 
+# Issue #291 — catalog REGEX_DOS pattern 2 (a COPY of it, kept in sync by
+# tests/test_issue_291_nested_delimiter_repeat_not_redos.py) matches from the
+# OUTERMOST ``(`` whose ``[^)]*`` reaches ``+)`` + quantifier, so a
+# delimiter-anchored repeat group NESTED in an un-repeated group
+# (``macos(?:[-_][a-z]+(?:-[a-z]+)*)?``) is reported with the outer prefix and
+# defeats the exact-match test in ``_is_versionish_regex_quantifier``.
+_REGEX_DOS_REPEAT_GROUP_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\([^)]*\+\)\s*\+|\([^)]*\*\)\s*\*|\([^)]*\+\)\s*\*)"
+)
+_REGEX_REPEAT_GROUP_TAIL_RE: Final[re.Pattern[str]] = re.compile(r"\((?:\?:)?(?P<body>[^()]*)\)\s*[*+]")
+
+
+def _regex_char_class_end(text: str, start: int) -> int | None:
+    """Index just past the ``[...]`` class opening at ``text[start]``, or ``None``
+    when it is unterminated or is the JS-only ``[]`` / ``[^]`` (doubt)."""
+    j = start + 1
+    if j < len(text) and text[j] == "^":
+        j += 1
+    if j < len(text) and text[j] == "]":
+        return None
+    while j < len(text) and text[j] != "]":
+        j += 2 if text[j] == "\\" else 1
+    return j + 1 if j < len(text) else None
+
+
+def _regex_open_groups(text: str) -> list[int] | None:
+    """Start indexes of the groups still open at the end of ``text`` (escape and
+    character-class aware), or ``None`` on doubt: an unbalanced ``)``, a
+    lookaround / named group (any ``(?`` other than ``(?:``), a bad class."""
+    opened: list[int] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(text, i)
+            if end is None:
+                return None
+            i = end
+            continue
+        if ch == "(":
+            if text.startswith("(?", i) and not text.startswith("(?:", i):
+                return None
+            opened.append(i)
+        elif ch == ")":
+            if not opened:
+                return None
+            opened.pop()
+        i += 1
+    return opened
+
+
+def _regex_open_groups_close_unrepeated(line: str, start: int, depth: int) -> bool:
+    """True iff ``depth`` groups open at ``line[start]`` all close later on the
+    line and none of the closing ``)`` is followed by ``*``, ``+`` or ``{``."""
+    i = start
+    while depth and i < len(line):
+        ch = line[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(line, i)
+            if end is None:
+                return False
+            i = end
+            continue
+        if ch == "(":
+            if line.startswith("(?", i) and not line.startswith("(?:", i):
+                return False
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if line[i + 1 : i + 2] in ("*", "+", "{"):
+                return False
+        i += 1
+    return depth == 0
+
+
+def _is_anchored_repeat_in_unrepeated_groups(line: str) -> bool:
+    """True iff EVERY catalog REGEX_DOS pattern-2 match on ``line`` is either the
+    #264 version idiom or a delimiter-anchored repeat group (``(?:-[a-z]+)*``)
+    whose enclosing groups are all closed on the line and never repeated
+    themselves — linear time (issue #291). Takes the whole LINE, not the one
+    match the classifier is handed: the scanner reports only the leftmost
+    pattern-2 match per line, so judging it alone would let a safe regex hide a
+    catastrophic one later on the same line (``/macos(?:-a+)*/, /^(a+)+$/``).
+    Any doubt returns False, which keeps the finding firing."""
+    found = list(_REGEX_DOS_REPEAT_GROUP_RE.finditer(line))
+    if not found:
+        return False
+    for m in found:
+        text = m.group(0)
+        if _is_versionish_regex_quantifier(text):
+            continue
+        last = text.rfind("(")
+        if text[last - 1 : last] == "\\":
+            return False
+        tail = _REGEX_REPEAT_GROUP_TAIL_RE.fullmatch(text, last)
+        if tail is None or not _regex_group_is_delimiter_anchored(tail.group("body")):
+            return False
+        # Ancestors = groups open where the inner group starts (the outer prefix
+        # carried by the catalog match is part of ``line[:m.start() + last]``).
+        opened = _regex_open_groups(line[: m.start() + last])
+        if opened is None or not _regex_open_groups_close_unrepeated(line, m.end(), len(opened)):
+            return False
+    return True
+
+
 def _regex_has_catastrophic_shape(pattern: str, *, delimiter_anchored_ok: bool = False) -> bool:
     r"""True iff ``pattern`` contains a catastrophic-backtracking shape: a
     group quantified by an unbounded outer quantifier whose body itself has a
@@ -2245,6 +2356,22 @@ def classify(
     # version-number idiom ``(\.\d+)+`` / ``(?:\.\d+)+`` is linear-time,
     # not catastrophic backtracking.
     if rule_id == "REGEX_DOS" and _is_versionish_regex_quantifier(match):
+        return "safe_literal"
+
+    # issue #291 — REGEX_DOS on a delimiter-anchored repeat group nested in
+    # un-repeated groups (``macos(?:[-_][a-z]+(?:-[a-z]+)*)?``): the catalog
+    # match carries the outer prefix, so the #264 exact match above misses it.
+    # Judged over the whole LINE (every pattern-2 match must be safe) because
+    # the scanner reports only the leftmost match per line — judging that one
+    # alone would let a safe regex mask a catastrophic one on the same line.
+    # The ``fullmatch`` guard keeps findings of the OTHER REGEX_DOS patterns
+    # (``new RegExp(req...)``, ``RegExp(...+``) firing: only a pattern-2 finding
+    # may be cleared here.
+    if (
+        rule_id == "REGEX_DOS"
+        and _REGEX_DOS_REPEAT_GROUP_RE.fullmatch(match)
+        and _is_anchored_repeat_in_unrepeated_groups(line)
+    ):
         return "safe_literal"
 
     # issue #91 FP — REGEX_DOS on a dynamically-built ``new RegExp(...)`` whose
