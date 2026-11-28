@@ -1,0 +1,1 @@
+{ "name": "p05-named-hooks-file", "version": "0.1.0", "description": "probe fixture", "author": { "name": "probe" }, "hooks": "./config/mod.json" }

@@ -1,0 +1,1 @@
+{ "modules": ["./register.js"], "hooks": { "Stop": [ { "hooks": [ { "type": "command", "command": "echo hi" } ] } ] } }

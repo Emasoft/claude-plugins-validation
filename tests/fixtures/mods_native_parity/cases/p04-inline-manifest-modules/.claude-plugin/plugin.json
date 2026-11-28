@@ -1,0 +1,1 @@
+{ "name": "p04-inline-manifest-modules", "version": "0.1.0", "description": "probe fixture", "author": { "name": "probe" }, "hooks": { "modules": ["./hooks/register.js"] } }
