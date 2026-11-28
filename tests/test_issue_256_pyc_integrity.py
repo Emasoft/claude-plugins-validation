@@ -132,6 +132,22 @@ def test_direct_validate_plugin_ignores_planted_pyc(install: Install) -> None:
     assert MARK not in out, "planted bytecode ran instead of the verified source"
 
 
+def test_direct_validate_skill_ignores_planted_pyc(install: Install) -> None:
+    """validate_skill.py run directly (not via the launcher) does not execute a planted pyc."""
+    _plant(install, "cpv_validation_common", "timestamp", "direct-skill")
+    rc, out = _run(install, str(install.scripts / "validate_skill.py"), "--help")
+    assert "usage:" in out, f"the run did not reach argument parsing (rc={rc}): {out[-2000:]}"
+    assert MARK not in out, "planted bytecode ran instead of the verified source"
+
+
+def test_direct_validate_security_ignores_planted_pyc(install: Install) -> None:
+    """validate_security.py run directly (not via the launcher) does not execute a planted pyc."""
+    _plant(install, "cpv_dependency_agent_writers", "timestamp", "direct-security")
+    rc, out = _run(install, str(install.scripts / "validate_security.py"), "--help")
+    assert "usage:" in out, f"the run did not reach argument parsing (rc={rc}): {out[-2000:]}"
+    assert MARK not in out, "planted bytecode ran instead of the verified source"
+
+
 def test_poisoned_verifier_pyc_cannot_hide_tampered_source(install: Install) -> None:
     """A pyc for the verifier itself must not turn a hash mismatch into a pass."""
     watchdog = install.scripts / "cpv_watchdog.py"
