@@ -92,13 +92,13 @@ read or reason about its internals.
      "shipped_runtime_bytes": 0,
      "strippable_bytes": 0,
      "findings": [
-       {"path": "rust/", "category": "BUILD_SOURCE", "bytes": 0,
+       {"path": "tests/", "category": "DEV_ONLY", "bytes": 0,
         "reason": "<one line>", "remediation": "<one line>",
-        "strip_extract_entry": {"src": "rust/", "submodule": "<owner>/<repo>-rust"},
+        "strip_extract_entry": {"src": "tests/", "submodule": "<owner>/<repo>-tests"},
         "tracked": true}
      ],
      "recommendations": {
-       "strip_extract": [ {"src": "rust/", "submodule": "..."} ],
+       "strip_extract": [ {"src": "tests/", "submodule": "..."} ],
        "gitignore_add": ["target/", "node_modules/"],
        "claude_plugin_data": ["node_modules/"]
      }
@@ -117,8 +117,8 @@ read or reason about its internals.
    ```text
    | # | Path           | Category     | Size   | Tracked | Recommendation (one line) |
    |---|----------------|--------------|--------|---------|---------------------------|
-   | 1 | rust/          | BUILD_SOURCE | 4.2 MB | yes     | Strip into a git submodule |
-   | 2 | node_modules/  | RUNTIME_DEP  | 31 MB  | yes     | Install on first use; gitignore |
+   | 1 | tests/         | DEV_ONLY     | 4.2 MB | yes     | Strip via cpv.strip.extract[] |
+   | 2 | node_modules/  | RUNTIME_DEP  | 31 MB  | yes     | Untrack + gitignore; install on first use |
    | 3 | target/        | BUILD_CACHE  | 88 MB  | yes     | Gitignore (currently tracked → invalid) |
 
    Potential install savings: <strippable_bytes as MB> across <N> paths.
@@ -138,29 +138,24 @@ read or reason about its internals.
 For each finding, recommend by its `category` (full detail in
 [build-only-taxonomy.md](references/build-only-taxonomy.md)):
 
-- **`BUILD_SOURCE`** (source that only produces `bin/`) — strip into a
-  per-plugin git submodule. Paste the finding's `strip_extract_entry` into
-  `cpv.strip.extract[]` in `plugin.json`, then the user runs the SEPARATE
-  step (preview first):
-
-  ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" <plugin_path> --dry-run
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" <plugin_path> --auto
-  ```
-
-  (Equivalently `cpv strip-dev-parts <plugin_path>`.) The strip REMOVES the
-  directory from the plugin tree and records a `{path, url, sha}` reference
-  to a separate repo, so the content stops shipping. Do NOT substitute a git
-  submodule: Claude Code recursively fetches submodule content on install,
-  so a submodule pointer would still ship every file.
+- **`BUILD_SOURCE`** (source that produces `bin/`) — NO action. Owner src/
+  ruling 2026-11-28 (TRDD-NFKQ65E1): "the src folder must contain (that is: git
+  track) the sources that when compiled will build into the bin folder the
+  binaries that are shipped with the plugin." The finding carries no
+  `strip_extract_entry` and is counted as shipped runtime mass, not as
+  strippable savings. A git submodule path draws no recommendation either:
+  Claude Code recursively fetches submodule content on install, so its
+  content ships, and the engine cannot tell the plugin's own source from a
+  third-party library.
 
 - **`RUNTIME_DEP`** (dependency trees like `node_modules/`, `.venv/`) — do
-  NOT ship them. Recommend the `${CLAUDE_PLUGIN_DATA}` install-on-first-use
-  pattern: a `SessionStart` hook that populates `${CLAUDE_PLUGIN_DATA}` on
-  first run (the canonical npm hook is in
-  [anthropic-plugin-components.md](references/anthropic-plugin-components.md#the-two-path-variables-that-drive-the-taxonomy)),
-  AND add the path to `.gitignore` so it stops being tracked. The engine
-  lists these in `recommendations.claude_plugin_data` and
+  NOT track or ship them (`RC-TRACKED-REGENERABLE` blocks a publish while they
+  are tracked). Recommend `git rm -r --cached <path>` plus a `.gitignore`
+  entry, and the `${CLAUDE_PLUGIN_DATA}` install-on-first-use pattern: a
+  `SessionStart` hook that populates `${CLAUDE_PLUGIN_DATA}` on first run (the
+  canonical npm hook is in
+  [anthropic-plugin-components.md](references/anthropic-plugin-components.md#the-two-path-variables-that-drive-the-taxonomy)).
+  The engine lists these in `recommendations.claude_plugin_data` and
   `recommendations.gitignore_add`.
 
 - **`DEV_ONLY`** (`tests/`, `design/`, `examples/`, ...) — strip into a
@@ -204,7 +199,7 @@ non-runtime ships) and stop.
 ## Resources
 
 - [Runtime-essential components](references/anthropic-plugin-components.md) — the authoritative ship-always list from the Anthropic plugins-reference
-  > Ship-always component table · The ${CLAUDE_PLUGIN_ROOT} reference rule · Why bin/ ships but its source does not · Conventional small root files · The two path variables that drive the taxonomy
+  > Ship-always component table · The ${CLAUDE_PLUGIN_ROOT} reference rule · Why bin/ and the src/ source that builds it both ship · Conventional small root files · The two path variables that drive the taxonomy
 - [Build-only taxonomy](references/build-only-taxonomy.md) — the 4 categories, per-language pattern lists, and per-category remediation recipe
   > Category 1 — BUILD_SOURCE · Category 2 — RUNTIME_DEP · Category 3 — DEV_ONLY · Category 4 — BUILD_CACHE · FN-safety rules every recommendation obeys · Category to remediation quick map
 - `cpv-strip-dev-submodules` skill — the SEPARATE engine that performs the submodule extraction this skill recommends.

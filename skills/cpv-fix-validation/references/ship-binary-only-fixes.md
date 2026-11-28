@@ -1,141 +1,128 @@
-# Ship-only-binary canon fixes (RC-SHIP-BINARY-ONLY family, issue #175)
+# src/ canon fixes (RC-TRACKED-REGENERABLE, RC-BIN-WITHOUT-SRC, RC-SRC-OUTSIDE-SRC family)
+
+> The old ship-only-binary canon (`RC-SHIP-BINARY-ONLY`, `-STRICT`, `-OPTOUT`,
+> `-DECLARED`, `RC-SUBMODULE-SHIPS`, `cpv.canon`) is RETIRED (owner src/ ruling
+> 2026-11-28, TRDD-NFKQ65E1). This file keeps its name because other docs link
+> to it; its content is now the fixes for the replacement rules.
 
 ## Table of Contents
 
 - [Overview](#overview)
-- [RC-SHIP-BINARY-ONLY — compile source ships in the plugin tree](#rc-ship-binary-only--compile-source-ships-in-the-plugin-tree)
-- [RC-SUBMODULE-SHIPS — a non-build-source submodule ships its content](#rc-submodule-ships--a-non-build-source-submodule-ships-its-content)
-- [RC-SHIP-BINARY-ONLY-STRICT — the opt-in escalation is blocking](#rc-ship-binary-only-strict--the-opt-in-escalation-is-blocking)
+- [RC-TRACKED-REGENERABLE — a dependency, cache or intermediate is tracked](#rc-tracked-regenerable--a-dependency-cache-or-intermediate-is-tracked)
+- [RC-BIN-WITHOUT-SRC — binaries ship, their source does not](#rc-bin-without-src--binaries-ship-their-source-does-not)
+- [RC-SRC-OUTSIDE-SRC — the source is tracked, but not under src/](#rc-src-outside-src--the-source-is-tracked-but-not-under-src)
+- [RC-BUILD-OUTPUT-SHIPS-SOURCE — build output committed outside bin/](#rc-build-output-ships-source--build-output-committed-outside-bin)
+- [RC-EXTRACT-COMPILE-SOURCE — an extract record points at compile source](#rc-extract-compile-source--an-extract-record-points-at-compile-source)
 - [RC-MIXED-COMPILED — informational, no action](#rc-mixed-compiled--informational-no-action)
 
 ## Checklist
 
 - [ ] Identify the RC-* rule from the validation message
 - [ ] Confirm the plugin ships a compiled (non-script) component
-- [ ] Apply the fix from the matching section below (extract source out-of-tree, or drop the opt-in)
+- [ ] Apply the fix from the matching section below (untrack the regenerable content, or track the source under `src/`)
 - [ ] Re-run `validate_plugin.py --strict` to confirm
 - [ ] Read the canon reference: `skills/cpv-canonical-pipeline/references/compiled-component-canon.md`
 
 ## Overview
 
-A compiled-component plugin MUST ship ONLY its built binaries under `bin/` plus
-a platform dispatcher. Compile source, build libraries, and build-source git
-submodules must NOT ship — Claude Code recursively fetches submodule content on
-install, so a submodule pointer excludes nothing. These findings come from
-`validate_plugin.py::validate_cross_platform`. The full rationale is in the
-canon reference above.
+Owner ruling, 2026-11-28 (verbatim): "the src folder must contain (that is: git track) the sources that when compiled will build into the bin folder the binaries that are shipped with the plugin. but nothing else that can be downloaded (like libs, dependencies, etc.) again or regenerated when building. you must build the src into bin, so the plugin ships with the binaries already built for all platforms, but you must not ship (that is: not git track) the libs/deps/intermediates that are regenerable/redownloadable."
 
-Three of the four findings are non-blocking WARN/INFO; only
-`RC-SHIP-BINARY-ONLY-STRICT` (MAJOR) blocks a `--strict` publish, and it fires
-only when the manifest opts in.
+A compiled-component plugin tracks `src/` (the compile source), `bin/` (the
+binaries built from it, for all platforms, plus a dispatcher) and its lockfiles,
+and nothing a package manager or the build can recreate. These findings come
+from `validate_plugin.py::validate_cross_platform`. The full rationale is in the
+canon reference above. No manifest key relaxes any of them.
 
-## RC-SHIP-BINARY-ONLY — compile source ships in the plugin tree
+The release flow that builds `bin/` for all platforms and commits it before the
+version tag is an open gap in the generated `publish.py` (TRDD-P9OOYGW7): until
+it lands, build the binaries from `src/` into `bin/` and commit them with the
+version bump.
 
-| Field | Value |
-|---|---|
-| **Severity** | WARNING |
-| **Validator** | `validate_plugin.py` (`validate_cross_platform`) |
-| **Triggered by** | A build-source git submodule in `.gitmodules`, OR in-tree committed compile-source files when a real compiled component is present (`bin/`, a build system, or a build script) |
-| **Why it matters** | Every committed byte ships to every user on install. Compile source is dead weight the user never runs and forces a compile step the canon eliminates |
-
-### Fix
-
-1. Extract the compile source to a SEPARATE repository. Use
-   `scripts/cpv_strip_dev.py`: it removes the source directory from the plugin
-   tree and records a `{path, url, sha}` reference in `plugin.json` under
-   `cpv.strip.extract[]`. The build CI clones that repo by the pinned URL/tag,
-   builds the per-target binaries, and commits ONLY the binaries to `bin/`.
-   `cpv_strip_dev.py --restore` re-clones each reference by url+sha for local
-   development.
-2. Do NOT convert the source directory into a git submodule — Claude Code ships
-   submodule content on install, so a submodule is not a fix (it re-triggers
-   `RC-SHIP-BINARY-ONLY` / `RC-SUBMODULE-SHIPS`).
-3. Alternatively, package the binary as a separate binary-carrier plugin
-   (`bin/` + `plugin.json` only) and depend on it via the `dependencies` array
-   and the `{name}--v{version}` resolver tag.
-4. Ensure `bin/` ships one binary per supported platform×arch plus a dispatcher
-   that resolves `$CLAUDE_PLUGIN_ROOT/bin/<name>-<os>-<arch>` and fail-safes on
-   an unsupported platform.
-
-### End-to-end migration (creates the PUBLIC source repo)
-
-1. **CONFIRM WITH THE USER FIRST.** Creating and pushing a PUBLIC repository is
-   outward-facing and effectively irreversible — it is immediately cloneable,
-   forkable, and indexable. The confirmation must name three things: the target
-   repository (`<owner>/<name>`), the visibility (PUBLIC), and that the extracted
-   subdirectory's FULL GIT HISTORY becomes public. Do not proceed without it.
-2. Preview, then run:
-
-   ```bash
-   # Preview first — no --auto. The preview prints the real `gh repo create`
-   # visibility flag the live run would use.
-   uv run python scripts/cpv_strip_dev.py <plugin> --dry-run \
-     --extract <source-dir>/ --force-extract --visibility public
-
-   # Live run
-   uv run python scripts/cpv_strip_dev.py <plugin> --auto \
-     --extract <source-dir>/ --force-extract --visibility public
-   ```
-
-   It creates the repo, extracts the source subdirectory WITH its history via
-   `git filter-repo`, runs the fail-closed secret gate, pushes, removes the
-   directory from the plugin tree, and records `{path, url, sha}` in
-   `cpv.strip.extract[]`. `--force-extract` bypasses the 256 KB / 20-file skip
-   so a small crate still extracts.
-3. **If the secret gate blocks (STRIP-S001 / STRIP-S002), DO NOT bypass it.**
-   STRIP-S001 means trufflehog found secrets in the extracted history;
-   STRIP-S002 means the scan could not be trusted (tool absent, timed out, or
-   errored). Purge the secret from history — or make the tool available — and
-   retry. NEVER downgrade to `--visibility private` just to get past a finding:
-   that hides the leak instead of fixing it, and the source repo must be public
-   for the CI clone to work tokenlessly.
-4. Wire the plugin's release CI to clone that repo by the pinned URL/tag from
-   `cpv.strip.extract[]`, build the per-platform × per-arch binaries, and commit
-   ONLY the binaries into `bin/`. No source, no build libraries, no submodule.
-
-## RC-SUBMODULE-SHIPS — a non-build-source submodule ships its content
-
-| Field | Value |
-|---|---|
-| **Severity** | WARNING |
-| **Validator** | `validate_plugin.py` (`validate_cross_platform`) |
-| **Triggered by** | Any non-build-source submodule in `.gitmodules` (non-hinted source dirs like `engine/`, a repo-named crate, OR dev/test tooling like `tests/`, `docs/`, `examples/`) |
-| **Why it matters** | Claude Code recursively fetches submodule content on install, so every file in the submodule ships to every user — a submodule pointer keeps nothing out |
-
-### Fix
-
-1. Confirm the submodule content is genuinely meant to be distributed and is
-   safe to ship.
-2. If it is build/dev/test tooling (docs, tests, examples) or non-hinted
-   compile source, it need NOT ship: reference it out-of-tree instead of linking
-   a submodule — have the build CI clone it by a pinned URL/tag (see
-   `scripts/cpv_strip_dev.py`), and remove the entry from `.gitmodules`.
-3. If it is genuinely required at runtime, keep it — but be aware its full
-   content ships to every user.
-
-## RC-SHIP-BINARY-ONLY-STRICT — the opt-in escalation is blocking
+## RC-TRACKED-REGENERABLE — a dependency, cache or intermediate is tracked
 
 | Field | Value |
 |---|---|
 | **Severity** | MAJOR (publish-blocking) |
-| **Validator** | `validate_plugin.py` (`validate_cross_platform`) |
-| **Triggered by** | The manifest declares `cpv.canon: ship-only-binary` AND the plugin links ANY `.gitmodules` entry (build-source or other) OR ships in-tree compile-source |
-| **Why it matters** | The plugin opted into strict enforcement of the canon, so a shipped submodule or in-tree source is a hard violation that blocks the publish |
+| **Validator** | `validate_plugin.py` (`validate_cross_platform`), via `cpv_ship_canon.verify_tracked_regenerable` |
+| **Triggered by** | A git-tracked `node_modules/`, `.venv/`, `__pycache__/`, tool cache, `.tox/`, `.gradle/`, `Pods/`; `venv/` with `pyvenv.cfg`; `target/` beside `Cargo.toml` / `pom.xml`; `vendor/` beside `go.mod` / `composer.json` / `Gemfile`; `.build/` beside `Package.swift`; or stray `.pyc` / `.pyo` / `.o` / `.obj` / `.a` / `.lib` / `.class` files outside the top-level `bin/` |
+| **Why it matters** | Every tracked byte ships to every user. A dependency tree or compile intermediate is regenerable and redownloadable, so it is dead weight and an unreviewed attack surface |
 
 ### Fix
 
-1. Migrate the plugin to the canon: apply the `RC-SHIP-BINARY-ONLY` /
-   `RC-SUBMODULE-SHIPS` fixes above — extract all compile source to a separate
-   repo cloned by URL/tag in CI, remove every `.gitmodules` entry, and ship only
-   the built binaries under `bin/`.
-2. OR remove the `cpv.canon: ship-only-binary` opt-in from `plugin.json` until
-   the plugin is migrated. Dropping the opt-in reverts the finding to the
-   non-blocking `RC-SHIP-BINARY-ONLY` / `RC-SUBMODULE-SHIPS` WARN (the
-   never-retro-break guarantee — a plugin that does not opt in never blocks on
-   this canon). Prefer option 1; drop the opt-in only as a temporary measure.
-3. Note: renaming the submodule path (e.g. `rust/` → `tests/rust/`) does NOT
-   clear the STRICT block — it escalates on ANY `.gitmodules` entry regardless of
-   path.
+1. Untrack it, keeping the files on disk: `git rm -r --cached <directory>` (the
+   finding names the directory and an example file).
+2. Add the directory to `.gitignore` (the generated `.gitignore` already lists
+   them) and commit both changes.
+3. Do NOT untrack `src/`, `bin/` or a lockfile such as `Cargo.lock`: those are
+   what the canon tracks. If a built shared library under `bin/` is hidden by a
+   `*.so` ignore pattern, re-include it with `!bin/**/*.so`.
+4. A `.gitmodules` submodule that holds a redownloadable library or dependency
+   should be removed; CPV reports no finding for it, so this one is the
+   author's judgement (see the canon reference, "Git submodules").
+
+## RC-BIN-WITHOUT-SRC — binaries ship, their source does not
+
+| Field | Value |
+|---|---|
+| **Severity** | MAJOR (publish-blocking) |
+| **Validator** | `validate_plugin.py` (`validate_cross_platform`), via `cpv_ship_canon.verify_bin_has_source` |
+| **Triggered by** | Compiled binaries (ELF / Mach-O / PE magic, or a compiled suffix) are shipped in the top-level `bin/`, and no compile source is tracked anywhere. A `.gitmodules` entry counts as source present |
+| **Why it matters** | A binary nothing tracked can rebuild cannot be reviewed or reproduced; this is the shape plugins migrated under the retired canon now have |
+
+### Fix
+
+1. Commit the source that builds `bin/` under `src/`.
+2. If the source was extracted by the retired canon (a `cpv.strip.extract[]`
+   record in `plugin.json`), bring it back with
+   `uv run python scripts/cpv_strip_dev.py <plugin> --restore`, commit it under
+   `src/`, and drop the record from `cpv.strip.extract[]`.
+3. Record the build in `cpv.attest[]` (`cpv-remote-validate attest --emit .`);
+   `source_commit` now points into the same repository.
+
+## RC-SRC-OUTSIDE-SRC — the source is tracked, but not under src/
+
+| Field | Value |
+|---|---|
+| **Severity** | WARNING |
+| **Validator** | `validate_plugin.py` (`validate_cross_platform`), via `cpv_ship_canon.verify_bin_has_source` |
+| **Triggered by** | Compiled binaries ship in the top-level `bin/` and compile source is tracked, but none of it under `src/` |
+| **Why it matters** | The ruling places the sources that build `bin/` under `src/`, so tooling and reviewers find them in one place |
+
+### Fix
+
+Move the source (and its build manifest, `Cargo.toml` / `go.mod` / build
+scripts) under `src/` with `git mv`, update the build paths, and rebuild `bin/`.
+
+## RC-BUILD-OUTPUT-SHIPS-SOURCE — build output committed outside bin/
+
+| Field | Value |
+|---|---|
+| **Severity** | MAJOR (publish-blocking) |
+| **Validator** | `validate_plugin.py` (`validate_cross_platform`), via `cpv_ship_canon.verify_build_roles` |
+| **Triggered by** | Build output (`dist/`, `build/`, `out/`, `target/` or a declared `outDir`) is committed beside its generating source. Output in the top-level `bin/` beside `src/` is the required shape and never fires; a build directory nested in `bin/` (e.g. `bin/dist/`) still does |
+| **Why it matters** | A build directory is a regenerable intermediate; only the built output in `bin/` ships |
+
+### Fix
+
+1. Build the source into the top-level `bin/` (change the build's output
+   directory).
+2. `git rm -r --cached <output-dir>` and add the directory to `.gitignore`.
+
+## RC-EXTRACT-COMPILE-SOURCE — an extract record points at compile source
+
+| Field | Value |
+|---|---|
+| **Severity** | MAJOR (publish-blocking) |
+| **Validator** | `validate_plugin.py` (`validate_cross_platform`), via `cpv_ship_canon.verify_extract_records` |
+| **Triggered by** | A `cpv.strip.extract[]` record in `plugin.json` whose `path` is `src`, under `src/`, or a compile-source directory |
+| **Why it matters** | Compile source must stay git-tracked under `src/`. Extract records are only for dev parts (`tests/`, `design/`, `git-hooks/`) |
+
+### Fix
+
+1. `uv run python scripts/cpv_strip_dev.py <plugin> --restore` re-clones the
+   extracted source at its pinned sha as plain files.
+2. Commit the restored source under `src/` and remove the record from
+   `cpv.strip.extract[]`.
 
 ## RC-MIXED-COMPILED — informational, no action
 
@@ -148,9 +135,7 @@ only when the manifest opts in.
 
 ### Fix
 
-No action required. This INFO simply surfaces that the plugin ships a compiled
-component alongside a script-primary pipeline. The compiled build is already
-gated by `RC-SHIP-BINARY-ONLY` and the generated `publish.py` G2e build gate
-regardless of profile — no separate compiled pipeline profile is needed. If
-`RC-SHIP-BINARY-ONLY` also fired, act on that; `RC-MIXED-COMPILED` alone needs
-nothing.
+No action required. The compiled build is gated by the checks above and the
+generated `publish.py` G2e build gate regardless of profile — no separate
+compiled pipeline profile is needed. If one of the findings above also fired,
+act on that; `RC-MIXED-COMPILED` alone needs nothing.

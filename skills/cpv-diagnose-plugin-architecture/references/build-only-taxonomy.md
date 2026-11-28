@@ -19,19 +19,19 @@ the `category` field on each finding; map it to the remediation here.
 
 ## Category 1 — BUILD_SOURCE
 
-Source code and build manifests that only PRODUCE the `bin/` binaries —
-they are never executed at runtime. The compiled output in `bin/` ships;
-the source does not.
+Source code and build manifests that PRODUCE the `bin/` binaries — they are
+never executed at runtime. The compiled output in `bin/` ships, and so does the
+source: owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1) — "the src folder must
+contain (that is: git track) the sources that when compiled will build into the
+bin folder the binaries that are shipped with the plugin."
 
-**Remediation:** strip the source into a SEPARATE repository the plugin
-references by pinned URL + SHA. NOT a git submodule — Claude Code
-recursively fetches submodule content on install (verified on
-perfect-skill-suggester 3.10.8), so a submodule pointer keeps nothing out
-of a user's install. Add a `cpv.strip.extract[]` entry to `plugin.json` and
-run `cpv strip-dev-parts`; the strip removes the directory from the plugin
-tree and records `{path, url, sha}`, and the release CI clones that repo by
-URL to build the binaries. The engine emits a ready-to-paste
-`strip_extract_entry` on each `BUILD_SOURCE` finding.
+**Remediation:** none. The engine classifies `BUILD_SOURCE` for the inventory
+only: it gets no strip recommendation, no `strip_extract_entry`, and it is
+counted as shipped runtime mass, not strippable savings. Keep the source
+tracked under `src/` (`RC-BIN-WITHOUT-SRC` / `RC-SRC-OUTSIDE-SRC` check this).
+A git submodule does not change that: Claude Code recursively fetches
+submodule content on install (verified on perfect-skill-suggester 3.10.8), so
+a submodule path ships its content too and the engine gives it no opinion.
 
 **Per-language signals:**
 
@@ -56,10 +56,12 @@ URL to build the binaries. The engine emits a ready-to-paste
 Dependency trees that the Anthropic plugins-reference says to install at
 RUNTIME into `${CLAUDE_PLUGIN_DATA}` rather than ship in the plugin.
 
-**Remediation:** recommend the install-on-first-use pattern — a
-`SessionStart` (or `Setup`) hook that populates `${CLAUDE_PLUGIN_DATA}` on
-first run (cite the docs' npm example in `anthropic-plugin-components.md`)
-— AND gitignore the shipped copy so it stops being tracked. The engine
+**Remediation:** untrack the shipped copy (`git rm -r --cached <dir>`) and
+gitignore it so it stops being tracked (it is regenerable and redownloadable;
+`RC-TRACKED-REGENERABLE` blocks a publish while it is tracked), and recommend
+the install-on-first-use pattern — a `SessionStart` (or `Setup`) hook that
+populates `${CLAUDE_PLUGIN_DATA}` on first run (cite the docs' npm example in
+`anthropic-plugin-components.md`). The engine
 lists each `RUNTIME_DEP` path in both `recommendations.claude_plugin_data`
 and `recommendations.gitignore_add`.
 
@@ -142,8 +144,8 @@ wrong recommendation:
 
 | Category | Recommend | Machinery |
 |---|---|---|
-| `BUILD_SOURCE` | Strip into a git submodule | `cpv.strip.extract[]` + `cpv strip-dev-parts` |
-| `RUNTIME_DEP` | Install on first use; gitignore the shipped copy | `${CLAUDE_PLUGIN_DATA}` `SessionStart` hook + `.gitignore` |
+| `BUILD_SOURCE` | No action — compile source is required and ships tracked under `src/` | none (informational; reported as shipped runtime mass) |
+| `RUNTIME_DEP` | Untrack (`git rm -r --cached`) and gitignore; install on first use | `.gitignore` + `${CLAUDE_PLUGIN_DATA}` `SessionStart` hook |
 | `DEV_ONLY` | Strip into a submodule, or gitignore if regenerable (`.github/` = INFO only) | `cpv.strip.extract[]` (default already does `tests/`) + `.gitignore` |
 | `BUILD_CACHE` | Gitignore; if tracked, `git rm --cached` then gitignore | `.gitignore` |
 | `RUNTIME_ESSENTIAL` | Leave it alone | n/a — ship-always |

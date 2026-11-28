@@ -77,10 +77,32 @@ are user-scope-specific; D13 also runs in plugin scope.
 | `RC-NAMESPACE-AMBIGUOUS-001` | MAJOR | A bare reference that exists in BOTH user/local scope and an installed plugin — ambiguous, pick one explicitly. |
 | `RC-NAMESPACE-UNRESOLVED-001` | **CRITICAL** | A referenced skill name resolves to nothing in user-scope, local-scope, or any installed plugin. |
 
+## src/ canon (TRDD-NFKQ65E1)
+
+Findings emitted by `scripts/validate_plugin.py::validate_cross_platform`
+(logic in `scripts/cpv_ship_canon.py`) under the owner src/ ruling of
+2026-11-28: the plugin git-tracks the sources in `src/` and the binaries built
+from them in `bin/`, and nothing regenerable. Fixes:
+`skills/cpv-fix-validation/references/ship-binary-only-fixes.md`; canon:
+`skills/cpv-canonical-pipeline/references/compiled-component-canon.md`. These
+rule ids are published without a number suffix and stay stable.
+
+| Code | Severity | When emitted |
+|------|----------|--------------|
+| `RC-TRACKED-REGENERABLE` | MAJOR | A dependency tree, cache or compile intermediate (`node_modules/`, `.venv/`, `__pycache__/`, `target/` beside a manifest, stray `.o` / `.class` files, ...) is git-tracked. |
+| `RC-BIN-WITHOUT-SRC` | MAJOR | Compiled binaries ship in the top-level `bin/` and no compile source is tracked anywhere. |
+| `RC-SRC-OUTSIDE-SRC` | WARNING | Compiled binaries ship in `bin/` and source is tracked, but none of it under `src/`. |
+| `RC-BUILD-OUTPUT-SHIPS-SOURCE` | MAJOR | Build output (`dist/`, `build/`, `out/`, a declared `outDir`) is committed outside the top-level `bin/` beside its generating source. |
+| `RC-EXTRACT-COMPILE-SOURCE` | MAJOR | A `cpv.strip.extract[]` record points at compile source. |
+
+The retired ship-only-binary ids (`RC-SHIP-BINARY-ONLY` and its `-STRICT`,
+`-OPTOUT`, `-DECLARED` variants, `RC-SUBMODULE-SHIPS`, `RC-PLATFORM-BLOAT`,
+`RC-PLATFORM-DELIVERY-OK`) are no longer emitted; `cpv.canon` is an inert key.
+
 ## Other finding codes
 
 This registry intentionally only documents codes added or revised by
-TRDD-25b9be90 and TRDD-d1f74670. Pre-existing codes (e.g.
+TRDD-25b9be90, TRDD-d1f74670 and TRDD-NFKQ65E1. Pre-existing codes (e.g.
 `RC-MKPL-METADATA-DRIFT`, `RC-NONSTD-DIR-001`,
 `RC-STRIP-GITMODULES-IMPORT-FAILED`, `RC-DATA-INSTALLER-001`, `RC-021`,
 `RC-110..148`) are documented inline at their emission sites in

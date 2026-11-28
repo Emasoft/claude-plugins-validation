@@ -30,7 +30,7 @@ This skill performs DESTRUCTIVE operations (creates GitHub repos, rewrites git h
 
 - `gh repo view <owner>/<plugin>-<target>` pre-flight — abort if the repo exists with non-trivial content (race or squat detected)
 - If the repo exists AND is empty → re-use it
-- If the repo doesn't exist → `gh repo create` with the visibility resolved from `--visibility` (DEFAULT `private`; `public` is the ship-only-binary compile-source case)
+- If the repo doesn't exist → `gh repo create` with the visibility resolved from `--visibility` (DEFAULT `private`; `public` is an explicit, deliberate choice)
 - Post-create empty-state verification before pushing the migration commit
 
 ### Secret gate before a push (STRIP-S001 / STRIP-S002)
@@ -40,7 +40,7 @@ This skill performs DESTRUCTIVE operations (creates GitHub repos, rewrites git h
 - `trufflehog git file://<clone>` scans the filtered clone's FULL history after `git remote add` and BEFORE the push (30-minute timeout)
 - Any finding on a PUBLIC target → `STRIP-S001`, push refused
 - trufflehog absent, timed out, or a non-`{0,183}` exit on a PUBLIC target → `STRIP-S002`, push refused (a scan that cannot be trusted is not a clean scan)
-- A PRIVATE target warns and proceeds — it is not the leak surface the public compile-source case introduces
+- A PRIVATE target warns and proceeds — it is not the leak surface a public target introduces
 
 NEVER downgrade a PUBLIC run to `--visibility private` to clear a finding. Purge the secret from history (or make the tool available) and retry.
 
@@ -89,4 +89,4 @@ ONE extraction target per plugin by default:
 
 The extracted directory is removed from the plugin tree, so it no longer ships to end users. Developers get it back with `--restore`, which re-clones each record at its pinned SHA to the SAME path the original folder occupied — so references in CI / scripts / README keep working.
 
-`design/` and `git-hooks/` are tiny (<300 KB combined) and intentionally stay in the main repo. Add more entries to `cpv.strip.extract[]` in `plugin.json` if your plugin has additional heavy dev folders worth stripping, or pass `--extract <path>/` for a one-off (for example the compile-source directory of a compiled component). See §5 of TRDD-793ac32a for the declaration schema.
+`design/` and `git-hooks/` are tiny (<300 KB combined) and intentionally stay in the main repo. Add more entries to `cpv.strip.extract[]` in `plugin.json` if your plugin has additional heavy dev folders worth stripping, or pass `--extract <path>/` for a one-off. Compile source (`src/`, or a compile-source directory of a compiled component) is NEVER a strip target: the owner src/ ruling of 2026-11-28 (TRDD-NFKQ65E1) requires it to stay git-tracked under `src/`, and `RC-EXTRACT-COMPILE-SOURCE` flags a record that points at it. See §5 of TRDD-793ac32a for the declaration schema.

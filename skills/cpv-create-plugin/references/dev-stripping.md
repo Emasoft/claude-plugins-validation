@@ -49,6 +49,11 @@ whose installed `rust/` submodule carried 1.7 MB of Rust source into the
 plugin cache. So a submodule pointer excludes nothing, which is why the
 engine writes no `.gitmodules`.
 
+Only dev parts (`tests/`, `design/`, `git-hooks/`) are stripped. Compile source
+is never a strip target: it stays git-tracked under `src/` (owner src/ ruling
+2026-11-28, TRDD-NFKQ65E1; `RC-EXTRACT-COMPILE-SOURCE` flags a record that
+points at it).
+
 This pattern is most useful when `tests/` is large (fixtures, sample
 data, snapshots). For a typical CPV-style plugin it saves only ~3 MB,
 but for plugins with heavy fixtures / sample corpora it can save much
