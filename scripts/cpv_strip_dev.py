@@ -33,16 +33,17 @@ This file is the **engine** (pure functions). The CLI surface lives in
 
     cpv strip-dev-parts <plugin>          # dry-run preview (no --auto)
     cpv strip-dev-parts <plugin> --auto   # standard rules, live execution
-    cpv strip-dev-parts <plugin> --auto --visibility public  # #175 compile-source mirror
-    cpv strip-dev-parts <plugin> --dry-run [--force-extract]
+    cpv strip-dev-parts <plugin> --dry-run
     cpv strip-dev-parts <plugin> --check  # CI gate: dev parts gone?
-    cpv strip-dev-parts <plugin> --restore  # re-clone dev parts back
+    cpv strip-dev-parts <plugin> --restore  # re-clone recorded parts back (the way back for a
+                                            # source extracted under the retired canon)
 
-`--visibility {public,private}` (default private) sets the created source
-repo's visibility; a PUBLIC push is fail-closed secret-scanned first (the
-#175 compile-source repo is cloned tokenlessly by the plugin's release CI, so
-its full extracted history goes public). `--force-extract` bypasses the
-size/file threshold for the compile-source/canon migration.
+Dev parts only (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): compile source
+stays git-tracked under src/ and builds into bin/. An extract of `src/`, of a
+path under it, or of a directory with a build manifest is REFUSED with
+STRIP-E008 before anything moves. The public source mirror of the retired
+canon is gone: every extracted repo is private, a secret found in its history
+blocks the push (STRIP-S001), and an existing repo is reused only if private.
 
 Security model is documented in:
   * `cpv_validate_gitmodules.py` — `.gitmodules` URL allowlist (still
@@ -78,6 +79,7 @@ from pathlib import Path
 # called as a script (sys.path may not include the scripts/ folder).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cpv_network_resilience import gh_with_retry, git_with_retry  # noqa: E402
+from cpv_ship_canon import extract_path_holds_compile_source  # noqa: E402
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -165,7 +167,8 @@ class StripError(RuntimeError):
     Carries a stable error code (STRIP-Wxxx for working-tree safety,
     STRIP-Exxx for path errors, STRIP-Gxxx for gh-repo errors,
     STRIP-Hxxx for history errors, STRIP-Rxxx for record-schema errors,
-    STRIP-Sxxx for the fail-closed secret-scan gate).
+    STRIP-E008 for a refused compile-source extract, STRIP-E009 for a push into a
+    non-private existing repo, STRIP-Sxxx for the fail-closed secret-scan gate).
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -658,6 +661,22 @@ def build_plan(
 
     # Validate every src path before returning.
     for t in targets:
+        # Refuse compile source up front (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): it must stay
+        # git-tracked under src/ and build into bin/, never move to a separate repo. This runs in
+        # build_plan, not validate_src_path, because `--restore` and the record validator also call
+        # validate_src_path and must still be able to re-materialise `src/...` from a record written
+        # under the retired canon. Failing here (before any gh/git/manifest step) means nothing moves.
+        if extract_path_holds_compile_source(plugin_root, t.src):
+            raise StripError(
+                "STRIP-E008",
+                (
+                    f"src '{t.src}' is src/ or a source build directory (a build manifest at its top level) "
+                    f"and cannot be extracted: the owner src/ ruling "
+                    f"(2026-11-28, TRDD-NFKQ65E1) requires the sources that build into bin/ to stay git-tracked "
+                    f"under src/. Only dev parts (tests/, design/, git-hooks/) are extracted. A source already "
+                    f"extracted under the retired canon comes back with `cpv strip-dev-parts <plugin> --restore`."
+                ),
+            )
         validate_src_path(t.src, plugin_root)
         # submodule_path is where the extracted content gets re-mounted as a
         # git submodule — validate it the SAME way as src (name / reserved-set /
@@ -718,16 +737,61 @@ def gh_repo_exists_and_populated(submodule: str) -> tuple[bool, bool]:
     return True, not is_empty
 
 
+def _gh_repo_visibility(submodule: str) -> str | None:
+    """Return the repo's visibility upper-cased (`PRIVATE`, `PUBLIC`, `INTERNAL`) via `gh repo view`, or None.
+
+    None means the visibility could not be read (gh missing, non-zero exit, timeout, unparseable output). The
+    caller treats None as NOT private: fail closed.
+    """
+    gh_bin = shutil.which("gh")
+    if gh_bin is None:
+        return None
+    try:
+        res = subprocess.run(
+            [gh_bin, "repo", "view", submodule, "--json", "visibility"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if res.returncode != 0:
+        return None
+    try:
+        info = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return None
+    visibility = info.get("visibility") if isinstance(info, dict) else None
+    return visibility.upper() if isinstance(visibility, str) and visibility else None
+
+
+def _require_private_repo(submodule: str) -> None:
+    """Refuse (STRIP-E009) to push into an EXISTING repo unless it is verifiably PRIVATE.
+
+    Why: a push publishes the extracted history, and every repo this engine creates is private; an existing
+    repo it did not create may be public (or internal), so reusing it would leak. Fail closed: a visibility that
+    cannot be read counts as not private.
+    """
+    visibility = _gh_repo_visibility(submodule)
+    if visibility != "PRIVATE":
+        raise StripError(
+            "STRIP-E009",
+            (
+                f"existing repo {submodule} is not verifiably PRIVATE (visibility: {visibility or 'unreadable'}); "
+                f"refusing to push the extracted history into it. Make it private or delete it, then rerun."
+            ),
+        )
+
+
 # ── Public convenience: dry-run summary ───────────────────────────────────────
 
 
-def summarise_plan(plan: StripPlan, *, visibility: str = "private", force_extract: bool = False) -> str:
+def summarise_plan(plan: StripPlan) -> str:
     """Return a multi-line human-readable summary of what `apply_plan` would do.
 
     Used by `--dry-run` mode to show the user EXACTLY what's about to
-    happen before any GH repo is created or any commit is made. ``visibility``
-    and ``force_extract`` mirror the live-execution flags so the preview shows
-    the actual `gh repo create` flag and the actual strip recommendation.
+    happen before any GH repo is created or any commit is made.
     """
     lines = [
         f"Plan for {plan.plugin_root}:",
@@ -744,13 +808,13 @@ def summarise_plan(plan: StripPlan, *, visibility: str = "private", force_extrac
         # Heuristic recommendation — surface but never auto-skip targets.
         # The user's explicit cpv.strip.extract[] config wins; this is just
         # advice when the dry-run plan looks like a waste of effort.
-        worth, reason = should_strip_target(t, plan.plugin_root, force_extract=force_extract)
+        worth, reason = should_strip_target(t, plan.plugin_root)
         marker = "✓" if worth else "⚠"
         lines.append(f"      {marker} {reason}")
-    vis_flag = "--public" if visibility == "public" else "--private"
+    # Extracted repos are always private (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1).
     lines.append("Steps that would execute (in order):")
     for i, t in enumerate(plan.targets, start=1):
-        lines.append(f"  [{i}] gh repo create {t.submodule} {vis_flag}  (if it doesn't already exist + is empty)")
+        lines.append(f"  [{i}] gh repo create {t.submodule} --private  (if it doesn't already exist + is empty)")
         lines.append(f"      git clone --no-local <plugin> /tmp/cpv-strip-{uuid.uuid4().hex[:8]}/extract")
         # Preview MUST mirror _filter_and_push exactly: the real command
         # rstrips the trailing slash and filters ALL refs (no --refs main),
@@ -779,12 +843,7 @@ NEEDS_STRIP_BYTES_MIN: int = 256 * 1024
 NEEDS_STRIP_FILES_MIN: int = 20
 
 
-def should_strip_target(
-    target: ExtractTarget,
-    plugin_root: Path,
-    *,
-    force_extract: bool = False,
-) -> tuple[bool, str]:
+def should_strip_target(target: ExtractTarget, plugin_root: Path) -> tuple[bool, str]:
     """Return (worth-stripping, reason).
 
     Heuristic: a target is worth stripping when it is heavy by EITHER
@@ -794,21 +853,12 @@ def should_strip_target(
     of three big fixtures) strippable for the install-cache savings, while
     still skipping a tests/ that is a stub or a couple of smoke tests.
 
-    ``force_extract`` bypasses the size/file threshold: the #175 compile-source
-    / canon migration must extract a source dir regardless of size (a small
-    Rust crate is below the threshold but MUST be extracted). The existence
-    check still runs first — you cannot force-strip a directory that isn't
-    there (fail-safe: never "strip nothing").
-
     Reason string is always populated for surfacing to the user via
     --dry-run output / --check report.
     """
     src_dir = plugin_root / target.src
     if not src_dir.is_dir():
         return False, f"source path {target.src!r} does not exist (cannot strip nothing)"
-
-    if force_extract:
-        return True, "forced extraction — size threshold bypassed for compile-source/canon migration"
 
     total_bytes = 0
     total_files = 0
@@ -837,17 +887,15 @@ def should_strip_target(
 # ── Live execution ───────────────────────────────────────────────────────────
 
 
-def _ensure_repo_exists(target: ExtractTarget, plugin_name: str, visibility: str = "private") -> None:
+def _ensure_repo_exists(target: ExtractTarget, plugin_name: str) -> None:
     """Verify or create the target's GitHub repo. Idempotent.
 
-    On a fresh repo: `gh repo create --public|--private` (retry-wrapped) per
-    ``visibility`` (default ``private``). ``public`` is the #175 compile-source
-    case — the source repo the plugin's release CI clones by URL tokenlessly —
-    so it gets a "Source for …" description; ``private`` (the dev-artefacts
-    case) keeps the TRDD-793ac32a wording.
-    On an existing-but-empty repo: re-use. On an existing-AND-populated
+    On a fresh repo: `gh repo create --private` (retry-wrapped) with the
+    TRDD-793ac32a dev-artefacts description.
+    On an existing-but-empty repo: re-use, but only if it is PRIVATE (STRIP-E009 otherwise, or when its
+    visibility cannot be read): the push would publish the extracted history. On an existing-AND-populated
     repo: if `target.submodule_commit_sha` is pinned in plugin.json,
-    verify the remote HEAD matches; otherwise abort STRIP-G001 to refuse
+    verify the remote HEAD matches (and the repo is PRIVATE); otherwise abort STRIP-G001 to refuse
     silent overwrite of squatter content.
     """
     exists, populated = gh_repo_exists_and_populated(target.submodule)
@@ -856,6 +904,7 @@ def _ensure_repo_exists(target: ExtractTarget, plugin_name: str, visibility: str
         if target.submodule_commit_sha:
             head_sha = _gh_remote_head_sha(target.submodule)
             if head_sha and head_sha == target.submodule_commit_sha:
+                _require_private_repo(target.submodule)
                 print(
                     f"  [reuse] {target.submodule} exists, populated, and HEAD "
                     f"matches pinned SHA {head_sha[:8]}; reusing."
@@ -876,28 +925,23 @@ def _ensure_repo_exists(target: ExtractTarget, plugin_name: str, visibility: str
             f"--auto` again to verify) OR delete the remote repo and rerun.",
         )
     if exists and not populated:
+        _require_private_repo(target.submodule)
         print(f"  [reuse] {target.submodule} exists and is empty; reusing.")
         return
     gh_bin = shutil.which("gh")
     if gh_bin is None:
         raise StripError("STRIP-G003", "gh CLI not installed")
-    # Visibility drives BOTH the gh flag and the repo description. `public` is
-    # the #175 compile-source mirror (release CI clones it by URL, tokenless);
-    # `private` is the original dev-artefacts extraction.
-    if visibility == "public":
-        vis_flag = "--public"
-        description = f"Source for {plugin_name}, built into the shipped binaries (extracted by CPV cpv strip-dev-parts)"
-    else:
-        vis_flag = "--private"
-        description = f"Dev artefacts extracted from {plugin_name} (TRDD-793ac32a)"
-    print(f"  [create] gh repo create {target.submodule} {vis_flag}")
+    # Always private (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): the public compile-source mirror
+    # (`--visibility public`) is gone, so only dev artefacts are extracted and they stay private.
+    description = f"Dev artefacts extracted from {plugin_name} (TRDD-793ac32a)"
+    print(f"  [create] gh repo create {target.submodule} --private")
     gh_with_retry(
         [
             gh_bin,
             "repo",
             "create",
             target.submodule,
-            vis_flag,
+            "--private",
             "--description",
             description,
         ],
@@ -956,31 +1000,25 @@ def _parse_truffle_findings(stdout: str) -> list[str]:
     return out
 
 
-def _scan_clone_for_secrets(clone: Path, *, visibility: str) -> None:
+def _scan_clone_for_secrets(clone: Path) -> None:
     """Fail-closed secret scan of the filtered clone's FULL git HISTORY.
 
-    WHY THIS GATE EXISTS: ``git filter-repo`` PRESERVES history, so the
-    extracted subdirectory's every past commit rides along to the new repo. If
-    that repo is PUBLIC (the #175 compile-source case — the plugin's release CI
-    clones it by URL, tokenlessly), a secret buried in an old/deleted commit
-    leaks to the world the instant we push. So a PUBLIC target is FAIL-CLOSED
-    (BLOCK the push on any finding, or if the scan cannot be trusted), exactly
-    mirroring the issue-#169 pre-push secret gate. A PRIVATE target is not the
-    leak surface #175 introduces, so it WARNs and proceeds.
+    WHY THIS GATE EXISTS: ``git filter-repo`` PRESERVES history, so the extracted subdirectory's every past
+    commit rides along to the new repo, and a push to GitHub publishes that content even if it is deleted
+    later. So a finding (STRIP-S001, including exit 183 with unparseable output), or a scan that ran but
+    cannot be trusted (STRIP-S002: timeout, or an exit code other than 0/183), BLOCKS the push, for private
+    repos too (owner src/ ruling 2026-11-28 follow-up: security above all).
 
-    Scans the /tmp clone's `.git` history via ``trufflehog git file://<clone>``
-    (30-min timeout). Never runs a shell (args list) and never trusts a partial
-    scan for a public push.
+    The one relaxation: trufflehog NOT INSTALLED only warns and proceeds. Every repo this engine creates is
+    --private (the public compile-source mirror is gone), and requiring the tool would block every strip on
+    a machine without it. A pre-existing repo is gated separately by `_require_private_repo`.
+
+    Scans the /tmp clone's `.git` history via ``trufflehog git file://<clone>`` (30-min timeout). Never runs a
+    shell (args list).
     """
-    public = visibility == "public"
     truffle = shutil.which("trufflehog")
     if truffle is None:
-        if public:
-            raise StripError(
-                "STRIP-S002",
-                "trufflehog unavailable — refusing to push a PUBLIC repo unscanned (fail-closed)",
-            )
-        print("  [warn] trufflehog not installed — secret scan skipped for a PRIVATE repo")
+        print("  [warn] trufflehog not installed — secret scan skipped (repo is private)")
         return
     print(f"  [secret-scan] trufflehog git file://{clone}")
     try:
@@ -992,47 +1030,45 @@ def _scan_clone_for_secrets(clone: Path, *, visibility: str) -> None:
             check=False,
         )
     except subprocess.TimeoutExpired as e:
-        if public:
-            raise StripError(
-                "STRIP-S002",
-                "trufflehog scan timed out after 1800s — refusing to push a PUBLIC repo unscanned (fail-closed)",
-            ) from e
-        print("  [warn] trufflehog scan timed out — proceeding for a PRIVATE repo")
-        return
+        raise StripError(
+            "STRIP-S002", "trufflehog scan timed out after 1800s — refusing to push an unscanned history"
+        ) from e
     findings = _parse_truffle_findings(res.stdout)
     if findings:
-        if public:
-            raise StripError(
-                "STRIP-S001",
-                (
-                    f"trufflehog found {len(findings)} secret(s) in the extracted history "
-                    f"(e.g. {findings[0]}); refusing to push — the target repo would be PUBLIC "
-                    f"(#175 compile-source). Purge the secret(s) from history and retry."
-                ),
-            )
-        print(f"  [warn] trufflehog found {len(findings)} secret(s) in a PRIVATE repo's history; proceeding")
-        return
-    # No parseable findings, but `--fail` exits 183 ONLY on findings; any OTHER
-    # non-zero exit means the scan itself errored. For a PUBLIC push that is a
-    # scan we cannot trust, so block (fail-closed). Private proceeds.
-    if public and res.returncode not in (0, 183):
+        raise StripError(
+            "STRIP-S001",
+            (
+                f"trufflehog found {len(findings)} secret(s) in the extracted history "
+                f"(e.g. {findings[0]}); refusing to push. Purge the secret(s) from history and retry."
+            ),
+        )
+    # `--fail` makes trufflehog exit 183 ONLY when it found secrets. So exit 183 with no parseable
+    # findings still means "secrets found, output unreadable": block (S001), never pass. Only exit 0
+    # with no findings passes; any OTHER non-zero exit means the scan itself errored, so it cannot
+    # vouch for the history: block (S002).
+    if res.returncode == 183:
+        raise StripError(
+            "STRIP-S001",
+            "trufflehog reported findings (exit 183) that could not be parsed — refusing to push",
+        )
+    if res.returncode != 0:
         raise StripError(
             "STRIP-S002",
             (
                 f"trufflehog exited {res.returncode} without parseable findings — refusing to push "
-                f"a PUBLIC repo on an untrusted scan (fail-closed). stderr: {(res.stderr or '')[:200]}"
+                f"on an untrusted scan. stderr: {(res.stderr or '')[:200]}"
             ),
         )
 
 
-def _filter_and_push(target: ExtractTarget, plugin_root: Path, tmp_root: Path, *, visibility: str = "private") -> str:
+def _filter_and_push(target: ExtractTarget, plugin_root: Path, tmp_root: Path) -> str:
     """Clone main repo to tmpdir, filter-repo to keep only target.src,
     push to target.url. Uses --no-local so filter-repo refuses to operate
     on the original repo. Push is retry-wrapped against transient hiccups.
 
-    Before the push, ``visibility`` gates a fail-closed secret scan of the
-    filtered clone's full history (see ``_scan_clone_for_secrets``): a PUBLIC
-    push is BLOCKED on any finding; a PRIVATE push WARNs and proceeds.
+    Before the push, a fail-closed secret scan of the filtered clone's full
+    history runs (see ``_scan_clone_for_secrets``): a finding raises STRIP-S001
+    and nothing is pushed.
 
     Returns the 40-hex commit SHA that was pushed (the filtered clone's
     HEAD) — the clone-by-URL model records this SHA so ``--restore`` pins
@@ -1064,10 +1100,10 @@ def _filter_and_push(target: ExtractTarget, plugin_root: Path, tmp_root: Path, *
         capture_output=True,
         timeout=30,
     )
-    # FAIL-CLOSED secret gate — runs on the filtered clone's full history BEFORE
-    # the push. filter-repo preserves history, so an old secret would go PUBLIC
-    # the moment we push a public mirror; block it here (mirrors issue #169).
-    _scan_clone_for_secrets(clone, visibility=visibility)
+    # Fail-closed secret gate on the filtered clone's full history BEFORE the push (filter-repo
+    # preserves history, so an old secret rides along). A push publishes content even if it is
+    # deleted later, so a finding blocks every push, private repos included.
+    _scan_clone_for_secrets(clone)
     # Detect default branch name in the cloned repo (could be main or master).
     branch_res = subprocess.run(
         ["git", "-C", str(clone), "rev-parse", "--abbrev-ref", "HEAD"],
@@ -1188,7 +1224,7 @@ def _replace_with_url_reference(target: ExtractTarget, plugin_root: Path, sha: s
     )
 
 
-def apply_plan(plan: StripPlan, *, visibility: str = "private") -> None:
+def apply_plan(plan: StripPlan) -> None:
     """Execute the plan with idempotent state-machine recovery.
 
     Per TRDD-793ac32a §2.5, each transition is checkpointed to
@@ -1227,7 +1263,7 @@ def apply_plan(plan: StripPlan, *, visibility: str = "private") -> None:
                 {"current_state": StripState.REPO_VERIFIED.value}
             ):
                 save_state(plan.plugin_root, {"current_target_index": idx, "current_state": StripState.INIT.value})
-                _ensure_repo_exists(target, plugin_name, visibility=visibility)
+                _ensure_repo_exists(target, plugin_name)
                 save_state(
                     plan.plugin_root, {"current_target_index": idx, "current_state": StripState.REPO_VERIFIED.value}
                 )
@@ -1240,7 +1276,7 @@ def apply_plan(plan: StripPlan, *, visibility: str = "private") -> None:
             ):
                 tmp = Path(tempfile.mkdtemp(prefix=f"cpv-strip-{uuid.uuid4().hex[:8]}-"))
                 tmp_dirs.append(tmp)
-                target.pushed_sha = _filter_and_push(target, plan.plugin_root, tmp, visibility=visibility)
+                target.pushed_sha = _filter_and_push(target, plan.plugin_root, tmp)
                 save_state(
                     plan.plugin_root, {"current_target_index": idx, "current_state": StripState.CONTENT_PUSHED.value}
                 )
@@ -1390,15 +1426,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in ("-h", "--help"):
         print(__doc__)
         print("\nUsage:")
-        print("  cpv_strip_dev.py <plugin-path> --dry-run [--extract <src>...] [--visibility {public,private}] [--force-extract]")
+        print("  cpv_strip_dev.py <plugin-path> --dry-run [--extract <src>...]")
         print("  cpv_strip_dev.py <plugin-path> --check")
-        print("  cpv_strip_dev.py <plugin-path> --auto [--extract <src>...] [--visibility {public,private}] [--force-extract]")
+        print("  cpv_strip_dev.py <plugin-path> --auto [--extract <src>...]")
         print("  cpv_strip_dev.py <plugin-path> --restore")
         print("\nOptions:")
-        print("  --visibility {public,private}  visibility of the created source repo (default: private).")
-        print("                                 public is the #175 compile-source mirror; it fail-closed")
-        print("                                 secret-scans the extracted history before pushing.")
-        print("  --force-extract                bypass the size/file threshold (extract regardless of size).")
+        print("  --extract <src>  extract a dev part (tests/, design/, git-hooks/, ...) to its own private repo.")
+        print("                   Compile source (src/ or a build-manifest directory) is refused: git-tracked")
+        print("                   under src/ (owner ruling 2026-11-28, TRDD-NFKQ65E1).")
+        print("  --restore        the way back for a source extracted under the retired canon: re-clones every")
+        print("                   cpv.strip.extract[] record, pinned to its sha, into its recorded path.")
         return 0
 
     plugin_root = Path(args[0]).resolve()
@@ -1417,11 +1454,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # Manual flag parsing (this module deliberately does NOT use argparse — see
     # the 4 test_main_* stdout assertions that pin the `--help`/dry-run output).
-    # --visibility takes a value validated fail-fast against the 2-member set;
-    # --force-extract is a boolean. Option-injection-safe: no user string ever
-    # reaches a shell (every subprocess call is an args list).
+    # `--extract <src>` is the only value-taking option. Option-injection-safe: no
+    # user string ever reaches a shell (every subprocess call is an args list).
+    # `--visibility` and `--force-extract` were removed with the compile-source path
+    # (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): extracted repos are always private
+    # and there is no size-threshold bypass to migrate source out.
     explicit_targets: list[str] = []
-    visibility = "private"
     i = 0
     while i < len(flags):
         tok = flags[i]
@@ -1429,19 +1467,7 @@ def main(argv: list[str] | None = None) -> int:
             explicit_targets.append(flags[i + 1])
             i += 2
             continue
-        if tok == "--visibility":
-            if i + 1 >= len(flags):
-                print("ERROR: --visibility requires a value (public|private)", file=sys.stderr)
-                return 1
-            val = flags[i + 1]
-            if val not in ("public", "private"):
-                print(f"ERROR: --visibility must be one of public|private (got {val!r})", file=sys.stderr)
-                return 1
-            visibility = val
-            i += 2
-            continue
         i += 1
-    force_extract = "--force-extract" in flags
 
     try:
         plan = build_plan(plugin_root, explicit_targets=explicit_targets or None)
@@ -1462,7 +1488,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if dry_run:
-        print(summarise_plan(plan, visibility=visibility, force_extract=force_extract))
+        print(summarise_plan(plan))
         try:
             check_working_tree_safe(plugin_root, plan.targets)
         except StripError as e:
@@ -1471,7 +1497,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Live execution path. Requires --auto (no interactive mode in this RC).
     if "--auto" not in flags:
-        print(summarise_plan(plan, visibility=visibility, force_extract=force_extract))
+        print(summarise_plan(plan))
         print(
             "\nNOTE: pass --auto to actually run this. Without --auto the "
             "command stays in dry-run-only mode (no GitHub repos created, "
@@ -1487,7 +1513,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        apply_plan(plan, visibility=visibility)
+        apply_plan(plan)
     except StripError as e:
         print(f"FAILED to apply plan: {e}", file=sys.stderr)
         return 1

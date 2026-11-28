@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ship-only-binary canon — the three checks the canon shipped without (issue #185 §5/§6/§7).
+"""Ship checks — extract-record rot, licence/NOTICE gating and build-graph roles (issue #185 §5/§6/§7), plus the src/ ruling rules.
 
 `cpv_binary_attestation.py` closed §2/§3: a shipped binary now carries a record
 tying it to a source commit. These are the three remaining holes the same design
-review named, and each one is a case where the canon MOVES something out of the
-plugin and then never checks what it moved it to.
+review named, and each one is a case where something is MOVED out of the plugin
+and then nothing checks what it moved it to. Since the owner src/ ruling (2026-11-28, TRDD-NFKQ65E1) compile source stays git-tracked under src/ and builds into bin/, so a record that moved it out is itself a finding.
 
-**§5 — extracted-repo rot.** The canon moves compile source to a SEPARATE repo and
+**§5 — extracted-repo rot.** strip-dev moves dev parts (and, under the retired canon, compile source) to a SEPARATE repo and
 records it in `.claude-plugin/plugin.json` under `cpv.strip.extract[]` as
 `{path, url, sha}`. Nothing has ever verified those still resolve. A record whose
 repo was deleted, renamed, or made private is a dangling audit trail that still
@@ -17,8 +17,13 @@ airgapped or pre-install scan must never fail for want of a network — but a ch
 that could not run must NEVER read as a check that passed, so an uncontacted record
 is reported as `RC-EXTRACT-UNVERIFIED` rather than silently omitted.
 
-**§6 — licence/NOTICE gating.** Shipping only the binary drops the source tree that
-carried the LICENSE, so the installed artifact can end up with no licence text at
+`RC-EXTRACT-COMPILE-SOURCE` is the inverse of that migration: a record whose `path` is `src`, under `src/`, or
+has a build manifest at its top level is a leftover of the retired canon, and the ruling requires that source to be tracked under
+src/ (`cpv strip-dev-parts <plugin> --restore` brings it back). The path alone decides, so it needs no network
+and is reported even offline.
+
+**§6 — licence/NOTICE gating.** A shipped binary carries no licence text of its own: the repo LICENSE is not part of what a
+user installs, so the installed artifact can end up with no licence text at
 all — the user runs compiled code under terms nobody stated. `verify_binary_licences`
 fires only when compiled artifacts actually ship; a source-only plugin is out of
 scope (its own repo licence travels with it).
@@ -68,6 +73,7 @@ from cpv_pipeline_profile import _COMPILED_SOURCE_EXTS, _gitmodules_submodule_pa
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
     "classify_build_role",
+    "extract_path_holds_compile_source",
     "verify_binary_licences",
     "verify_build_roles",
     "verify_bin_has_source",
@@ -225,6 +231,24 @@ def verify_extract_records(plugin_root: Path, *, network: bool = False) -> list[
     if not records:
         return findings
 
+    # Owner src/ ruling 2026-11-28, TRDD-NFKQ65E1: compile source stays git-tracked under src/, so a record that
+    # moved it out is a leftover of the retired canon. This runs BEFORE the offline early return below: the path
+    # alone decides, and an offline scan (the default) must not miss it.
+    for record in records:
+        path = _string_field(record, "path")
+        if extract_path_holds_compile_source(plugin_root, path):
+            findings.append(
+                (
+                    "RC-EXTRACT-COMPILE-SOURCE",
+                    f"RC-EXTRACT-COMPILE-SOURCE: '{path}' was extracted to {_string_field(record, 'url')} but is "
+                    f"src/ or a source build directory (build manifest at its top level). The src/ ruling "
+                    f"requires compile source to stay git-tracked under "
+                    f"src/ (it builds into bin/); an extract record is only for dev parts. Run "
+                    f"`cpv strip-dev-parts <plugin> --restore` to bring it back, then drop this record from "
+                    f"cpv.strip.extract[].",
+                )
+            )
+
     if not network:
         listed = ", ".join(sorted(_string_field(r, "path") or _string_field(r, "url") for r in records))
         findings.append(
@@ -326,11 +350,11 @@ def verify_binary_licences(plugin_root: Path) -> list[tuple[str, str]]:
         (
             "RC-BINARY-NO-LICENCE",
             f"RC-BINARY-NO-LICENCE: this plugin ships {len(binaries)} compiled artifact(s) ({shipped}) "
-            f"but carries no LICENSE / LICENCE / COPYING / NOTICE file at its root or in bin/. Under the "
-            f"ship-only-binary canon the source tree that held the licence is no longer part of the "
-            f"plugin, so the installed artifact states no terms at all — the user runs compiled code "
-            f"under a licence nobody declared. Add the licence text (and any NOTICE the dependencies "
-            f"require) beside the binaries.",
+            f"but carries no LICENSE / LICENCE / COPYING / NOTICE file at its root or in bin/. A shipped "
+            f"binary needs its licence text (and any NOTICE its dependencies require) beside it: the "
+            f"repository LICENSE is not part of what a user installs, so the installed artifact would "
+            f"state no terms at all and the user would run compiled code under a licence nobody "
+            f"declared. Add them beside the binaries.",
         )
     ]
 
@@ -871,6 +895,60 @@ def verify_tracked_regenerable(plugin_root: Path) -> list[tuple[str, str]]:
 _BIN_SOURCE_EXTRA_EXTS: Final[frozenset[str]] = frozenset(
     {".java", ".kt", ".kts", ".scala", ".groovy", ".clj", ".hs", ".ml", ".nim", ".d", ".cr", ".f90", ".odin", ".wat", ".v"}
 )
+
+# Top-level files that mark a directory as a BUILD of compiled source (cargo, go, cmake/make, meson, swift,
+# zig, maven, gradle, .NET). Exact names, case-sensitive, except the project-file suffixes.
+_BUILD_MANIFEST_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "Cargo.toml",
+        "go.mod",
+        "CMakeLists.txt",
+        "Makefile",
+        "meson.build",
+        "Package.swift",
+        "build.zig",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+    }
+)
+_BUILD_MANIFEST_SUFFIXES: Final[tuple[str, ...]] = (".csproj", ".fsproj")
+
+
+def extract_path_holds_compile_source(plugin_root: Path, path: str) -> bool:
+    """True when `path` (a `cpv.strip.extract` path or `--extract` src) is `src/` or a source BUILD directory.
+
+    Why (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): "the src folder must contain (that is: git track) the
+    sources that when compiled will build into the bin folder the binaries that are shipped with the plugin."
+    The source that BUILDS bin/ stays tracked under src/ and is never extracted to a separate repo; test
+    sources are dev parts and strip normally. Used by `verify_extract_records` (a leftover record of the
+    retired canon) and by `cpv_strip_dev.build_plan` (refuse a new extract), so both judge identically.
+
+    A directory counts when its path is `src` or under `src/` (by name alone, so it is decidable even when
+    the directory is gone: an already-stripped record), OR its TOP LEVEL holds a build manifest
+    (`_BUILD_MANIFEST_NAMES`, or a `*.csproj` / `*.fsproj`). A directory that merely contains files with a
+    source suffix (`tests/` with Rust integration tests, `tests/fixtures/x.c`) is NOT compile source: a
+    suffix is evidence of a test, a fixture or a sample as often as of a build. An absent directory outside
+    src/ is undecidable and is not reported (`RC-BIN-WITHOUT-SRC` covers the binary side of that case).
+
+    Known edge, deliberate (fail closed): a `tests/` directory that has its own top-level Makefile (or any
+    other manifest above) IS refused, because a manifest is how a directory is built, whatever it is called.
+    Only the top level is read (no walk), so a symlink loop inside the directory cannot hang this check, and
+    it sees files that are not tracked yet.
+    """
+    rel = _normalize_rel(path)
+    if rel == "src" or rel.startswith("src/"):
+        return True
+    if not rel or rel == ".." or rel.startswith("../"):
+        return False
+    try:
+        entries = list((plugin_root / rel).iterdir())
+    except OSError:
+        return False
+    return any(
+        entry.is_file() and (entry.name in _BUILD_MANIFEST_NAMES or entry.suffix.lower() in _BUILD_MANIFEST_SUFFIXES)
+        for entry in entries
+    )
 
 
 def verify_bin_has_source(plugin_root: Path) -> list[tuple[str, str]]:

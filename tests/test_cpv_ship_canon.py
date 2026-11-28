@@ -200,6 +200,77 @@ class TestExtractRecordShape:
 
 
 # ---------------------------------------------------------------------------
+# §5 — compile source must never sit behind an extract record
+# ---------------------------------------------------------------------------
+# Owner src/ ruling 2026-11-28, TRDD-NFKQ65E1: compile source stays git-tracked
+# under src/ and builds into bin/. A plugin migrated under the retired canon
+# still carries a `cpv.strip.extract[]` record that moved its source out.
+
+
+class TestExtractCompileSource:
+    @pytest.mark.parametrize("path", ["src", "src/engine", "src/engine/core"])
+    def test_a_record_at_or_under_src_is_flagged(self, tmp_path: Path, path: str) -> None:
+        root = _with_records(tmp_path, _extract(path=path))
+        findings = verify_extract_records(root)
+        assert "RC-EXTRACT-COMPILE-SOURCE" in _rules(findings)
+        message = next(msg for rule, msg in findings if rule == "RC-EXTRACT-COMPILE-SOURCE")
+        assert path in message
+        assert "src/" in message
+        assert "cpv strip-dev-parts <plugin> --restore" in message
+
+    def test_a_dev_part_record_is_not_flagged(self, tmp_path: Path) -> None:
+        """Two-sided partner: the same record shape with path `tests` stays silent."""
+        root = _with_records(tmp_path, _extract(path="tests"))
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+    def test_the_finding_does_not_need_the_network(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The path alone decides; a reachable commit does not clear it."""
+        monkeypatch.setattr(cpv_ship_canon, "_github_commit_exists", lambda o, r, s: True)
+        root = _with_records(tmp_path, _extract(path="src/engine"))
+        assert _rules(verify_extract_records(root, network=True)) == ["RC-EXTRACT-COMPILE-SOURCE"]
+
+    @pytest.mark.parametrize(
+        ("directory", "manifest"),
+        [
+            ("rust", "Cargo.toml"),
+            ("engine", "CMakeLists.txt"),
+            ("native", "Makefile"),
+            ("dotnet", "App.fsproj"),
+            # Deliberate edge (fail closed): a manifest marks a directory as BUILT, whatever it is called.
+            ("tests", "Makefile"),
+        ],
+    )
+    def test_a_record_dir_with_a_build_manifest_is_flagged(self, tmp_path: Path, directory: str, manifest: str) -> None:
+        root = _with_records(tmp_path, _extract(path=directory))
+        (root / directory).mkdir()
+        (root / directory / manifest).write_text("x\n", encoding="utf-8")
+        (root / directory / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        assert "RC-EXTRACT-COMPILE-SOURCE" in _rules(verify_extract_records(root))
+
+    def test_a_record_dir_with_only_test_sources_is_not_flagged(self, tmp_path: Path) -> None:
+        """Minimal mutation of the case above: same `.rs` file, no build manifest. Owner src/ ruling: the source
+        that BUILDS bin/ stays; test sources (tests/it.rs, tests/fixtures/x.c) are dev parts."""
+        root = _with_records(tmp_path, _extract(path="tests"))
+        (root / "tests" / "fixtures").mkdir(parents=True)
+        (root / "tests" / "it.rs").write_text("fn it() {}\n", encoding="utf-8")
+        (root / "tests" / "fixtures" / "x.c").write_text("int x;\n", encoding="utf-8")
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+    def test_a_manifest_below_the_top_level_does_not_count(self, tmp_path: Path) -> None:
+        """Only the top level of the record directory is read."""
+        root = _with_records(tmp_path, _extract(path="tests"))
+        (root / "tests" / "sub").mkdir(parents=True)
+        (root / "tests" / "sub" / "Cargo.toml").write_text("x\n", encoding="utf-8")
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+    def test_a_record_for_an_absent_dir_is_undecidable_and_not_flagged(self, tmp_path: Path) -> None:
+        """An already-stripped dir is gone, so only its name can be judged. `rust` says
+        nothing; RC-BIN-WITHOUT-SRC covers the shipped-binary half of that case."""
+        root = _with_records(tmp_path, _extract(path="rust"))
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+
+# ---------------------------------------------------------------------------
 # §5 — offline default and the network probe
 # ---------------------------------------------------------------------------
 
@@ -359,6 +430,14 @@ class TestBinaryLicences:
             tmp_path, files={"LICENSES/MIT.txt": "MIT"}, binaries={"bin/tool-linux-x86_64": ELF + b"BUILD"}
         )
         assert verify_binary_licences(root) == []
+
+    def test_the_message_states_the_requirement_without_the_retired_canon(self, tmp_path: Path) -> None:
+        """The retired ship-only-binary canon must not leak into the wording: a shipped
+        binary needs its licence/NOTICE because it ships, whatever else ships beside it."""
+        root = _plugin(tmp_path, binaries={"bin/tool-linux-x86_64": ELF + b"BUILD"})
+        message = verify_binary_licences(root)[0][1]
+        assert "ship-only-binary" not in message.lower()
+        assert "LICENSE" in message and "NOTICE" in message
 
     def test_an_empty_licenses_directory_does_not_clear_it(self, tmp_path: Path) -> None:
         """Minimal mutation of the case above: same directory, no text in it. An empty

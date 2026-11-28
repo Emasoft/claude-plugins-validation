@@ -616,10 +616,9 @@ def test_record_extract_reference_is_idempotent(tmp_path):
 def test_apply_plan_writes_records_removes_dir_no_gitmodules(tmp_path, monkeypatch):
     plugin = _make_plugin(tmp_path, files={"tests/x.py": "print('x')\n"})
     plan = csd.build_plan(plugin, explicit_targets=["tests/"])
-    # Mock the two network-touching steps (repo create + filter/push). Both now
-    # accept the new keyword-only `visibility` kwarg apply_plan threads through.
-    monkeypatch.setattr(csd, "_ensure_repo_exists", lambda target, name, visibility="private": None)
-    monkeypatch.setattr(csd, "_filter_and_push", lambda target, root, tmp, visibility="private": _FAKE_SHA)
+    # Mock the two network-touching steps (repo create + filter/push).
+    monkeypatch.setattr(csd, "_ensure_repo_exists", lambda target, name: None)
+    monkeypatch.setattr(csd, "_filter_and_push", lambda target, root, tmp: _FAKE_SHA)
 
     csd.apply_plan(plan)
 
@@ -729,7 +728,7 @@ def test_stripped_plugin_passes_gitmodules_validator(tmp_path):
     assert cvg.validate_gitmodules(plugin) == []
 
 
-# ── #175 hardening: --visibility on _ensure_repo_exists ───────────────────────
+# ── Dev-part extraction creates a private repo (no public path since the 2026-11-28 src/ ruling) ──
 
 
 def _wire_gh_create(monkeypatch) -> list[list[str]]:
@@ -745,23 +744,11 @@ def _wire_gh_create(monkeypatch) -> list[list[str]]:
     return calls
 
 
-def test_ensure_repo_exists_public_uses_public_flag(monkeypatch):
-    """visibility=public → gh repo create --public + a compile-source description."""
-    calls = _wire_gh_create(monkeypatch)
-    target = csd.normalise_target("tests/", "Emasoft", "demo")
-    csd._ensure_repo_exists(target, "demo", visibility="public")
-    argv = calls[0]
-    assert "--public" in argv
-    assert "--private" not in argv
-    desc = argv[argv.index("--description") + 1]
-    assert "Source for demo" in desc
-
-
 def test_ensure_repo_exists_private_uses_private_flag(monkeypatch):
-    """visibility=private → gh repo create --private + the dev-artefacts description."""
+    """A fresh extract repo is created --private with the dev-artefacts description (no public path)."""
     calls = _wire_gh_create(monkeypatch)
     target = csd.normalise_target("tests/", "Emasoft", "demo")
-    csd._ensure_repo_exists(target, "demo", visibility="private")
+    csd._ensure_repo_exists(target, "demo")
     argv = calls[0]
     assert "--private" in argv
     assert "--public" not in argv
@@ -769,19 +756,17 @@ def test_ensure_repo_exists_private_uses_private_flag(monkeypatch):
     assert "Dev artefacts extracted from demo" in desc
 
 
-def test_ensure_repo_exists_defaults_to_private(monkeypatch):
-    """No visibility arg → private (the safe default)."""
-    calls = _wire_gh_create(monkeypatch)
-    target = csd.normalise_target("tests/", "Emasoft", "demo")
-    csd._ensure_repo_exists(target, "demo")
-    assert "--private" in calls[0]
-    assert "--public" not in calls[0]
+# ── Fail-closed secret gate in _filter_and_push (a finding blocks every push) ──
 
 
-# ── #175 hardening: fail-closed secret gate in _filter_and_push ───────────────
-
-
-def _mock_filter_and_push_env(monkeypatch, *, trufflehog_present: bool, secret_found: bool) -> list[list[str]]:
+def _mock_filter_and_push_env(
+    monkeypatch,
+    *,
+    trufflehog_present: bool,
+    secret_found: bool,
+    scan_returncode: int | None = None,
+    scan_times_out: bool = False,
+) -> list[list[str]]:
     """Wire _filter_and_push's git + trufflehog subprocess surface with fakes.
 
     No real git-filter-repo / trufflehog / network is invoked. Returns the list
@@ -808,6 +793,10 @@ def _mock_filter_and_push_env(monkeypatch, *, trufflehog_present: bool, secret_f
         c = list(cmd)
         prog = str(c[0])
         if "trufflehog" in prog:
+            if scan_times_out:
+                raise subprocess.TimeoutExpired(c, 1800)
+            if scan_returncode is not None:
+                return subprocess.CompletedProcess(c, scan_returncode, "", "scan error")
             if secret_found:
                 return subprocess.CompletedProcess(c, 183, secret_json + "\n", "")
             return subprocess.CompletedProcess(c, 0, "", "")
@@ -828,72 +817,270 @@ def _mock_filter_and_push_env(monkeypatch, *, trufflehog_present: bool, secret_f
     return pushes
 
 
-def test_filter_and_push_public_blocks_on_secret(tmp_path, monkeypatch):
-    """PUBLIC + a secret in the extracted history → STRIP-S001, push NOT reached."""
-    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=True)
+def test_filter_and_push_proceeds_when_trufflehog_absent(tmp_path, monkeypatch, capsys):
+    """trufflehog not installed → WARN and proceed (the one relaxation: every created repo is private)."""
+    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=False, secret_found=False)
     target = csd.normalise_target("tests/", "Emasoft", "demo")
-    with pytest.raises(csd.StripError) as exc:
-        csd._filter_and_push(target, tmp_path, tmp_path, visibility="public")
-    assert exc.value.code == "STRIP-S001"
-    assert pushes == []
-
-
-def test_filter_and_push_private_warns_on_secret(tmp_path, monkeypatch, capsys):
-    """PRIVATE + a secret → WARN and proceed (push reached, SHA returned)."""
-    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=True)
-    target = csd.normalise_target("tests/", "Emasoft", "demo")
-    sha = csd._filter_and_push(target, tmp_path, tmp_path, visibility="private")
+    sha = csd._filter_and_push(target, tmp_path, tmp_path)
     assert sha == _FAKE_SHA
     assert len(pushes) == 1
     assert "warn" in capsys.readouterr().out.lower()
 
 
-def test_filter_and_push_public_blocks_when_trufflehog_absent(tmp_path, monkeypatch):
-    """PUBLIC + trufflehog unavailable → STRIP-S002 (fail-closed), push NOT reached."""
-    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=False, secret_found=False)
+def test_filter_and_push_proceeds_when_clean(tmp_path, monkeypatch):
+    """A clean scan → push proceeds (the gate does not over-block)."""
+    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=False)
+    target = csd.normalise_target("tests/", "Emasoft", "demo")
+    sha = csd._filter_and_push(target, tmp_path, tmp_path)
+    assert sha == _FAKE_SHA
+    assert len(pushes) == 1
+
+
+def test_filter_and_push_blocks_on_secret(tmp_path, monkeypatch):
+    """A secret in the extracted history → STRIP-S001, nothing pushed (private repos included)."""
+    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=True)
     target = csd.normalise_target("tests/", "Emasoft", "demo")
     with pytest.raises(csd.StripError) as exc:
-        csd._filter_and_push(target, tmp_path, tmp_path, visibility="public")
+        csd._filter_and_push(target, tmp_path, tmp_path)
+    assert exc.value.code == "STRIP-S001"
+    assert pushes == []
+
+
+def test_filter_and_push_blocks_when_scan_times_out(tmp_path, monkeypatch):
+    """A scan that never finished cannot vouch for the history → STRIP-S002, nothing pushed."""
+    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=False, scan_times_out=True)
+    target = csd.normalise_target("tests/", "Emasoft", "demo")
+    with pytest.raises(csd.StripError) as exc:
+        csd._filter_and_push(target, tmp_path, tmp_path)
     assert exc.value.code == "STRIP-S002"
     assert pushes == []
 
 
-def test_filter_and_push_private_proceeds_when_trufflehog_absent(tmp_path, monkeypatch):
-    """PRIVATE + trufflehog unavailable → WARN and proceed (private is not fail-closed)."""
-    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=False, secret_found=False)
+def test_filter_and_push_blocks_when_scan_errors(tmp_path, monkeypatch):
+    """trufflehog exiting with an error code (not 0/183) and no findings → STRIP-S002, nothing pushed."""
+    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=False, scan_returncode=2)
     target = csd.normalise_target("tests/", "Emasoft", "demo")
-    sha = csd._filter_and_push(target, tmp_path, tmp_path, visibility="private")
-    assert sha == _FAKE_SHA
-    assert len(pushes) == 1
+    with pytest.raises(csd.StripError) as exc:
+        csd._filter_and_push(target, tmp_path, tmp_path)
+    assert exc.value.code == "STRIP-S002"
+    assert pushes == []
 
 
-def test_filter_and_push_public_proceeds_when_clean(tmp_path, monkeypatch):
-    """PUBLIC + a clean scan → push proceeds (the gate does not over-block)."""
-    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=False)
+def test_filter_and_push_blocks_on_unparseable_findings(tmp_path, monkeypatch):
+    """`--fail` exits 183 only on findings: exit 183 with empty stdout is a secret we cannot read → STRIP-S001."""
+    pushes = _mock_filter_and_push_env(monkeypatch, trufflehog_present=True, secret_found=False, scan_returncode=183)
     target = csd.normalise_target("tests/", "Emasoft", "demo")
-    sha = csd._filter_and_push(target, tmp_path, tmp_path, visibility="public")
-    assert sha == _FAKE_SHA
-    assert len(pushes) == 1
+    with pytest.raises(csd.StripError) as exc:
+        csd._filter_and_push(target, tmp_path, tmp_path)
+    assert exc.value.code == "STRIP-S001"
+    assert "exit 183" in str(exc.value)
+    assert pushes == []
 
 
-# ── #175 hardening: force_extract bypasses the size threshold ─────────────────
+# ── Reusing an EXISTING repo requires it to be verifiably private (STRIP-E009) ──
 
 
-def test_should_strip_target_force_extract_overrides_threshold(tmp_path):
-    """A below-threshold dir is skipped by default but extracted under force_extract."""
-    plugin = _make_plugin(tmp_path, files={"tests/test_a.py": "a", "tests/test_b.py": "b"})
+def _wire_existing_repo(monkeypatch, *, populated: bool, view_stdout: str, view_returncode: int = 0) -> list[list[str]]:
+    """Wire _ensure_repo_exists onto an EXISTING repo whose `gh repo view --json visibility` answers as given.
+
+    Returns the list of gh_with_retry argv: a reuse must never reach `gh repo create`.
+    """
+    created: list[list[str]] = []
+    monkeypatch.setattr(csd, "gh_repo_exists_and_populated", lambda sub: (True, populated))
+    monkeypatch.setattr(csd, "_gh_remote_head_sha", lambda sub: _FAKE_SHA)
+    monkeypatch.setattr(csd.shutil, "which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(csd, "gh_with_retry", lambda argv, **kw: created.append(list(argv)))
+
+    def fake_run(cmd, **kw):
+        c = list(cmd)
+        assert c[1:3] == ["repo", "view"] and "visibility" in c, f"unexpected subprocess call: {c}"
+        return subprocess.CompletedProcess(c, view_returncode, view_stdout, "")
+
+    monkeypatch.setattr(csd.subprocess, "run", fake_run)
+    return created
+
+
+def test_ensure_repo_exists_reuses_empty_private_repo(monkeypatch, capsys):
+    """An existing empty PRIVATE repo is reused (two-sided partner of the refusals below)."""
+    created = _wire_existing_repo(monkeypatch, populated=False, view_stdout='{"visibility": "PRIVATE"}')
+    csd._ensure_repo_exists(csd.normalise_target("tests/", "Emasoft", "demo"), "demo")
+    assert created == []
+    assert "reusing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("visibility", ["PUBLIC", "INTERNAL"])
+def test_ensure_repo_exists_refuses_non_private_existing_repo(monkeypatch, visibility):
+    """Reusing an existing repo that is not PRIVATE would publish the history → STRIP-E009."""
+    _wire_existing_repo(monkeypatch, populated=False, view_stdout=f'{{"visibility": "{visibility}"}}')
+    with pytest.raises(csd.StripError) as exc:
+        csd._ensure_repo_exists(csd.normalise_target("tests/", "Emasoft", "demo"), "demo")
+    assert exc.value.code == "STRIP-E009"
+
+
+@pytest.mark.parametrize(
+    ("view_stdout", "view_returncode"),
+    [("", 1), ("not json", 0), ("{}", 0), ('{"visibility": ""}', 0), ("[]", 0)],
+)
+def test_ensure_repo_exists_refuses_unreadable_visibility(monkeypatch, view_stdout, view_returncode):
+    """A visibility that cannot be read counts as not private (fail closed) → STRIP-E009."""
+    _wire_existing_repo(monkeypatch, populated=False, view_stdout=view_stdout, view_returncode=view_returncode)
+    with pytest.raises(csd.StripError) as exc:
+        csd._ensure_repo_exists(csd.normalise_target("tests/", "Emasoft", "demo"), "demo")
+    assert exc.value.code == "STRIP-E009"
+
+
+def test_ensure_repo_exists_refuses_when_visibility_probe_times_out(monkeypatch):
+    """A `gh repo view` that times out is an unreadable visibility → STRIP-E009."""
+    _wire_existing_repo(monkeypatch, populated=False, view_stdout="")
+
+    def timing_out(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, 20)
+
+    monkeypatch.setattr(csd.subprocess, "run", timing_out)
+    with pytest.raises(csd.StripError) as exc:
+        csd._ensure_repo_exists(csd.normalise_target("tests/", "Emasoft", "demo"), "demo")
+    assert exc.value.code == "STRIP-E009"
+
+
+def test_ensure_repo_exists_refuses_public_populated_repo_even_with_matching_pin(monkeypatch):
+    """The pinned-SHA reuse path is gated too: a matching pin does not make a public repo safe."""
+    _wire_existing_repo(monkeypatch, populated=True, view_stdout='{"visibility": "PUBLIC"}')
     target = csd.normalise_target("tests/", "Emasoft", "demo")
-    worth_default, _ = csd.should_strip_target(target, plugin)
-    assert worth_default is False  # below both thresholds → skip
-    worth_forced, reason = csd.should_strip_target(target, plugin, force_extract=True)
-    assert worth_forced is True
-    assert "forced" in reason.lower()
+    target.submodule_commit_sha = _FAKE_SHA
+    with pytest.raises(csd.StripError) as exc:
+        csd._ensure_repo_exists(target, "demo")
+    assert exc.value.code == "STRIP-E009"
 
 
-def test_should_strip_target_force_extract_still_needs_existing_dir(tmp_path):
-    """force_extract cannot strip a nonexistent dir (fail-safe: never 'strip nothing')."""
-    plugin = _make_plugin(tmp_path)  # no tests/
-    target = csd.normalise_target("tests/", "Emasoft", "demo")
-    worth, reason = csd.should_strip_target(target, plugin, force_extract=True)
-    assert worth is False
-    assert "does not exist" in reason
+def test_apply_plan_pushes_nothing_into_a_public_repo(tmp_path, monkeypatch):
+    """End to end through apply_plan: a public existing repo stops the run before _filter_and_push."""
+    plugin = _make_plugin(tmp_path, files={"tests/x.py": "x"})
+    plan = csd.build_plan(plugin, explicit_targets=["tests/"])
+    _wire_existing_repo(monkeypatch, populated=False, view_stdout='{"visibility": "PUBLIC"}')
+    pushed: list[str] = []
+    monkeypatch.setattr(csd, "_filter_and_push", lambda target, root, tmp: pushed.append(target.src) or _FAKE_SHA)
+    with pytest.raises(csd.StripError) as exc:
+        csd.apply_plan(plan)
+    assert exc.value.code == "STRIP-E009"
+    assert pushed == []
+    assert (plugin / "tests" / "x.py").is_file()
+
+
+# ── Compile source is never extracted (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1) ──
+# The retired canon moved compile source into a separate repo with this engine. The
+# ruling keeps it git-tracked under src/, so the strip action refuses it up front;
+# dev parts (tests/, design/, git-hooks/) are still extracted as before.
+
+
+def _wire_strip_calls(monkeypatch) -> list[str]:
+    """Stub the two network steps and record each call, so a refused run can prove nothing was pushed."""
+    calls: list[str] = []
+    monkeypatch.setattr(csd, "_ensure_repo_exists", lambda target, name: calls.append(f"repo:{target.src}"))
+    monkeypatch.setattr(
+        csd, "_filter_and_push", lambda target, root, tmp: calls.append(f"push:{target.src}") or _FAKE_SHA
+    )
+    return calls
+
+
+@pytest.mark.parametrize("extract", ["src/", "src/engine/"])
+def test_build_plan_refuses_src_extract(tmp_path, extract):
+    """An extract of src/ or anything under it is refused with STRIP-E008, naming the ruling."""
+    plugin = _make_plugin(tmp_path, files={"src/engine/main.rs": "fn main() {}\n"})
+    with pytest.raises(csd.StripError) as exc:
+        csd.build_plan(plugin, explicit_targets=[extract])
+    assert exc.value.code == "STRIP-E008"
+    assert "TRDD-NFKQ65E1" in str(exc.value)
+    assert "src/" in str(exc.value)
+
+
+def test_build_plan_refuses_manifest_declaration_for_src(tmp_path):
+    """A cpv.strip.extract[] declaration pointing at src/ is refused the same way as the CLI flag."""
+    plugin = _make_plugin(
+        tmp_path,
+        plugin_json=_strip_manifest([{"src": "src/", "submodule": "Emasoft/demo-src"}]),
+        files={"src/engine/main.rs": "fn main() {}\n"},
+    )
+    with pytest.raises(csd.StripError) as exc:
+        csd.build_plan(plugin)
+    assert exc.value.code == "STRIP-E008"
+
+
+@pytest.mark.parametrize(
+    ("directory", "manifest"),
+    [
+        ("rust", "Cargo.toml"),
+        ("engine", "CMakeLists.txt"),
+        ("native", "Makefile"),
+        ("service", "go.mod"),
+        ("dotnet", "App.csproj"),
+        ("jvm", "build.gradle.kts"),
+        # Deliberate edge (fail closed): a manifest marks a directory as BUILT, whatever it is called,
+        # so a tests/ dir with its own top-level Makefile is refused.
+        ("tests", "Makefile"),
+    ],
+)
+def test_build_plan_refuses_dir_with_build_manifest(tmp_path, directory, manifest):
+    """A directory with a build manifest at its top level is source that builds bin/: refused outside src/ too."""
+    plugin = _make_plugin(tmp_path, files={f"{directory}/{manifest}": "x\n", f"{directory}/main.rs": "fn x() {}\n"})
+    with pytest.raises(csd.StripError) as exc:
+        csd.build_plan(plugin, explicit_targets=[f"{directory}/"])
+    assert exc.value.code == "STRIP-E008"
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"tests/it.rs": "fn it() {}\n"},
+        {"tests/fixtures/x.c": "int x;\n", "tests/test_a.py": "a\n"},
+        # A manifest in a SUBdirectory is not at the top level: only the top level decides.
+        {"tests/sub/Cargo.toml": "x\n", "tests/it.rs": "fn it() {}\n"},
+    ],
+)
+def test_build_plan_accepts_test_sources_without_manifest(tmp_path, files):
+    """Owner src/ ruling: test sources are dev parts. Source-suffix files alone do not make a dir compile source."""
+    plugin = _make_plugin(tmp_path, files=files)
+    plan = csd.build_plan(plugin, explicit_targets=["tests/"])
+    assert [t.src for t in plan.targets] == ["tests/"]
+
+
+def test_build_plan_accepts_dev_part_dir(tmp_path):
+    """Two-sided partner: a tests/ dir of Python files is still a valid extract target."""
+    plugin = _make_plugin(tmp_path, files={"tests/x.py": "x", "src/engine/main.rs": "fn main() {}\n"})
+    plan = csd.build_plan(plugin, explicit_targets=["tests/"])
+    assert [t.src for t in plan.targets] == ["tests/"]
+
+
+def test_main_auto_refuses_src_extract_and_moves_nothing(tmp_path, capsys, monkeypatch):
+    """--auto on src/ exits 1 with STRIP-E008; no repo is created, nothing is pushed or removed."""
+    plugin = _make_plugin(tmp_path, files={"src/engine/main.rs": "fn main() {}\n", "tests/x.py": "x"})
+    calls = _wire_strip_calls(monkeypatch)
+    manifest = plugin / ".claude-plugin" / "plugin.json"
+    before = manifest.read_text(encoding="utf-8")
+    rc = csd.main([str(plugin), "--auto", "--extract", "src/"])
+    assert rc == 1
+    assert "STRIP-E008" in capsys.readouterr().err
+    assert calls == []
+    assert (plugin / "src" / "engine" / "main.rs").is_file()
+    assert manifest.read_text(encoding="utf-8") == before
+    assert not (plugin / csd.STATE_FILENAME).exists()
+
+
+def test_main_auto_still_extracts_dev_part_beside_src(tmp_path, monkeypatch):
+    """--auto on tests/ still extracts it, and leaves the src/ beside it untouched."""
+    plugin = _make_plugin(tmp_path, files={"src/engine/main.rs": "fn main() {}\n", "tests/x.py": "x"})
+    calls = _wire_strip_calls(monkeypatch)
+    rc = csd.main([str(plugin), "--auto", "--extract", "tests/"])
+    assert rc == 0
+    assert calls == ["repo:tests/", "push:tests/"]
+    assert not (plugin / "tests").exists()
+    assert (plugin / "src" / "engine" / "main.rs").is_file()
+
+
+def test_main_help_has_no_compile_source_options_and_documents_restore(capsys):
+    """The retired --visibility / --force-extract options are gone; --restore is documented as the way back."""
+    assert csd.main(["--help"]) == 0
+    out = capsys.readouterr().out
+    assert "--visibility" not in out
+    assert "--force-extract" not in out
+    assert "compile-source" not in out
+    assert "retired canon" in out
