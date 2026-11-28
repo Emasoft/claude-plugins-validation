@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-28T12:02:09+00:00",
+  "computed_at": "2026-11-28T16:39:40+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:0e6d4823469ad7950202b49b6369bc7735f46aa26ada2bdc5d243c50b29c1c22",
@@ -1959,7 +1959,7 @@
     "tests/test_issue_cspell_dict_fp.py": "sha256:120f66abfdeaa85b28ccbbfd4e2fd55afe16e7bf006ab29613ba9cd84b3d9eac",
     "tests/test_issues_213_216_scan_and_tag_honesty.py": "sha256:06753f6328f34e193f006bd83b4e3a26e9824d46d645863e76baebd9fe016bc2",
     "tests/test_issues_27_28_29.py": "sha256:0dbeb31cdf6c5cd856b5b98900320ed041ae602821e3f6a65b77b833c2b094d1",
-    "tests/test_issues_30_31_batch_thresholds.py": "sha256:0716c3568f63948ad5965a259e4bf55f5fece0ae0b0e71feedea67eb59c5a98e",
+    "tests/test_issues_30_31_batch_thresholds.py": "sha256:e343b3f88da8274c6c08771d981f1898825e708f72ec4cdb70e694e0678cbc79",
     "tests/test_issues_40_42_skillaudit_fp.py": "sha256:e6e9ddac9f65317ed519f1a005f4b04b5deb3da8b10994cd8b344ab86f9985e3",
     "tests/test_issues_60_61_62_janitor_residual_fps.py": "sha256:f8a8049faecb93842d58d42e744b37cc2dd602473a9499a0e15b3b2646df8f56",
     "tests/test_janitor_fp_wave_and_issues_57_59.py": "sha256:d4ae5690cfb3d9edf1681238b437d41285424a8609e5dea87b999438c5ef507b",
@@ -2121,7 +2121,7 @@
     "tests/test_trdd_1yny73nt_agent_trailer.py": "sha256:6f6c008b006143bb8164619057bc9b2a0671a4bc9aa649f4d4cb2edab54a9bcd",
     "tests/test_trdd_6uw0kzvy_remote_tag_fail_closed.py": "sha256:647df07cb378d9b0bd514af43e82dc73d25e751ec89a3e2a85fa86da7d425980",
     "tests/test_trdd_8oi25zj4_gate12_push.py": "sha256:cefeeb2ee16ade4fbf1330299cd8a87b2752cbedf206ceb52006d83067987325",
-    "tests/test_trdd_ezhm759t_canon.py": "sha256:6f73fbc008b8e9084f06675b2bbcbc078709de4774771428c27254420f79e116",
+    "tests/test_trdd_ezhm759t_canon.py": "sha256:2bd8f5483315e6ce3a47074e42d0059ac83ab4d30ec567f4e6fb12e87272bc97",
     "tests/test_trdd_ezhm759t_own_publish.py": "sha256:13e8a93cb8c89ace1f6c0c15177fd36c651738e0f825e1f2eb3bc89f79db38c3",
     "tests/test_trdd_ezhm759t_pipeline_rules_parity.py": "sha256:6b6a6de0509ddd97489a4fe7358176f485b8b8839acba231ecbc82e7a7aaedc7",
     "tests/test_trdd_ezhm759t_resilience.py": "sha256:6c43c44dd3bd51645214f1cad4c105a7dbfea1ae85855b6c1cc3eb3d347a66c0",
