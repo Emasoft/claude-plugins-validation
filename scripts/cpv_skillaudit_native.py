@@ -4363,7 +4363,10 @@ def _file_passes_scan_filters(
     # a shipped skills/x/docs_dev/evil.md on a non-git (installed) tree skipped the scan: scan evasion.
     # rel_parts is root-relative (an absolute or ..-climbing path yields (), so it is never skipped).
     # Tool caches regenerated at any depth (__pycache__, node_modules, ...) live in _ALWAYS_SKIP_DIRS (Tier 1).
-    if unshipped is None and rel_parts[:1] and rel_parts[0] in _SKIP_IF_UNSHIPPED_DIRS:
+    # rel_parts[0] only when non-empty: an indexed rel_parts[:1] guard is not narrowed by
+    # pyright (it saw tuple[()] and blocked the v5.31.0 publish with a MINOR).
+    first_part = rel_parts[0] if rel_parts else None
+    if unshipped is None and first_part in _SKIP_IF_UNSHIPPED_DIRS:
         return False
     # Point 1 (v2.114.0) — scan EVERY text file, not a 14-suffix
     # allowlist. Text → always scanned; binary → scanned by the binary
