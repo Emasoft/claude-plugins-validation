@@ -148,6 +148,14 @@ def test_direct_validate_security_ignores_planted_pyc(install: Install) -> None:
     assert MARK not in out, "planted bytecode ran instead of the verified source"
 
 
+def test_direct_cpv_integrity_shim_ignores_planted_verifier_pyc(install: Install) -> None:
+    """scripts/cpv_integrity.py run directly does not execute a planted pyc of the verifier it imports."""
+    _plant(install, "_plugin_verify_hashes", "timestamp", "direct-shim")
+    rc, out = _run(install, str(install.scripts / "cpv_integrity.py"), str(install.root))
+    assert MARK not in out, "planted verifier bytecode ran instead of the verified source"
+    assert rc == 0, f"the shim did not reach a verified install (rc={rc}): {out[-2000:]}"
+
+
 def test_poisoned_verifier_pyc_cannot_hide_tampered_source(install: Install) -> None:
     """A pyc for the verifier itself must not turn a hash mismatch into a pass."""
     watchdog = install.scripts / "cpv_watchdog.py"

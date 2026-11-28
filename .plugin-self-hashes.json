@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-28T17:00:54+00:00",
+  "computed_at": "2026-11-28T17:10:30+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:0e6d4823469ad7950202b49b6369bc7735f46aa26ada2bdc5d243c50b29c1c22",
@@ -315,7 +315,7 @@
     "scripts/cpv_hash_manifest_v2.py": "sha256:8060849be89f5b894fbc00705b91fcecfec5fc58293f9f152dad5583765ddfca",
     "scripts/cpv_inplugin_write_guard.py": "sha256:8c8ff705cc3a909e476e5d3f5418e43514063f86a3eb89defef8ba5b778db92f",
     "scripts/cpv_install_scanners.py": "sha256:5e0ad5baf0c36a11e6726354e3a4eaf626bd6d4052a56b7d69ba690d3bdea863",
-    "scripts/cpv_integrity.py": "sha256:83660f7fb70b2e8f258936a94e48754e34dfd280c5f34f2a1ed4f8ec27441f6a",
+    "scripts/cpv_integrity.py": "sha256:6f164378525ed9ea2791befd87e92e7ca775b1752ee89afd8f877eb85b42ada2",
     "scripts/cpv_lint_engine.py": "sha256:1cdd9693c625a04512258741f40886cda0fcb386dd096fe02991c5e59ee7d7c6",
     "scripts/cpv_management_common.py": "sha256:a7af09a1e36af921af7664b4a9e2e136f8bc921effe60781dd3938f3539a54fe",
     "scripts/cpv_marketplace_input.py": "sha256:3151eaec0805383277ca0a29158e506a575d898dc71bbf0a64cd0f519eebfb52",
@@ -1888,7 +1888,7 @@
     "tests/test_issue_250_251_259_skillaudit.py": "sha256:d5fb827ee8f76aaf115c81af4636d0d6949c4d5a5cdf268f8ac2c60e33a6c943",
     "tests/test_issue_254_canon_linters.py": "sha256:c2cfc455ac12c27a7592f23a08682136f76f3269751e819700278a2791767849",
     "tests/test_issue_255_fail_closed.py": "sha256:075fc78a9139fe5d29e17bda2404b27a37972bbda1f77e8a982a5be622138495",
-    "tests/test_issue_256_pyc_integrity.py": "sha256:8cb642533bac597d0d98895cf9bb1779410d576c7c1e767835d9c01d30cce80c",
+    "tests/test_issue_256_pyc_integrity.py": "sha256:7488dd7f671ef0cb0b1a976290d751fba2b78bd28e328f4fb5b7d08444c3359f",
     "tests/test_issue_257_abs_path_rule.py": "sha256:f00f805137947eef0feb3b3e1260d5f66a28ddc2308d7ca3bbbbc94fad5cc3d0",
     "tests/test_issue_257_canon_excludes.py": "sha256:a2c17ef11cf99345dfd2963d4a9404513728baba0f87fede73692f30afc55953",
     "tests/test_issue_257_item4_comparator.py": "sha256:e076b1c7c5412b0b2590435d3be4bcd767c3d2b65498c767e84cac672eee4c50",
