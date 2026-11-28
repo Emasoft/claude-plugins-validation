@@ -3837,129 +3837,16 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
         if has_scripts:
             report.passed("All scripts use cross-platform languages")
 
-    # RC-SHIP-BINARY-ONLY (issue #175, strict canon): a build-source git submodule
-    # SHIPS its source on install — Claude Code recursively fetches submodule content,
-    # so a submodule pointer does NOT keep the source out of the installed plugin
-    # (verified empirically on a real submodule-build plugin). The canon: ship ONLY the
-    # built binary in bin/; keep compile source in a SEPARATE repo the build CI clones
-    # by pinned URL/tag (NOT a submodule), or make the binary a separate binary-carrier
-    # plugin. Checkout-independent — reads .gitmodules — so it fires even when CPV
-    # validates a source repo where the submodule is a bare pointer. Advisory (WARN)
-    # until the generator auto-migrates the shape.
-    from cpv_pipeline_profile import (  # noqa: PLC0415
-        classify_submodules,
-        opts_into_ship_only_binary_canon,
-        ship_canon_opted_out,
-    )
-
-    _ship_canon_opted_out = ship_canon_opted_out
-
-    # v5.0.0 — THE CANON IS NOW UNIVERSAL. Through v4.3.0 the strict escalation
-    # required a `cpv.canon: ship-only-binary` opt-in, so in practice almost
-    # nothing was enforced: the plugins most in need of migrating were exactly
-    # the ones that never opted in. The owner's directive is that the whole fleet
-    # aligns on the canon, so `_canon_strict` is now TRUE for every plugin.
-    #
-    # ORDERING MATTERS, and it is why this did not ship in 4.3.0: enforcing
-    # "ship only the binary" before `cpv.attest[]` existed would have forced the
-    # fleet to ship binaries nothing could tie to a source revision — an opaque
-    # blob is a worse outcome than shipped source, which is the opposite of what
-    # a security validator is for. 4.3.0 shipped the attestation record; this
-    # release turns on the requirement it makes checkable.
-    #
-    # This DELIBERATELY retro-breaks green plugins (#170), which is a rule this
-    # release consciously overrides rather than quietly bends. The migration is
-    # mechanical and both halves are documented in the finding text itself.
-    # `cpv.canon: none` remains as an explicit, greppable opt-OUT for a plugin
-    # that cannot migrate yet — an author declaring the exception in their own
-    # manifest, never a silent pass.
-    _canon_optout = _ship_canon_opted_out(plugin_root)
-    _canon_strict = not _canon_optout
-    if _canon_optout:
-        report.warning(
-            "RC-SHIP-BINARY-ONLY-OPTOUT: the plugin declares `cpv.canon: none`, opting OUT of the "
-            "universal ship-only-binary canon. The compiled-component findings below stay advisory "
-            "for this plugin. This is a declared exception, not a clean bill of health — the source "
-            "still ships to every user and the shipped binary is still unattested."
-        )
-    elif opts_into_ship_only_binary_canon(plugin_root):
-        # An explicit `cpv.canon: ship-only-binary` is now redundant rather than
-        # wrong — say so, so an author who opted in early is not left wondering
-        # whether their declaration still does anything.
-        report.info(
-            "RC-SHIP-BINARY-ONLY-DECLARED: the plugin declares `cpv.canon: ship-only-binary`. As of "
-            "CPV v5.0.0 the canon is universal, so this declaration is redundant — it is honoured, "
-            "not an error, and may be removed."
-        )
-
-    _build_source_subs, _other_subs = classify_submodules(plugin_root)
-    if _build_source_subs:
-        report.warning(
-            "RC-SHIP-BINARY-ONLY: the plugin links a build-source git submodule in "
-            ".gitmodules. Claude Code recursively fetches submodule CONTENT on install, so the "
-            "compile source ships to every user's machine — a submodule pointer does NOT exclude "
-            "it. Ship ONLY the built binary in bin/: keep the source in a SEPARATE repository the "
-            "build CI clones by pinned URL/tag (do not link it as a submodule), or make the "
-            "binary a separate binary-carrier plugin."
-        )
-    if _other_subs:
-        # RC-SUBMODULE-SHIPS (issue #175): a submodule whose leading path segment is NOT a
-        # build-source hint STILL ships its content on install — non-hinted source dirs
-        # (engine/, compiler/, a repo-named crate) AND dev/test tooling (tests/, docs/,
-        # examples/) alike. The v3.8.0 detector only fired for the build-source-hint
-        # whitelist, so every other submodule drew ZERO finding despite CC shipping its
-        # files. This general advisory closes that false negative. WHY separate from
-        # RC-SHIP-BINARY-ONLY: the message differs — this is "confirm this content is meant
-        # to ship", not the compiled-source "ship only the binary" canon.
-        _ex = _other_subs[0]
-        report.warning(
-            f"RC-SUBMODULE-SHIPS: the plugin links {len(_other_subs)} non-build-source git "
-            f"submodule(s) in .gitmodules (e.g. {_ex}). Claude Code recursively fetches submodule "
-            f"CONTENT on install, so every file in these submodules ships to every user's machine "
-            f"— a submodule pointer does NOT keep the content out. Confirm this content is intended "
-            f"to be distributed and is safe. If it is build/dev/test tooling (docs, tests, "
-            f"examples) or non-hinted compile source, it need not ship: reference it out-of-tree "
-            f"(the build CI clones it by pinned URL/tag) instead of linking a submodule."
-        )
-    # Phase 5 escalation: under the opted-in canon, block on CONTENT not names —
-    # ANY .gitmodules entry (build-source OR other) ships content on install, so
-    # both classes block. Keying on the union kills the rename-downgrade gaming
-    # vector (moving `rust/` under `tests/rust/` flips RC-SHIP-BINARY-ONLY to the
-    # softer RC-SUBMODULE-SHIPS — but here they escalate identically).
-    if _canon_strict and (_build_source_subs or _other_subs):
-        report.major(
-            "RC-SHIP-BINARY-ONLY-STRICT: the plugin links "
-            f"{len(_build_source_subs) + len(_other_subs)} git submodule(s) in .gitmodules, whose "
-            "content Claude Code ships on install. Under the ship-only-binary canon — UNIVERSAL as "
-            "of CPV v5.0.0 — a compiled component must ship ONLY the built binary in bin/; keep the "
-            "source in a SEPARATE repo the build CI clones by pinned URL/tag (no .gitmodules). If "
-            "this plugin cannot migrate yet, declare the exception with `cpv.canon: none` in the "
-            "manifest — it stays advisory, and the exception is visible rather than silent."
-        )
-
-    # Issue #185 §2/§3 — the canon mandates shipping a binary that CPV's five
-    # security scanners cannot read, so the ATTESTATION is the audit trail that
-    # replaces the source they can no longer see. Without it "ship only the
-    # binary" converts a verifiable artifact into an opaque one: nothing ties
-    # the shipped bytes to any source revision.
-    #
-    # v5.0.0 — the severity flip this comment promised. In 4.3.0 these were
-    # WARNINGs because the format had just arrived and blocking on arrival would
-    # have retro-broken every compiled plugin (#170); that was the migration
-    # window, and it is now closed. An unattested binary is precisely the case
-    # the canon creates and cannot otherwise detect, so under a universal canon
-    # it must block. `attest --emit` makes compliance mechanical.
-    #
-    # Still WARNING under a declared `cpv.canon: none` opt-out, so an author who
-    # cannot migrate yet keeps a working publish path — with the exception
-    # visible in their own manifest and in the report.
+    # Issue #185 §2/§3 — a shipped binary is opaque to CPV's five security
+    # scanners, so the ATTESTATION is the audit trail that ties the shipped bytes
+    # to a source revision. An unattested binary blocks (MAJOR) for every plugin:
+    # `cpv.canon` is retired (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1), so
+    # there is no declared exception that can downgrade it to a WARNING.
+    # `attest --emit` makes compliance mechanical.
     from cpv_binary_attestation import verify_attestations  # noqa: PLC0415
 
     for _rule_id, _message in verify_attestations(plugin_root):
-        if _canon_strict:
-            report.major(_message)
-        else:
-            report.warning(_message)
+        report.major(_message)
 
     # Issue #185 §1 — the canon told plugins to commit EVERY platform×arch
     # binary, so on a real install ~79% of the shipped bytes are native code
@@ -4005,27 +3892,25 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
     ):
         if _rule_id == "RC-EXTRACT-UNVERIFIED":
             report.info(_message)
-        elif _canon_strict:
-            report.major(_message)
         else:
-            report.warning(_message)
+            report.major(_message)
 
     # RC-MIXED-COMPILED (issue #175 Phase 3): a script-primary plugin (pipeline
     # profile `standard`) that ALSO ships a compiled component. CPV deliberately
     # does NOT invent a new profile for this — the compiled component is already
-    # gated language-agnostically by RC-SHIP-BINARY-ONLY above and the generated
-    # publish.py G2e self-detecting build gate. This INFO just surfaces that CPV
-    # recognized the mixed-language shape (so the author knows the compiled part
-    # is covered). Informational + non-blocking. `standard_profile_ships_compiled`
-    # returns False for the submodule-build / binary-release profiles (those ARE
-    # compiled profiles — no note needed).
+    # gated language-agnostically by the compiled-source/bin/ checks below and the
+    # generated publish.py G2e self-detecting build gate. This INFO just surfaces
+    # that CPV recognized the mixed-language shape (so the author knows the
+    # compiled part is covered). Informational + non-blocking.
+    # `standard_profile_ships_compiled` returns False for the submodule-build /
+    # binary-release profiles (those ARE compiled profiles — no note needed).
     from cpv_pipeline_profile import standard_profile_ships_compiled  # noqa: PLC0415
 
     if standard_profile_ships_compiled(plugin_root):
         report.info(
             "RC-MIXED-COMPILED: this plugin ships a compiled component alongside a script-primary "
-            "pipeline (profile: standard). Its compiled build is covered by the RC-SHIP-BINARY-ONLY "
-            "canon and the publish.py build gate regardless of profile — no separate compiled "
+            "pipeline (profile: standard). Its compiled build is covered by the compiled-source/bin/ "
+            "checks and the publish.py build gate regardless of profile — no separate compiled "
             "pipeline profile is required."
         )
 
@@ -4043,23 +3928,6 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
         # download+verify) does NOT satisfy _has_release_asset_installer, so a
         # genuinely compile-required plugin still WARNs.
         ships_release_binaries = _has_release_asset_installer(plugin_root)
-
-        # RC-SHIP-BINARY-ONLY (issue #175, strict canon): compile source committed as
-        # regular files in the plugin tree ships directly. Source checked out UNDER a
-        # build-source submodule is already covered by the separate build-source-submodule
-        # WARN above (that submodule ships its content on install), so exclude those paths
-        # here to avoid a double warning. Compute the submodule paths once.
-        from cpv_pipeline_profile import _gitmodules_submodule_paths  # noqa: PLC0415
-
-        _submodule_paths = _gitmodules_submodule_paths(plugin_root)
-
-        def _path_under_submodule(rel: str) -> bool:
-            rel_parts = Path(rel).parts
-            for sp in _submodule_paths:
-                sp_parts = Path(sp).parts
-                if sp_parts and len(sp_parts) <= len(rel_parts) and rel_parts[: len(sp_parts)] == sp_parts:
-                    return True
-            return False
 
         for lang_name, source_paths in compiled_source_files.items():
             # Find expected build system files for this language
@@ -4135,40 +4003,6 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
                 report.major(
                     f"Found {len(source_paths)} {lang_name} source file(s) but no compiled binaries in bin/ and no build script (build.sh, install.sh, Makefile, etc.). Provide pre-compiled binaries or a build/install script."
                 )
-
-            # RC-SHIP-BINARY-ONLY (issue #175, WARN phase of warn -> migrate -> block):
-            # compile source committed as regular files in the plugin tree ships directly
-            # to every user — the installed plugin should ship ONLY the built binary.
-            # Gated on a real compiled component (a build system or a shipped binary) so a
-            # stray example source file never trips it. Source checked out under a build-
-            # source submodule is covered by the submodule WARN above (excluded here to
-            # avoid a double warning). Advisory until the generator can auto-migrate.
-            _in_tree_src = [rel for rel in source_paths if not _path_under_submodule(rel)]
-            if _in_tree_src and (has_bin or has_build_system or has_build_script):
-                report.warning(
-                    f"RC-SHIP-BINARY-ONLY: {len(_in_tree_src)} {lang_name} compile-source file(s) ship "
-                    f"as committed files in the plugin tree (e.g. {_in_tree_src[0]}). Per the "
-                    f"compiled-component canon, the installed plugin should ship ONLY the built binary "
-                    f"(bin/) — move the compile source to a SEPARATE repository the build CI clones by "
-                    f"pinned URL/tag (do NOT link it as a submodule — Claude Code ships submodule "
-                    f"content on install), or make the binary a separate binary-carrier plugin. Build "
-                    f"the binary in CI (clippy/deny-warnings + tests); commit only the binary."
-                )
-                # Phase 5 escalation: opted-in → the in-tree compiled source is a
-                # blocking MAJOR (in addition to the WARN above). Gated on the SAME
-                # real component condition (has_bin/has_build_system/has_build_script),
-                # so a stray example .rs never blocks.
-                if _canon_strict:
-                    report.major(
-                        f"RC-SHIP-BINARY-ONLY-STRICT: the plugin ships {len(_in_tree_src)} {lang_name} "
-                        f"compile-source file(s) as committed files in the plugin tree (e.g. "
-                        f"{_in_tree_src[0]}). Under the ship-only-binary canon — UNIVERSAL as of CPV "
-                        f"v5.0.0 — the installed plugin must ship ONLY the built binary (bin/); move "
-                        f"the source to a SEPARATE repo the build CI clones by pinned URL/tag. If this "
-                        f"plugin cannot migrate yet, declare the exception with `cpv.canon: none` in "
-                        f"the manifest — it stays advisory, and the exception is visible rather than "
-                        f"silent."
-                    )
 
     # --- 3. Check compiled binaries platform coverage ---
     # Search for bin/ directories recursively, skip gitignored paths

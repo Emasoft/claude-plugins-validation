@@ -167,151 +167,9 @@ class TestValidateCrossPlatform:
         assert any("Windows Batch" in m or ".bat" in m for m in warning_msgs)
 
 
-class TestRcShipBinaryOnlyIssue175:
-    """Issue #175 — RC-SHIP-BINARY-ONLY WARN (STRICT canon): a compiled component must
-    ship ONLY the built binary in bin/; NO source or build libs may ship. Claude Code
-    recursively fetches submodule CONTENT on install, so even a submodule pointer ships
-    its source — hence a build-source submodule WARNS RC-SHIP-BINARY-ONLY,
-    checkout-independent (via .gitmodules); in-tree committed source also warns. Every
-    OTHER submodule (non-hinted source like engine/, or dev/test tooling like tests/,
-    docs/) ships its content too, so it draws the general RC-SUBMODULE-SHIPS advisory
-    (v3.9.0 FN close). A stray example source with no build marker draws neither."""
-
-    @staticmethod
-    def _warns(report):
-        return [r.message for r in report.results if r.level == "WARNING"]
-
-    def test_in_tree_rust_source_with_binary_warns(self, tmp_path):
-        """Rust source committed in-tree + a shipped binary => RC-SHIP-BINARY-ONLY warn."""
-        p = tmp_path / "rust-in-tree"
-        (p / "src").mkdir(parents=True)
-        (p / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
-        (p / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
-        (p / "bin").mkdir()
-        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-
-    def test_submodule_source_ships_and_warns(self, tmp_path):
-        """STRICT: a build-source submodule ships its source on install (CC recurses
-        submodules), so it WARNS — a submodule pointer is NOT compliant."""
-        p = tmp_path / "rust-submodule"
-        (p / "rust" / "src").mkdir(parents=True)
-        (p / "rust" / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
-        (p / "rust" / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
-        (p / ".gitmodules").write_text(
-            '[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x-rust.git\n'
-        )
-        (p / "bin").mkdir()
-        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m and "submodule" in m for m in self._warns(report))
-
-    def test_gitmodules_build_submodule_pointer_only_warns(self, tmp_path):
-        """Checkout-independent: a .gitmodules build-source entry with NO checked-out
-        content (the source-repo case CPV actually validates) still WARNS."""
-        p = tmp_path / "pointer-only"
-        p.mkdir()
-        (p / ".gitmodules").write_text(
-            '[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x-rust.git\n'
-        )
-        (p / "bin").mkdir()
-        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m and "submodule" in m for m in self._warns(report))
-
-    def test_dev_submodule_does_not_warn(self, tmp_path):
-        """A DEV/test submodule (tests/, dev/) is NOT a build-source submodule => no warn."""
-        p = tmp_path / "dev-sub"
-        p.mkdir()
-        (p / ".gitmodules").write_text(
-            '[submodule "tests"]\n\tpath = tests\n\turl = https://example.com/x-tests.git\n'
-        )
-        (p / "bin").mkdir()
-        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert not any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-
-    def test_in_tree_csharp_source_warns(self, tmp_path):
-        """C# is a compiled language too — in-tree .cs + *.csproj => RC-SHIP-BINARY-ONLY.
-
-        Also exercises the glob-aware build-marker match (the project file name varies)."""
-        p = tmp_path / "csharp-in-tree"
-        (p / "src").mkdir(parents=True)
-        (p / "src" / "Program.cs").write_text("class P { static void Main() {} }\n")
-        (p / "src" / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m and "C#" in m for m in self._warns(report))
-
-    def test_stray_source_without_build_marker_does_not_warn(self, tmp_path):
-        """A lone source file with no build system and no binary is not a compiled
-        component => no RC-SHIP-BINARY-ONLY (avoids flagging example snippets)."""
-        p = tmp_path / "stray"
-        p.mkdir()
-        (p / "snippet.rs").write_text("fn main() {}\n")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert not any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-
-    def test_nonhinted_source_submodule_warns_submodule_ships(self, tmp_path):
-        """FN close (v3.9.0): a NON-build-source-hinted submodule path (engine/) still ships
-        its content on install (CC recurses), so it draws RC-SUBMODULE-SHIPS — NOT the
-        build-source RC-SHIP-BINARY-ONLY, since `engine` is not a build-source hint. This is
-        the class the v3.8.0 hint-whitelist detector missed entirely."""
-        p = tmp_path / "engine-sub"
-        p.mkdir()
-        (p / ".gitmodules").write_text(
-            '[submodule "engine"]\n\tpath = engine\n\turl = https://example.com/x-engine.git\n'
-        )
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SUBMODULE-SHIPS" in m and "engine" in m for m in self._warns(report))
-        assert not any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-
-    def test_dev_submodule_warns_submodule_ships(self, tmp_path):
-        """FN close (v3.9.0): a DEV/test submodule (tests/) ships its content on install too,
-        so it now draws RC-SUBMODULE-SHIPS (it still must NOT draw the compiled-source
-        RC-SHIP-BINARY-ONLY — asserted separately in test_dev_submodule_does_not_warn)."""
-        p = tmp_path / "dev-sub-ships"
-        p.mkdir()
-        (p / ".gitmodules").write_text(
-            '[submodule "tests"]\n\tpath = tests\n\turl = https://example.com/x-tests.git\n'
-        )
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SUBMODULE-SHIPS" in m and "tests" in m for m in self._warns(report))
-
-    def test_build_source_submodule_no_double_ships_warn(self, tmp_path):
-        """A build-source submodule (rust/) draws RC-SHIP-BINARY-ONLY but NOT the general
-        RC-SUBMODULE-SHIPS advisory — it is classified as build_source, not `other`, so the
-        author sees exactly one (the stronger, more specific) finding."""
-        p = tmp_path / "rust-sub-single"
-        p.mkdir()
-        (p / ".gitmodules").write_text(
-            '[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x-rust.git\n'
-        )
-        (p / "bin").mkdir()
-        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-        assert not any("RC-SUBMODULE-SHIPS" in m for m in self._warns(report))
-
-    def test_no_gitmodules_no_submodule_ships_warn(self, tmp_path):
-        """No .gitmodules at all => neither submodule finding (no false positive)."""
-        p = tmp_path / "no-sub"
-        p.mkdir()
-        (p / "bin").mkdir()
-        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert not any("RC-SUBMODULE-SHIPS" in m for m in self._warns(report))
-        assert not any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
+class TestRcMixedCompiled:
+    """RC-MIXED-COMPILED (issue #175 Phase 3): a script-primary plugin that also ships a
+    compiled component draws the informational recognition note, nothing more."""
 
     @staticmethod
     def _infos(report):
@@ -342,105 +200,99 @@ class TestRcShipBinaryOnlyIssue175:
         validate_cross_platform(p, report)
         assert not any("RC-MIXED-COMPILED" in m for m in self._infos(report))
 
-    # ── Phase 5: opt-in canon escalation (WARN → blocking MAJOR) ──
+
+class TestSrcCanonOwnerRuling:
+    """Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): src/ holds the compile sources that
+    build into the shipped bin/ binaries, so source files under src/ and a submodule at a
+    source path are tracked source, never a finding. `cpv.canon` is retired: a stale key
+    only draws the inert-key warning and relaxes no rule."""
+
+    _RETIRED_IDS = ("RC-SHIP-BINARY-ONLY", "RC-SUBMODULE-SHIPS")
 
     @staticmethod
-    def _majors(report):
-        return [r.message for r in report.results if r.level == "MAJOR"]
+    def _non_pass_messages(report):
+        return [r.message for r in report.results if r.level in ("WARNING", "MINOR", "MAJOR", "CRITICAL")]
 
-    def _mk_canon(self, tmp_path, name, *, opt_in: bool):
-        p = tmp_path / name
-        (p / ".claude-plugin").mkdir(parents=True)
-        m = {"name": name, "version": "1.0.0", "description": "t"}
-        if opt_in:
-            m["cpv"] = {"canon": "ship-only-binary"}
-        (p / ".claude-plugin" / "plugin.json").write_text(json.dumps(m))
-        return p
+    def _assert_no_retired_ids(self, report):
+        for m in self._non_pass_messages(report):
+            for rule_id in self._RETIRED_IDS:
+                assert rule_id not in m, m
 
-    def test_optin_submodule_escalates_to_major(self, tmp_path):
-        """Opted-in + a build-source submodule → publish-blocking RC-SHIP-BINARY-ONLY-STRICT MAJOR."""
-        p = self._mk_canon(tmp_path, "opt-sub", opt_in=True)
-        (p / ".gitmodules").write_text('[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x.git\n')
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY-STRICT" in m for m in self._majors(report))
-
-    def test_no_declaration_now_blocks(self, tmp_path):
-        """v5.0.0 REVERSES this test's original assertion, deliberately.
-
-        It used to assert #170: a plugin that does not opt in keeps its WARN and
-        stays green. That was correct while the canon was opt-in — and it is
-        exactly why the canon enforced almost nothing, since the plugins most in
-        need of migrating were the ones that never opted in. The canon is now
-        universal, so an undeclared plugin BLOCKS. The old expectation is
-        preserved one test down, keyed on the explicit `cpv.canon: none`.
-        """
-        p = self._mk_canon(tmp_path, "no-opt-sub", opt_in=False)
-        (p / ".gitmodules").write_text('[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x.git\n')
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-        assert any("RC-SHIP-BINARY-ONLY-STRICT" in m for m in self._majors(report))
-
-    def test_declared_optout_keeps_it_advisory(self, tmp_path):
-        """The migration path for a plugin that cannot comply yet.
-
-        This is where the pre-v5 behaviour still lives: findings visible, no
-        block — but now the author has to say so in their own manifest.
-        """
-        p = self._mk_canon(tmp_path, "optout-sub", opt_in=False)
-        manifest = p / ".claude-plugin" / "plugin.json"
-        data = json.loads(manifest.read_text())
-        data["cpv"] = {"canon": "none"}
-        manifest.write_text(json.dumps(data))
-        (p / ".gitmodules").write_text('[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x.git\n')
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-        assert not any("STRICT" in m for m in self._majors(report))
-        assert any("RC-SHIP-BINARY-ONLY-OPTOUT" in m for m in self._warns(report)), (
-            "a declared exception must be announced, or it is a silent pass"
-        )
-
-    def test_optin_rename_downgrade_still_blocks(self, tmp_path):
-        """Content-not-names: `rust/` moved under `tests/rust/` downgrades to RC-SUBMODULE-SHIPS,
-        but the STRICT escalation blocks on ANY .gitmodules entry — the rename dodge fails."""
-        p = self._mk_canon(tmp_path, "opt-rename", opt_in=True)
-        (p / ".gitmodules").write_text('[submodule "t"]\n\tpath = tests/rust\n\turl = https://example.com/x.git\n')
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY-STRICT" in m for m in self._majors(report))
-
-    def test_optin_in_tree_source_escalates(self, tmp_path):
-        """Opted-in + in-tree compiled source (rust + Cargo.toml) → STRICT MAJOR."""
-        p = self._mk_canon(tmp_path, "opt-src", opt_in=True)
-        (p / "src").mkdir()
+    def test_rust_source_in_src_with_bin_binaries_draws_no_canon_finding(self, tmp_path):
+        """Rust sources under src/ plus a binary under bin/ => no RC-SHIP-BINARY-ONLY finding."""
+        p = tmp_path / "rust-src-and-bin"
+        (p / "src").mkdir(parents=True)
         (p / "src" / "lib.rs").write_text("pub fn f() -> i32 { 1 }\n")
         (p / "Cargo.toml").write_text('[package]\nname = "x"\nversion = "0.1.0"\n')
+        (p / "bin").mkdir()
+        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
         report = ValidationReport()
         validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY-STRICT" in m for m in self._majors(report))
+        self._assert_no_retired_ids(report)
 
-    def test_malformed_manifest_fails_safe_to_enforced(self, tmp_path):
-        """v5.0.0 INVERTS the fail-safe direction, and that is the point.
+    def test_csharp_source_in_src_with_bin_binaries_draws_no_canon_finding(self, tmp_path):
+        """C# sources under src/ plus a binary under bin/ => no RC-SHIP-BINARY-ONLY finding."""
+        p = tmp_path / "csharp-src-and-bin"
+        (p / "src").mkdir(parents=True)
+        (p / "src" / "Program.cs").write_text("class P { static void Main() {} }\n")
+        (p / "src" / "App.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"></Project>\n')
+        (p / "bin").mkdir()
+        (p / "bin" / "app-windows-amd64.exe").write_bytes(b"MZ\x00bin")
+        report = ValidationReport()
+        validate_cross_platform(p, report)
+        self._assert_no_retired_ids(report)
 
-        Under the opt-in, an unreadable manifest degraded to "advisory" — safe,
-        because the block was the exceptional state. Under a mandatory canon the
-        exemption is the exceptional state, so degrading to "advisory" would let
-        a corrupt (or deliberately corrupted) manifest BUY an exemption. It must
-        degrade to ENFORCED instead.
-        """
-        p = tmp_path / "bad-manifest"
+    @pytest.mark.parametrize("sub_path", ["src", "src/core", "rust", "engine", "tests"])
+    def test_gitmodules_submodule_draws_no_finding(self, tmp_path, sub_path):
+        """A .gitmodules entry (src/ holds the plugin's own tracked source) => no finding."""
+        p = tmp_path / "submodule"
+        p.mkdir()
+        (p / ".gitmodules").write_text(f'[submodule "s"]\n\tpath = {sub_path}\n\turl = https://example.com/s.git\n')
+        (p / "bin").mkdir()
+        (p / "bin" / "x-macos-arm64").write_bytes(b"\x00bin")
+        report = ValidationReport()
+        validate_cross_platform(p, report)
+        self._assert_no_retired_ids(report)
+
+    @pytest.mark.parametrize("canon_value", ["none", "ship-only-binary"])
+    def test_cpv_canon_key_draws_inert_key_warning(self, tmp_path, canon_value):
+        """A stale cpv.canon key in the scanned manifest draws the inert-key warning."""
+        from cpv_validation_common import warn_inert_cpv_keys  # noqa: PLC0415
+
+        p = tmp_path / "stale-canon"
         (p / ".claude-plugin").mkdir(parents=True)
-        (p / ".claude-plugin" / "plugin.json").write_text("{ not valid json ")
-        (p / ".gitmodules").write_text('[submodule "rust"]\n\tpath = rust\n\turl = https://example.com/x.git\n')
-        report = ValidationReport()
-        validate_cross_platform(p, report)
-        assert any("RC-SHIP-BINARY-ONLY" in m for m in self._warns(report))
-        assert any("RC-SHIP-BINARY-ONLY-STRICT" in m for m in self._majors(report))
-        assert not any("RC-SHIP-BINARY-ONLY-OPTOUT" in m for m in self._warns(report)), (
-            "a broken manifest must never be read as a declared opt-out"
+        (p / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "stale-canon", "version": "1.0.0", "description": "t", "cpv": {"canon": canon_value}})
         )
+        report = ValidationReport()
+        warn_inert_cpv_keys(p, report)
+        warnings = [r.message for r in report.results if r.level == "WARNING"]
+        assert any("cpv.canon is ignored" in m for m in warnings), warnings
+
+    def test_cpv_canon_none_relaxes_no_rule(self, tmp_path):
+        """A still-gated finding (malformed cpv.strip.extract[] record) stays MAJOR with
+        `cpv.canon: none`, and no OPTOUT announcement or advisory downgrade appears."""
+
+        def build(name, canon):
+            p = tmp_path / name
+            (p / ".claude-plugin").mkdir(parents=True)
+            cpv = {"strip": {"extract": [{"path": "tools/x"}]}}
+            if canon is not None:
+                cpv["canon"] = canon
+            (p / ".claude-plugin" / "plugin.json").write_text(
+                json.dumps({"name": name, "version": "1.0.0", "description": "t", "cpv": cpv})
+            )
+            report = ValidationReport()
+            validate_cross_platform(p, report)
+            return report
+
+        for name, canon in (("without-canon", None), ("canon-none", "none")):
+            report = build(name, canon)
+            majors = [r.message for r in report.results if r.level == "MAJOR"]
+            warnings = [r.message for r in report.results if r.level == "WARNING"]
+            assert any("RC-EXTRACT-MALFORMED" in m for m in majors), (name, majors)
+            assert not any("RC-EXTRACT-MALFORMED" in m for m in warnings), (name, warnings)
+            assert not any("OPTOUT" in m for m in warnings), (name, warnings)
 
 
 class TestValidateSkills:
