@@ -2,6 +2,31 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.32.0] - 2026-11-28
+
+### Bug Fixes
+
+- **fork-parity:** Do not leak the #256 pycache sentinel into the probed suite (TRDD-SOVAC6JF)
+- **security:** Add the inline #256 bytecode block to validate_skill and validate_security (TRDD-34WW772Q)
+- **security:** Add the inline #256 block to the cpv_integrity.py shim (TRDD-34WW772Q)
+- **lint:** Markdownlint skips repo-root design/archived/ ([#290](https://github.com/Emasoft/claude-plugins-validation/issues/290))
+- **security:** REGEX_DOS no longer fires on a delimiter-anchored repeat nested in an unrepeated group ([#291](https://github.com/Emasoft/claude-plugins-validation/issues/291))
+- **skillaudit:** Resolve esbuild var-list constants in REGEX_DOS template check (TRDD-VF1288C7)
+
+### Features
+
+- **mods:** Pin the C1 event table to Claude Code 2.1.332 (TRDD-29QP66H2)
+
+### Miscellaneous Tasks
+
+- **hashes:** Regenerate self-hash manifests for the hermetic cleanup tests
+- Test count 633 and self-hashes after cherry-picking the #290 fix
+- Test count 634 and self-hashes after the C1 pin and #291
+
+### Testing
+
+- **publish:** Make the browser-cleanup tests hermetic (5.31.0 Gate 3c race)
+
 ## [5.31.0] - 2026-11-28
 
 ### Bug Fixes
