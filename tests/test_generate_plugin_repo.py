@@ -931,7 +931,7 @@ class TestPublishPyAutoBump:
         """main() calls detect_bump_type when args.bump is None."""
         src = self._src()
         assert "if args.bump is None:" in src
-        assert "bump_type = detect_bump_type(root)" in src
+        assert "bump_type = detect_bump_type(root, baseline)" in src
 
     def test_main_honors_forced_bump(self):
         """main() uses args.bump when the user passed --patch/--minor/--major."""

@@ -4110,15 +4110,130 @@ def stage_consistency(root: Path) -> None:
         sys.exit(1)
     cprint(f"  {GREEN}Consistent.{NC}")
 
+# Waits between the (len + 1) fetch attempts in `_refresh_remote_tracking_refs`.
+# A module constant so tests can zero it without waiting 7 s per failing case.
+_FETCH_RETRY_BACKOFF_SEC: tuple[float, ...] = (2.0, 5.0)
+_FETCH_PROBE_TIMEOUT_SEC = 60
+# (repo root, remote) pairs fetched successfully in this process. Only SUCCESS is
+# memoised: a failed fetch exits the pipeline right away, so there is no stale
+# failure to remember (TRDD-E4BTHVZO).
+_remote_fetched: set[tuple[str, str]] = set()
+
+
+def _remote_configured(root: Path, remote: str) -> bool:
+    """True unless git PROVES the publish remote `remote` is not configured (a first release has none).
+
+    `remote` is the name `_publish_remote` resolved, not an assumed `origin`.
+    "Not configured" is the one case that licenses bumping from the local
+    plugin.json, so it must be proven, not assumed: only `git remote get-url`
+    exit 2 (`No such remote`) or a directory that is not a git repository
+    counts. Any other failure (git cannot run, a corrupt config, exit 128 under
+    load) is an UNKNOWN state and fails toward "configured": treating it as
+    "no remote" would re-open the 2026-11-28 double-bump.
+    """
+    try:
+        r = subprocess.run(
+            [_exe("git"), "remote", "get-url", remote],
+            # LC_ALL=C: the "not a git repository" match below is the English text.
+            env={**os.environ, "LC_ALL": "C"},
+            capture_output=True, text=True, cwd=str(root),
+            check=False, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if r.returncode == 2:
+        return False
+    if r.returncode == 128 and "not a git repository" in (r.stderr or ""):
+        return False
+    return True
+
+
+def _refresh_remote_tracking_refs(root: Path, remote: str) -> bool:
+    """Fetch the publish remote (once per process) so its tracking refs are not stale.
+
+    Nothing in this pipeline used to fetch, so `<remote>/master` was whatever
+    the last manual `git pull` left behind, and the bump baseline, the
+    double-bump guard and the interrupted-publish recovery all reason from it.
+    Tries `len(_FETCH_RETRY_BACKOFF_SEC) + 1` times, sleeping the listed seconds
+    between attempts, because one transient fetch failure must not decide a
+    release. (The 2026-11-28 failure in CPV was not host load: `--tags` exited 1
+    on stale local tags, hence `--no-tags` below.) Returns False when every attempt
+    failed; the caller must then REFUSE, because "we could not look" must never
+    render as "we looked and it is in sync".
+    """
+    key = (str(root), remote)
+    if key in _remote_fetched:
+        return True
+    for attempt in range(len(_FETCH_RETRY_BACKOFF_SEC) + 1):
+        if attempt > 0:
+            time.sleep(_FETCH_RETRY_BACKOFF_SEC[attempt - 1])
+        try:
+            r = subprocess.run(
+                # --no-tags: `--tags` exits 1 ("would clobber existing tag") when any local tag
+                # differs from the remote one, which would read as "remote unreachable".
+                [_exe("git"), "fetch", "--no-tags", remote],
+                capture_output=True, text=True, cwd=str(root),
+                check=False, timeout=_FETCH_PROBE_TIMEOUT_SEC,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0:
+            _remote_fetched.add(key)
+            return True
+    return False
+
+
+def _remote_branch_ref_exists(root: Path, remote: str) -> bool:
+    """True unless git PROVES none of <remote>/master, /main, /HEAD exists.
+
+    `git rev-parse --verify --quiet` exits 1 for a missing ref; any other
+    outcome (exit 0, a timeout, git failing otherwise) counts as "exists", so an
+    unreadable state fails closed. Called only after a successful fetch.
+    """
+    for ref in (f"{remote}/master", f"{remote}/main", f"{remote}/HEAD"):
+        try:
+            r = subprocess.run(
+                [_exe("git"), "rev-parse", "--verify", "--quiet", ref],
+                capture_output=True, text=True, cwd=str(root),
+                check=False, timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if r.returncode != 1:
+            return True
+    return False
+
+
 def _read_remote_version(plugin_root: Path) -> str | None:
     """Read .claude-plugin/plugin.json's `version` from <publish remote>/master (or main).
 
     Idempotency baseline: the publish pipeline reads the REMOTE version, not
     the local one, so an interrupted publish that already bumped + committed
-    locally cannot double-bump on re-run. Returns None when offline / no
-    remote ref / file missing — caller must fall back to local baseline.
+    locally cannot double-bump on re-run.
+
+    Fetches the publish remote FIRST. Returns None ONLY when the caller may
+    bump from the local version: no publish remote is configured (first
+    release) or the remote has no branch yet (empty remote, first push). When
+    the remote is configured but cannot be fetched, or its branch exists but its
+    plugin.json cannot be read, this EXITS 1 and nothing is written.
+
+    WHY fail closed: on 2026-11-28 a failed fetch (`--tags` on stale local tags) fell back
+    to the local plugin.json (already 5.31.0, origin at 5.30.0), so CPV's own
+    publish double-bumped to 5.32.0 and pushed with the remote state unknown
+    (TRDD-VCHYLHCV). A fallback to the local baseline is only correct when
+    there is provably no remote state to be in sync with. Both readers of the
+    baseline (main and stage_bump) go through this, and detect_bump_type takes
+    main's result as a parameter, so every pipeline profile gets the same
+    behavior (TRDD-E4BTHVZO).
     """
     remote = _publish_remote(plugin_root)
+    if not _remote_configured(plugin_root, remote):
+        return None
+    if not _refresh_remote_tracking_refs(plugin_root, remote):
+        cprint(f"  {RED}Cannot fetch publish remote '{remote}' after retrying: the remote version "
+               f"is UNKNOWN, so no bump was made and nothing was written. "
+               f"Re-run publish.py when the network to '{remote}' is back.{NC}")
+        sys.exit(1)
     for ref in (f"{remote}/master", f"{remote}/main", f"{remote}/HEAD"):
         try:
             r = subprocess.run(
@@ -4136,6 +4251,17 @@ def _read_remote_version(plugin_root: Path) -> str | None:
             continue
         if isinstance(v, str):
             return v
+    # WHY a second fail-closed check: the fetch can succeed while `git show` fails
+    # or times out (15 s) on every ref under host load. Returning None here would
+    # make the caller bump from the local version, exactly like the unfetchable
+    # remote. Fall back only when NO remote branch ref exists at all.
+    if _remote_branch_ref_exists(plugin_root, remote):
+        cprint(f"  {RED}The branch on publish remote '{remote}' exists but its "
+               f".claude-plugin/plugin.json could not be read: the remote version is UNKNOWN, "
+               f"so no bump was made and nothing was written. Re-run publish.py once the "
+               f"remote is readable; if that branch has no plugin.json at all, fix the branch "
+               f"by hand (re-running will not help).{NC}")
+        sys.exit(1)
     return None
 
 
@@ -4328,6 +4454,7 @@ def stage_bump(root: Path, new_ver: str, dry_run: bool) -> None:
     """
     cprint(f"\n{BOLD}[11/15] Bumping version...{NC}")
     current = get_current_version(root)
+    # Exits 1 itself when a configured remote cannot be read (TRDD-E4BTHVZO).
     remote = _read_remote_version(root)
     if remote and current and current == new_ver:
         cprint(f"  {YELLOW}Local plugin.json is already at {new_ver} (remote at {remote}) — "
@@ -4386,18 +4513,21 @@ def stage_update_badges(root: Path, old_ver: str, new_ver: str, dry_run: bool) -
     readme.write_text(badge_re.sub(new_badge, content, count=1), encoding="utf-8")
     cprint(f"  {GREEN}Updated README badge (was {found}, now {new_badge}){NC}")
 
-def detect_bump_type(root: Path) -> str:
+def detect_bump_type(root: Path, baseline: str) -> str:
     """Auto-detect the next bump type from conventional commits via git-cliff.
 
     Runs `git-cliff --bumped-version` and compares the predicted version to
-    the REMOTE one (<publish remote>/master) to determine major/minor/patch. Falls back
-    to 'patch' on any failure (git-cliff missing, repo empty, parse error) so
-    the cornerstone rule — every push is a bump — is never violated.
+    `baseline` to determine major/minor/patch. `baseline` is the version main()
+    already read through `_read_remote_version` (remote when there is one, else
+    local); this function never reads the remote itself, so it cannot fall back
+    to the local version on its own when the remote is unknown (TRDD-E4BTHVZO).
+    Falls back to 'patch' on any git-cliff failure (missing, repo empty, parse
+    error) so the cornerstone rule — every push is a bump — is never violated.
 
     Idempotency: when the local repo already has a release commit (interrupted
-    publish), reading local plugin.json would over-shoot the bump (current is
-    already the bumped version, git-cliff would compute current+1). Reading
-    the remote gives the true baseline.
+    publish), comparing against the local plugin.json would over-shoot the bump
+    (current is already the bumped version, git-cliff would compute current+1).
+    The remote baseline is the true one.
 
     Conventional commit mapping (git-cliff defaults):
       feat:                 -> minor
@@ -4408,7 +4538,7 @@ def detect_bump_type(root: Path) -> str:
     if cliff_bin is None:
         cprint(f"{YELLOW}git-cliff not installed — auto-bump falls back to 'patch'.{NC}")
         return "patch"
-    current = _read_remote_version(root) or get_current_version(root)
+    current = baseline
     if not current:
         cprint(f"{YELLOW}Cannot read current version for auto-bump — falling back to 'patch'.{NC}")
         return "patch"
@@ -5439,11 +5569,14 @@ def main() -> int:
     if not local:
         cprint(f"{RED}Cannot read version from .claude-plugin/plugin.json{NC}")
         return 1
+    # _read_remote_version exits 1 when a configured publish remote is unreadable
+    # (TRDD-E4BTHVZO), so `remote or local` below is reached only with no remote
+    # configured or an empty remote: the one case where local is the right baseline.
     remote = _read_remote_version(root)
     baseline = remote or local
 
     if args.bump is None:
-        bump_type = detect_bump_type(root)
+        bump_type = detect_bump_type(root, baseline)
         cprint(f"{BLUE}Bump type: {bump_type} (auto-detected from git-cliff){NC}")
     else:
         bump_type = args.bump

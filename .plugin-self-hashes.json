@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-28T22:25:00+00:00",
+  "computed_at": "2026-11-28T22:25:56+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -381,7 +381,7 @@
     "scripts/detect_language.py": "sha256:c3292c8a3ef91aa906c5ea80a9fa6c20b1e8cb624be499106467440e96809f0c",
     "scripts/detect_lockfiles.py": "sha256:17c03bd5d381395f6348a7a2b8c2d4df99422cabdd600b98fe7be0b01ebb6971",
     "scripts/generate_marketplace_repo.py": "sha256:88f12da635e9c86ae5c8e44aed2d3908c6730631c10b716b611e846ab1b41528",
-    "scripts/generate_plugin_repo.py": "sha256:a3c97a2588a4639b2c1f218e8ccfd0695a30b9ec254e9b5b7294e974558523eb",
+    "scripts/generate_plugin_repo.py": "sha256:009a83b67f1561c3ec5c225aeb3fa7d5893b14c1138164374f9fc778ce9ebbe7",
     "scripts/gitignore_filter.py": "sha256:2b6875cadc06b9908b9b8181457df5178d99e884e56e5ae9e939658d6d38f3dc",
     "scripts/manage_doctor.py": "sha256:7acf4dbbb2a78daea5ec12587fd19fb176c698ee75d5ab10063b34955d8c8dc4",
     "scripts/manage_github_validate.py": "sha256:5425e92e1d90c2223e5c1cdf054714cd2dd0672364e9fad146367a05b8af9a0e",
@@ -1777,7 +1777,7 @@
     "tests/test_gate_secret_scan.py": "sha256:4e2319bd2f71f18475dd2b2326c115ebddf7d19ffbff55c98c58f6b9789d6be4",
     "tests/test_generate_marketplace_repo.py": "sha256:b012d909ea45334bcdb650383a4bc25aeb3b3c4d6075a984e4c3357e023ff28a",
     "tests/test_generate_plugin_multi_language.py": "sha256:8a25889f5731a1589991d9fa9403d656e886b944d526d4a3c5532ac301f2ce8e",
-    "tests/test_generate_plugin_repo.py": "sha256:6ade1761570b832f9f9a99d6ec5d12ba337609ea59e31b85af1bc150941e6525",
+    "tests/test_generate_plugin_repo.py": "sha256:f4a122706e9c90adac6546de80367697a420e545bb220454b35891272c18cc00",
     "tests/test_generate_plugin_slurp.py": "sha256:e3194e7b03d4d47aa3a87c4592546d907bd1f6d40c5be5e50206fda9b1c32d1e",
     "tests/test_generated_skills_menu_no_broken_link.py": "sha256:07282d446087094f0505cde2ea07aeb438e4cf8274d2a4cfcbdda643ca83261f",
     "tests/test_gitignore_evasion_hardening.py": "sha256:b605b4c2ee3b02afa3e63b7c77fb793ec5fcd5ac9e4418cc0617a1e2cb90175c",
@@ -2124,6 +2124,7 @@
     "tests/test_trdd_1yny73nt_agent_trailer.py": "sha256:6f6c008b006143bb8164619057bc9b2a0671a4bc9aa649f4d4cb2edab54a9bcd",
     "tests/test_trdd_6uw0kzvy_remote_tag_fail_closed.py": "sha256:647df07cb378d9b0bd514af43e82dc73d25e751ec89a3e2a85fa86da7d425980",
     "tests/test_trdd_8oi25zj4_gate12_push.py": "sha256:cefeeb2ee16ade4fbf1330299cd8a87b2752cbedf206ceb52006d83067987325",
+    "tests/test_trdd_e4bthvzo_generated_fetch_fail_closed.py": "sha256:7e582cc78eafaa4a41490eb839aca354c510be834aa589857093e290135f33f8",
     "tests/test_trdd_ezhm759t_canon.py": "sha256:2bd8f5483315e6ce3a47074e42d0059ac83ab4d30ec567f4e6fb12e87272bc97",
     "tests/test_trdd_ezhm759t_own_publish.py": "sha256:7f620122e2ad2c2f20b07e608ec86c2eee20cdf3cf0a1bcf92ead74426d8dd87",
     "tests/test_trdd_ezhm759t_pipeline_rules_parity.py": "sha256:6b6a6de0509ddd97489a4fe7358176f485b8b8839acba231ecbc82e7a7aaedc7",
