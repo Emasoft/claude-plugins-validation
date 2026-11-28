@@ -35,7 +35,10 @@ Five concerns landed in v2.98.0:
 from __future__ import annotations
 
 import json
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 scripts_dir = Path(__file__).parent.parent / "scripts"
@@ -197,16 +200,64 @@ class TestIssue31BrowserOrphanCleanup:
             matched = [sig for sig in _BROWSER_ORPHAN_SIGNATURES if sig in cmd]
             assert matched, f"Signatures missed Playwright cmdline {cmd!r}"
 
-    def test_cleanup_no_op_when_no_new_pids(self) -> None:
-        """If baseline_pids covers all current browser PIDs (no NEW
-        orphans), the cleanup is a no-op and returns 0."""
-        from publish import _cleanup_browser_orphans, _snapshot_browser_pids
+    @staticmethod
+    def _spawn_fake_browser() -> subprocess.Popen[bytes]:
+        """Spawn a harmless process whose argv[0] is a browser signature, in its own session."""
+        # `exec -a` renames argv[0] so `ps` reports a browser signature for a plain sleep.
+        return subprocess.Popen(
+            ["/bin/bash", "-c", "exec -a headless_shell sleep 30"],
+            start_new_session=True,
+        )
 
-        baseline = _snapshot_browser_pids()
-        # Immediately re-snapshot and cleanup — no new processes should
-        # have appeared in the microsecond between the two calls.
-        killed = _cleanup_browser_orphans(baseline)
-        assert killed == 0, f"Expected no kills (nothing new since baseline); got {killed}"
+    @staticmethod
+    def _reap(kid: subprocess.Popen[bytes]) -> None:
+        """Kill and reap the fake browser."""
+        kid.kill()
+        kid.wait(timeout=10)
+
+    @staticmethod
+    def _wait_seen(pid: int) -> None:
+        """Wait until _snapshot_browser_pids() reports pid (exec -a lags under load)."""
+        from publish import _snapshot_browser_pids
+
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if pid in _snapshot_browser_pids():
+                return
+            time.sleep(0.25)
+        raise AssertionError(f"fake browser pid {pid} never appeared in _snapshot_browser_pids()")
+
+    def test_cleanup_no_op_when_no_new_pids(self, monkeypatch) -> None:
+        """Mocked: the real cleanup kills machine-wide and raced sibling xdist workers (5.31.0 Gate 3c)."""
+        import publish
+
+        calls: list[tuple[int, int]] = []
+        monkeypatch.setattr(publish, "_snapshot_browser_pids", lambda: {101, 102})
+        monkeypatch.setattr(publish.os, "kill", lambda pid, sig: calls.append((pid, sig)))
+        monkeypatch.setattr(time, "sleep", lambda s: None)
+
+        assert publish._cleanup_browser_orphans({101, 102}) == 0
+        assert calls == []
+
+    def test_cleanup_kills_only_pids_new_since_baseline(self, monkeypatch) -> None:
+        """Mocked: the real cleanup kills machine-wide and raced sibling xdist workers (5.31.0 Gate 3c)."""
+        import publish
+
+        calls: list[tuple[int, int]] = []
+        monkeypatch.setattr(publish, "_snapshot_browser_pids", lambda: {101, 102, 103})
+        monkeypatch.setattr(publish.os, "kill", lambda pid, sig: calls.append((pid, sig)))
+        monkeypatch.setattr(time, "sleep", lambda s: None)
+
+        assert publish._cleanup_browser_orphans({101, 102}) == 1
+        assert calls == [(103, signal.SIGTERM), (103, signal.SIGKILL)]
+
+    def test_snapshot_sees_a_real_browser_signature_process(self) -> None:
+        """Read-only: the real ps parse sees a real signature process (no cleanup is called, so no race)."""
+        kid = self._spawn_fake_browser()
+        try:
+            self._wait_seen(kid.pid)
+        finally:
+            self._reap(kid)
 
 
 # =============================================================================
