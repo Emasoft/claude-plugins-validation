@@ -44,6 +44,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -131,6 +132,27 @@ def write_sitecustomize(directory: Path) -> Path:
     return path
 
 
+def _probe_env(base_env: Mapping[str, str], site_dir: Path) -> dict[str, str]:
+    """Return the probed command's environment: ``base_env`` plus the fork shim, minus CPV's #256 sentinel.
+
+    PYTHONPATH gets ``site_dir`` prefixed so the start-method-forcing
+    ``sitecustomize.py`` loads. PYTHONPYCACHEPREFIX is dropped only when it
+    names an existing regular file.
+    """
+    child_env = dict(base_env)
+    existing = child_env.get("PYTHONPATH", "")
+    child_env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{existing}" if existing else str(site_dir)
+    # WHY: a pycache prefix must be a directory, so a file-valued prefix exists only
+    # as CPV's issue #256 anti-pyc sentinel (remote_validation.py points it at its
+    # own __file__). It protects CPV's own integrity-checking process, not the plugin
+    # test suite probed here, and inheriting it makes every py_compile in that suite
+    # raise NotADirectoryError (TRDD-SOVAC6JF). A directory-valued prefix is the
+    # user's own setting and stays.
+    if os.path.isfile(child_env.get("PYTHONPYCACHEPREFIX", "")):
+        del child_env["PYTHONPYCACHEPREFIX"]
+    return child_env
+
+
 def run_under_linux_fork_default(
     cmd: list[str],
     cwd: Path,
@@ -153,9 +175,7 @@ def run_under_linux_fork_default(
     with tempfile.TemporaryDirectory(prefix="cpv-forkparity-") as tmp:
         site_dir = Path(tmp)
         write_sitecustomize(site_dir)
-        child_env = dict(env or os.environ)
-        existing = child_env.get("PYTHONPATH", "")
-        child_env["PYTHONPATH"] = f"{site_dir}{os.pathsep}{existing}" if existing else str(site_dir)
+        child_env = _probe_env(env or os.environ, site_dir)
         try:
             proc = subprocess.run(  # noqa: S603 - cmd is caller-controlled, not user input
                 cmd,

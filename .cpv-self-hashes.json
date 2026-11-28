@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-28T16:39:40+00:00",
+  "computed_at": "2026-11-28T16:47:37+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:0e6d4823469ad7950202b49b6369bc7735f46aa26ada2bdc5d243c50b29c1c22",
@@ -28,7 +28,7 @@
     ".trashcan/.gitkeep": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     ".trashcan/README.txt": "sha256:3106acc9af8415d37610ef0b9f138dc9622f25f81ac37a31f24a9ebd2d25f30f",
     "CHANGELOG.md": "sha256:a1ffdc156c830e8111e4995d20a296c3ee152f4a52b42100a04387ebb57873b2",
-    "CLAUDE.md": "sha256:2dc6298963c7270e45e4db947d204bfe253d369ea68fdaa5bae4e8059417ca87",
+    "CLAUDE.md": "sha256:d84305384ecd83f5bab5de8099339fd8f4570a2e94d33f5517bca3d5ab2cc5bc",
     "LICENSE": "sha256:f79aeb8187cb5e63d27261eba76a2d771292c27489645b3410bd5e67edc02f5d",
     "README.md": "sha256:64ac7de13896f6e8049207f3f66172b7a9c409e3848809d0db7f3a35bb351b6f",
     "agents/cpv-agent.md": "sha256:ab3ff9ac0ebdbecb96d611e38d7553c1353f9f4c07c834d5a27360d8d5ce4cf8",
@@ -308,7 +308,7 @@
     "scripts/cpv_doctor_user_scope.py": "sha256:7e8ab1fb687e007de754e94c3f8b3df15f0d57ebe6478e3da666ca2dc704caa8",
     "scripts/cpv_fix_ledger.py": "sha256:17f039070a208ff95377f78d3f82020e5bea1d444b75007a1f9925173ead288b",
     "scripts/cpv_fix_loop_state.py": "sha256:5601d133638de3f3df488b74c27859e95b2a5cb299d4e0be9573e21ba4754ec1",
-    "scripts/cpv_fork_parity.py": "sha256:5449a56a8ad63a03fa0565fed09e5ef22842f330aa0c379117fc338d03bc4af2",
+    "scripts/cpv_fork_parity.py": "sha256:9f09640afb33e972d35d244d2f5e1e8ae40f04fca13816baa9cd0cb29f618b16",
     "scripts/cpv_fork_safety.py": "sha256:74cde71f7efbf15a2608e67acca4ca524bfb30a8b1bc48c8fafd66d627060086",
     "scripts/cpv_fp_classifier.py": "sha256:bad93307ade166ffe1015afb3b28be6111f4450523a06eac43e90100c9f562be",
     "scripts/cpv_fp_classifier_rules.py": "sha256:9e4a57b6bb5b032425d078c94980c4ebfc2b4fb03cc586db28304cc21008b38b",
@@ -2127,6 +2127,7 @@
     "tests/test_trdd_ezhm759t_resilience.py": "sha256:6c43c44dd3bd51645214f1cad4c105a7dbfea1ae85855b6c1cc3eb3d347a66c0",
     "tests/test_trdd_fa70f9b8_isolation.py": "sha256:e5f951d20e972480843130679b22251eb898d286283214f8014c5ea132d6f20f",
     "tests/test_trdd_hzsi0bz6_repin_cleanup.py": "sha256:3f06ec47df0943d8d6120c1f29ef3ceabf8c93bd17ff0b12cfe854842f0355ad",
+    "tests/test_trdd_sovac6jf_forkparity_env.py": "sha256:3205aeb28869617d4254df408ed77d45893afd36638d30439e0235a1ca8b1e0d",
     "tests/test_trdd_wc2gedoc_atomic_push_retry.py": "sha256:6d96bf8443c7cc7143b516ea7cc818712644610118a549f4825837a671860a49",
     "tests/test_uncovered_component_contracts.py": "sha256:8bc85dafb3c6108e549ad292c28ddc5d0b23322c79c865c09ad8f25a27a696a6",
     "tests/test_uncovered_scripts.py": "sha256:9950f4fc52dfd68489e49dc9884e54a8ef0f1e1159dd33a5846e261ca9fbff9d",
