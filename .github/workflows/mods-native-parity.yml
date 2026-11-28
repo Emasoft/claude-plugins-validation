@@ -1,0 +1,124 @@
+name: Mods Native Parity
+
+# CI-ONLY CROSS-CHECK OF THE MOD MODULE-BODY RULES (TRDD-29QP66H2, owner decision "Both").
+#
+# CPV checks mod module bodies with an offline lexical scanner (rules C1-C9); that scanner is the
+# gate, and it runs everywhere CPV runs. This workflow adds the extra cross-check: it runs Claude
+# Code's own `claude plugin validate --json` on the tracked fixture set
+# (tests/fixtures/mods_native_parity) and compares it with CPV rule by rule
+# (scripts/cpv_mods_native_parity.py). A CPV finding native does not give fails; native-only cases
+# (CPV under-detects) are printed as information.
+#
+# Two jobs:
+#   parity-pinned  GATING. Claude Code at the version the manifest was recorded with (2.1.332), the
+#                  version CPV's C1 event table names. Fails on a CPV-only finding or on a native
+#                  verdict that differs from the manifest. Exits 2 when the CLI cannot be used
+#                  (login, no JSON, timeout): never a silent pass.
+#   drift-latest   NON-GATING. The latest Claude Code; prints every difference from the manifest, so
+#                  a release that removes or renames an event shows within a week as a verdict change
+#                  of e-all-events. An ADDED event, the C1 pin risk (a false CPV MAJOR on a mod that
+#                  hooks it), is not seen here: the CLI exposes no event-name list without a loaded
+#                  session, so the table is regenerated from the types file by hand on a release.
+#
+# Not on the publish path: there is no push trigger, so no run exists on a released commit. No
+# secrets: `claude plugin validate` is static and needs no account (unverified on Linux until the
+# first run; the driver exits 2 if it asks for one). Only the CLI and Python run here, since most
+# binary checkers do not work in GitHub CI.
+
+on:
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+  schedule:
+    # 05:41 on Mondays, off the hour (the :00 slot is where GitHub queues its overflow).
+    - cron: "41 5 * * 1"
+
+permissions: {}
+
+concurrency:
+  group: mods-native-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The gate pins the oracle: an update in the middle of a run would change it under the gate.
+  DISABLE_AUTOUPDATER: "1"
+
+jobs:
+  parity-pinned:
+    name: Native parity (Claude Code 2.1.332)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      CLAUDE_CODE_VERSION: "2.1.332"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Install Claude Code CLI (pinned)
+        run: npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Assert the CLI version
+        run: |
+          version="$(claude --version)"
+          echo "claude --version: ${version}"
+          case "${version}" in
+            *"${CLAUDE_CODE_VERSION}"*) ;;
+            *) echo "::error::expected Claude Code ${CLAUDE_CODE_VERSION}, got ${version}"; exit 1 ;;
+          esac
+
+      - name: Run the parity gate
+        run: uv run python scripts/cpv_mods_native_parity.py --mode gate --jobs 3 --out "${RUNNER_TEMP}/mods-native-parity.json"
+
+  drift-latest:
+    name: Native drift (latest Claude Code, non-gating)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Install Claude Code CLI (latest)
+        run: npm install -g @anthropic-ai/claude-code@latest
+
+      - name: Show the CLI version
+        run: claude --version
+
+      - name: Print the drift against the manifest
+        # Drift mode exits 0 on any difference; it exits 2 only when the CLI cannot be used, and
+        # continue-on-error keeps that from failing the workflow.
+        run: uv run python scripts/cpv_mods_native_parity.py --mode drift --jobs 3 --out "${RUNNER_TEMP}/mods-native-drift.json"

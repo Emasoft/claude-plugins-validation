@@ -1,0 +1,1 @@
+{ "name": "p16-types-ts", "version": "0.1.0", "description": "probe fixture", "author": { "name": "probe" }, "types": "./types/index.ts" }

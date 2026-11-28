@@ -1,0 +1,1 @@
+{ "name": "p15-types-no-prefix", "version": "0.1.0", "description": "probe fixture", "author": { "name": "probe" }, "types": "types/index.d.ts" }
