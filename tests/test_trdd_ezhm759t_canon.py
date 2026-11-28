@@ -363,8 +363,9 @@ def test_row20_only_pytests_own_process_group_is_killed() -> None:
     ``owner_pgid=None`` guard would pass just as happily if ``_ps_table``'s new
     ``pid,pgid,command`` parse were broken — the function would then return 0
     forever, which is indistinguishable from "there were no orphans". So this
-    spawns a real process wearing a browser signature and asserts BOTH ends: a
-    foreign group spares it, our own group kills it.
+    spawns a real process wearing a browser signature, in its OWN session/group
+    (so no concurrent test cleaning pytest's group can reach it), and asserts
+    BOTH ends: a foreign group spares it, its own group kills it.
     """
     import os
     import subprocess as sp
@@ -380,7 +381,7 @@ def test_row20_only_pytests_own_process_group_is_killed() -> None:
     baseline = ns["_snapshot_browser_pids"]()
     # `exec -a` renames argv[0], so `ps` reports a browser signature for a plain
     # sleep — no browser needed, and nothing real can be hit by mistake.
-    kid = sp.Popen(["/bin/bash", "-c", "exec -a headless_shell sleep 20"])
+    kid = sp.Popen(["/bin/bash", "-c", "exec -a headless_shell sleep 20"], start_new_session=True)
     try:
         # Why: the release gate runs this under heavy parallel load; a fixed 1s
         # sleep + one snapshot flaked (exec -a not yet done, or ps returned {}),
@@ -395,12 +396,16 @@ def test_row20_only_pytests_own_process_group_is_killed() -> None:
             time.sleep(0.25)
         assert kid.pid in seen, "probe is broken: the fake browser was never seen by _ps_table"
 
-        # Foreign process group: spared.
+        # Foreign process group: spared. This group does not exist (never pytest's own,
+        # which every xdist worker shares); the kid's own session also keeps a
+        # concurrent cleanup of pytest's group from reaching it.
         assert ns["_cleanup_browser_orphans"](baseline, os.getpgrp() + 99999) == 0
-        assert kid.poll() is None, "a browser outside pytest's process group was killed"
+        assert kid.poll() is None, "a browser outside the owner process group was killed"
 
-        # Our own group (the one stage_tests runs pytest in): killed.
-        assert ns["_cleanup_browser_orphans"](baseline, os.getpgrp()) == 1
+        # The kid's own group: killed. The kid runs in its own session (above), so
+        # this never signals pytest's group — a concurrent test cleaning that group
+        # can no longer reach this kid either (the 5.31.0 Gate 3c race).
+        assert ns["_cleanup_browser_orphans"](baseline, os.getpgid(kid.pid)) == 1
         # Why: same load flake as above; SIGKILL delivery can lag under load.
         deadline = time.monotonic() + 10
         while kid.poll() is None and time.monotonic() < deadline:
