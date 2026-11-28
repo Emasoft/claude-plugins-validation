@@ -3868,6 +3868,7 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
     # `dist/` bundle whose source is `.ts` was never caught. This classifies by
     # ROLE (build input vs output) instead, closing the extension-blind case.
     from cpv_ship_canon import (  # noqa: PLC0415
+        verify_bin_has_source,
         verify_binary_licences,
         verify_build_roles,
         verify_extract_records,
@@ -3886,6 +3887,16 @@ def validate_cross_platform(plugin_root: Path, report: ValidationReport) -> None
             report.info(_message)
         else:
             report.major(_message)
+
+    # RC-BIN-WITHOUT-SRC / RC-SRC-OUTSIDE-SRC (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): the
+    # inverse of RC-TRACKED-REGENERABLE — compiled binaries ship in bin/ but the source that builds
+    # them is not git-tracked under src/. Severity differs per rule: absent source is major, misplaced
+    # source is a warning.
+    for _rule_id, _message in verify_bin_has_source(plugin_root):
+        if _rule_id == "RC-BIN-WITHOUT-SRC":
+            report.major(_message)
+        else:
+            report.warning(_message)
 
     # RC-MIXED-COMPILED (issue #175 Phase 3): a script-primary plugin (pipeline
     # profile `standard`) that ALSO ships a compiled component. CPV deliberately

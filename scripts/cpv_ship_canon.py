@@ -63,13 +63,14 @@ from pathlib import Path
 from typing import Any, Final
 
 from cpv_binary_attestation import iter_shipped_binaries
-from cpv_pipeline_profile import _load_manifest
+from cpv_pipeline_profile import _COMPILED_SOURCE_EXTS, _gitmodules_submodule_paths, _load_manifest
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
     "classify_build_role",
     "verify_binary_licences",
     "verify_build_roles",
+    "verify_bin_has_source",
     "verify_tracked_regenerable",
     "verify_extract_records",
 ]
@@ -863,6 +864,80 @@ def verify_tracked_regenerable(plugin_root: Path) -> list[tuple[str, str]]:
     return findings
 
 
+# Source suffixes for languages whose build output `iter_shipped_binaries` recognises but which
+# `_COMPILED_SOURCE_EXTS` does not list (it keys the native-language pipeline profile and has other
+# callers, so it is not widened here). Without these, a bin/app.jar built from src/Main.java would
+# draw a false RC-BIN-WITHOUT-SRC major.
+_BIN_SOURCE_EXTRA_EXTS: Final[frozenset[str]] = frozenset(
+    {".java", ".kt", ".kts", ".scala", ".groovy", ".clj", ".hs", ".ml", ".nim", ".d", ".cr", ".f90", ".odin", ".wat", ".v"}
+)
+
+
+def verify_bin_has_source(plugin_root: Path) -> list[tuple[str, str]]:
+    """RC-BIN-WITHOUT-SRC / RC-SRC-OUTSIDE-SRC: compiled binaries ship, their source does not (or not under src/).
+
+    Why (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): "the src folder must contain (that is: git
+    track) the sources that when compiled will build into the bin folder the binaries that are
+    shipped with the plugin." `verify_tracked_regenerable` catches the surplus (deps, intermediates
+    tracked); this is its inverse — the binaries in `bin/` with no tracked source behind them.
+
+    Trigger: ONLY compiled binaries in the top-level `bin/`, detected by
+    `iter_shipped_binaries` (ELF / Mach-O / PE magic bytes or a compiled suffix such as `.exe`,
+    `.dll`, `.so`, `.dylib`, `.wasm`, `.jar`). A shebang script in `bin/` never triggers. A
+    binary that is on disk but not in the SHIPPED set (untracked or gitignored) does not ship and
+    does not count.
+
+    Compile source = a shipped file whose suffix is in `_COMPILED_SOURCE_EXTS` or `_BIN_SOURCE_EXTRA_EXTS` (the pipeline
+    profile's set, the same one `validate_cross_platform` keys on), outside regenerable
+    dependency directories (a vendored `node_modules/x/y.c` is not the plugin's source).
+    A `.gitmodules` entry counts as source present: in a git checkout `git ls-files` lists only
+    the submodule's gitlink, not its files, yet Claude Code clones submodules on install, so the
+    content ships. A submodule at `src` or under `src/` satisfies the ruling; one elsewhere is
+    present but misplaced (RC-SRC-OUTSIDE-SRC).
+    """
+    shipped = _shipped_files(plugin_root, skip_dirs=_VCS_ONLY_SKIP)
+    shipped_set = set(shipped)
+    binaries = [
+        rel
+        for rel in (path.relative_to(plugin_root).as_posix() for path in iter_shipped_binaries(plugin_root))
+        if rel in shipped_set
+    ]
+    if not binaries:
+        return []
+
+    sources = [
+        rel
+        for rel in shipped
+        if Path(rel).suffix.lower() in (_COMPILED_SOURCE_EXTS | _BIN_SOURCE_EXTRA_EXTS)
+        and _regenerable_dir_prefix(tuple(rel.split("/")), shipped_set) is None
+    ]
+    submodules = [_normalize_rel(path) for path in _gitmodules_submodule_paths(plugin_root)]
+    sources.extend(submodule for submodule in submodules if submodule)
+
+    example_binary = binaries[0]
+    if not sources:
+        return [
+            (
+                "RC-BIN-WITHOUT-SRC",
+                f"RC-BIN-WITHOUT-SRC: {len(binaries)} compiled binaries ship in bin/ (e.g. '{example_binary}') "
+                "but no compile source ships anywhere in the tree. The src/ ruling requires the sources that "
+                "build bin/ to be git-tracked under src/. Commit the source under src/ (a plugin migrated under "
+                "the retired canon: `cpv_strip_dev --restore` brings an extracted source back).",
+            )
+        ]
+    outside = [rel for rel in sources if rel != "src" and not rel.startswith("src/")]
+    if len(outside) == len(sources):
+        return [
+            (
+                "RC-SRC-OUTSIDE-SRC",
+                f"RC-SRC-OUTSIDE-SRC: {len(binaries)} compiled binaries ship in bin/ (e.g. '{example_binary}') "
+                f"and compile source ships, but none of it under src/ (e.g. '{outside[0]}'). The src/ ruling "
+                "places the sources that build bin/ under src/.",
+            )
+        ]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     network = "--network" in args
@@ -874,6 +949,7 @@ def main(argv: list[str] | None = None) -> int:
         *verify_binary_licences(root),
         *verify_build_roles(root),
         *verify_tracked_regenerable(root),
+        *verify_bin_has_source(root),
     ]
     for _rule, message in findings:
         print(message)
