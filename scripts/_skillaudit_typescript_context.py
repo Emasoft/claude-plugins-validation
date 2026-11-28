@@ -844,9 +844,7 @@ def _is_test_monkeypatch_defineProperty(source_line: str) -> bool:
 #
 # Extract the FIRST argument of ``Object.defineProperty(<arg1>, …)`` so its
 # target can be classified. (re2-safe — no lookaround.)
-_DEFINEPROPERTY_FIRST_ARG_RE: Final[re.Pattern[str]] = re.compile(
-    r"\bObject\.defineProperty\s*\(\s*([^,]+?)\s*,"
-)
+_DEFINEPROPERTY_FIRST_ARG_RE: Final[re.Pattern[str]] = re.compile(r"\bObject\.defineProperty\s*\(\s*([^,]+?)\s*,")
 # A first-arg target that IS a real shadow surface — keep firing. A global
 # object, a builtin prototype, a known global function name reached bare, or a
 # ``__proto__`` redefinition. The match is on the WHOLE first-arg expression, so
@@ -2018,24 +2016,126 @@ def _resolve_template_literal(content: str, source: str, depth: int) -> str:
     return "".join(pieces)
 
 
-def _resolve_const_string(name: str, source: str, depth: int) -> str | None:
-    """Value of the file-level ``const NAME = "<string>"`` (single-quote,
-    double-quote or backtick literal; a ``: string`` annotation is allowed), or
-    ``None`` on any doubt: ``NAME`` declared more than once (``const`` / ``let``
-    / ``var`` — shadowing), the initialiser is not a bare string literal (a
-    ``+`` concatenation, a call), or ``depth`` exceeds the cap."""
-    if depth > _CONST_RESOLVE_MAX_DEPTH or not source:
+# Quoted / backtick string literal; capture groups 1 (double), 2 (single), 3 (backtick).
+_STRING_LITERAL_PATTERN: Final[str] = r"(?:\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"
+_JS_IDENT_PATTERN: Final[str] = r"[A-Za-z_$][\w$]*"
+# ``var A, B, C;`` / ``let A, B;`` — a declaration list with NO initialiser (esbuild's hoisted form).
+_NO_INIT_DECL_LIST_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\w$.])(?:var|let)\s+({_JS_IDENT_PATTERN}(?:\s*,\s*{_JS_IDENT_PATTERN})*)\s*;"
+)
+# ``(...)`` followed by ``=>`` or ``{`` — a parameter list (or an ``if (...) {`` head, skipped below).
+_PARAM_LIST_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?<![\w$.])({_JS_IDENT_PATTERN})?\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:=>|\{{)"
+)
+# Plain-read context of an identifier occurrence: punctuation / read-keyword before, punctuation (never a word,
+# ``=`` or ``=>``) after. ``{`` before is deliberately absent (object shorthand / destructuring / import / export).
+_READ_PREV_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:[(,=+\-*/%?:!&|<>^~\[]|(?<![\w$.])(?:return|typeof|void|await|case|yield))\s*$"
+)
+_READ_NEXT_RE: Final[re.Pattern[str]] = re.compile(r"\s*(?:[),;.\]}?:+\-*/%<>&|^]|[!=]==?|$)")
+
+_NON_PARAM_HEAD_KEYWORDS: Final[frozenset[str]] = frozenset({"if", "while", "for", "switch", "with"})
+
+
+def _identifier_positions(ident: str, text: str, base: int = 0) -> set[int]:
+    """Absolute start offsets of the whole-word identifier ``ident`` in ``text`` (``base`` = ``text``'s own offset)."""
+    return {base + m.start() for m in re.finditer(rf"(?<![\w$.]){ident}(?![\w$])", text)}
+
+
+def _bundled_var_literal_match(ident: str, source: str) -> re.Match[str] | None:
+    """Match of the single bare ``NAME = "<literal>";`` write of a hoisted ``var`` name, else ``None``.
+
+    Why: an esbuild bundle turns every top-level ``const NAME = "…"`` into a name in one
+    ``var A, B, NAME;`` list (no initialiser) plus one bare ``NAME = "…";`` statement in an
+    init function, so a ``const``-only resolver made every bundled constant opaque and a
+    provably linear regex fired REGEX_DOS. The same shape is also plain hand-written ES5, so
+    it is accepted only through an ALLOWLIST: every identifier occurrence of ``NAME`` (whole
+    word, not a ``.``-property) must be exactly one of the single declaration, the single
+    bare assignment, a ``${NAME}`` interpolation, or a plain read (punctuation or a
+    ``return``/``typeof``-style keyword on each side). Anything else — a second write, a
+    destructuring / ``for…of|in`` / import / parameter binding, a ``globalThis.NAME`` write
+    — returns ``None`` so the regex keeps firing."""
+    listed: set[int] = set()
+    for lm in _NO_INIT_DECL_LIST_RE.finditer(source):
+        listed |= _identifier_positions(ident, lm.group(1), lm.start(1))
+    declared = set(listed)
+    for dm in re.finditer(rf"(?<![\w$.])(?:const|let|var|function\*?|class)\s+({ident})(?![\w$])", source):
+        declared.add(dm.start(1))
+    # A keyword line naming NAME anywhere (``var x = 1, NAME;``, ``const {NAME} = o``) is a declaration too,
+    # and so is an ``import … from`` clause (it may span several lines).
+    for km in re.finditer(r"(?<![\w$.])(?:const|let|var)\b[^;\n]*|(?<![\w$.])import\b[^;'\"]*?\bfrom\b", source):
+        declared |= _identifier_positions(ident, km.group(0), km.start())
+    if len(declared) != 1 or not listed:
         return None
-    ident = re.escape(name)
-    if len(re.findall(rf"(?<![\w$.])(?:const|let|var)\s+{ident}(?![\w$])", source)) != 1:
+    # NAME written through the global object (a top-level ``var`` is a global property in a script).
+    if re.search(
+        rf"(?<![\w$.])(?:globalThis|window|self|global|this)\s*(?:\?\.|\.)\s*{ident}(?![\w$])"
+        rf"|\[\s*['\"`]{ident}['\"`]\s*\]",
+        source,
+    ):
         return None
-    m = re.search(
-        rf"(?<![\w$.])const\s+{ident}\s*(?::\s*string\s*)?=\s*"
-        r"(?:\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)[ \t]*(?:;|$)",
+    write_patterns = (
+        rf"(?<![\w$.]){ident}\s*=(?![=>])",
+        rf"(?<![\w$.]){ident}\s*(?:\*\*|<<|>>>|>>|&&|\|\||\?\?|[-+*/%&|^])=(?!=)",
+        rf"(?<![\w$.]){ident}\s*(?:\+\+|--)",
+        rf"(?:\+\+|--)\s*{ident}(?![\w$])",
+        rf"\[[^\];]*(?<![\w$.]){ident}(?![\w$])[^\];]*\]\s*=(?![=>])",
+        rf"\{{[^}};]*(?<![\w$.]){ident}(?![\w$])[^}};]*\}}\s*=(?![=>])",
+    )
+    if sum(len(re.findall(p, source)) for p in write_patterns) != 1:
+        return None
+    if re.search(rf"(?<![\w$.]){ident}\s*=>", source):
+        return None
+    for pm in _PARAM_LIST_RE.finditer(source):
+        if pm.group(1) not in _NON_PARAM_HEAD_KEYWORDS and _identifier_positions(ident, pm.group(2)):
+            return None
+    am = re.search(
+        rf"(?:^|(?<=[;{{}}]))[ \t]*{ident}[ \t]*=[ \t]*{_STRING_LITERAL_PATTERN}[ \t]*(?:;|$)",
         source,
         re.MULTILINE,
     )
-    if not m:
+    if am is None:
+        return None
+    assigned = min(_identifier_positions(ident, am.group(0), am.start()))
+    allowed = declared | {assigned}
+    for p in sorted(_identifier_positions(ident, source)):
+        if p in allowed:
+            continue
+        before = source[max(0, p - 12) : p]
+        after = source[p + len(ident) : p + len(ident) + 8]
+        if re.search(r"\$\{\s*$", before) and re.match(r"\s*\}", after):
+            continue
+        if _READ_PREV_RE.search(before) and _READ_NEXT_RE.match(after):
+            continue
+        return None
+    return am
+
+
+def _resolve_const_string(name: str, source: str, depth: int) -> str | None:
+    """Value of the file-level ``const NAME = "<string>"`` (single-quote,
+    double-quote or backtick literal; a ``: string`` annotation is allowed), or
+    of an esbuild-hoisted ``var NAME;`` written once by ``NAME = "<string>";``
+    (see ``_bundled_var_literal_match``), or ``None`` on any doubt: ``NAME``
+    declared more than once (``const`` / ``let`` / ``var`` — shadowing), the
+    initialiser is not a bare string literal (a ``+`` concatenation, a call), or
+    ``depth`` exceeds the cap."""
+    if depth > _CONST_RESOLVE_MAX_DEPTH or not source:
+        return None
+    ident = re.escape(name)
+    # esbuild bundles hoist every const into a `var A, B;` list assigned once later, so a const-only
+    # resolver turned each bundled constant opaque (REGEX_DOS false positive). That accepted shape also
+    # matches hand-written ES5, not only esbuild output, so the helper's occurrence ALLOWLIST (declaration,
+    # one bare assignment, ${NAME}, plain reads) is what keeps every unprovable shape unresolved and firing.
+    m: re.Match[str] | None = None
+    if len(re.findall(rf"(?<![\w$.])(?:const|let|var)\s+{ident}(?![\w$])", source)) == 1:
+        m = re.search(
+            rf"(?<![\w$.])const\s+{ident}\s*(?::\s*string\s*)?=\s*{_STRING_LITERAL_PATTERN}[ \t]*(?:;|$)",
+            source,
+            re.MULTILINE,
+        )
+    if m is None:
+        m = _bundled_var_literal_match(ident, source)
+    if m is None:
         return None
     if m.group(3) is not None:
         return _resolve_template_literal(m.group(3), source, depth)
