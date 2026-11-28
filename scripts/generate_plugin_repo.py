@@ -1139,9 +1139,17 @@ llm_externalizer_output/
 megalinter-reports/
 mega-linter.log
 
-# Rust (remove Cargo.lock line for binary plugins)
+# Rust: target/ is regenerable. Cargo.lock is NOT ignored: a binary plugin
+# commits it so the shipped binary is a reproducible build.
 target/
-Cargo.lock
+
+# Shipped binaries. Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): src/ (the
+# sources) and bin/ (the binaries built from src/ for ALL platforms) are git
+# tracked and ship; only regenerable/redownloadable content (deps, build
+# intermediates, caches) is ignored. `*.so` above would otherwise hide a built
+# shared library inside bin/, so bin/ is explicitly un-ignored (it must stay
+# below every pattern it overrides).
+!bin/**/*.so
 """
 
 
@@ -3285,9 +3293,9 @@ def run_gate(root: Path) -> int:
     # C/C++: build systems are non-uniform (CMake/Make/Meson/Autotools/Bazel...) with no
     # single false-block-safe local command, and a build depends on system libraries the
     # author machine may lack. So the local gate DETECTS + NOTES (never blocks) -- the
-    # plugin build workflow (controlled toolchain) is the authoritative C/C++ builder, and
-    # RC-SHIP-BINARY-ONLY (in the remote validator, G3) still enforces the ship-only-binary
-    # canon for C/C++.
+    # plugin build workflow (controlled toolchain) is the authoritative C/C++ builder.
+    # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): the C/C++ source stays git tracked
+    # under src/, and the binaries built from it for all platforms go into bin/.
     def _tree_has(pattern):
         return any(
             not any(part in _compiled_skip for part in p.relative_to(root).parts)
@@ -3300,7 +3308,8 @@ def run_gate(root: Path) -> int:
         _saw_compiled = True
         cprint(f"  {YELLOW}NOTE: C/C++ component detected -- its build is authoritative in CI (controlled")
         cprint(f"  {YELLOW}toolchain); the local gate skips non-uniform C/C++ build systems to avoid a")
-        cprint(f"  {YELLOW}false block on a missing system dependency. RC-SHIP-BINARY-ONLY still applies.{NC}")
+        cprint(f"  {YELLOW}false block on a missing system dependency. The C/C++ source stays git tracked under src/;{NC}")
+        cprint(f"  {YELLOW}the binaries for all platforms built into bin/ are what the plugin ships.{NC}")
 
     if not _saw_compiled:
         cprint(f"  {GREEN}No compiled component (Rust/Go/C/C++/.NET/Swift/Zig) -- skipped.{NC}")
@@ -6319,7 +6328,7 @@ jobs:
     # 30 min with headroom; do NOT lower it below 25.
     timeout-minutes: 30
     steps:
-      # Plain checkout — scaffolded plugins ship NO submodules; asking the
+      # Plain checkout — scaffolded plugins start with NO submodules; asking the
       # checkout action to recurse occasionally flakes with "could not read
       # Username" auth errors against non-existent submodule URLs, taking
       # the Validate job down with a misleading 'process git failed exit
@@ -7302,12 +7311,13 @@ def gen_release_binaries_yml(p: PluginParams) -> str:
 #   3. a `SHA256SUMS` checksum step;
 #   4. a build `matrix` over targets.
 #
-# STRICT SHIP-ONLY-BINARY canon (issue #175): the compiled SOURCE is NOT a git
-# submodule (there is no .gitmodules to recurse). If this component's source
-# lives in a SEPARATE repository, clone it by PINNED URL/tag in the build jobs
-# (CPV's strip-dev model records it in .claude-plugin/plugin.json ->
-# cpv.strip.extract[] as {path, url, sha}). For an in-tree crate, the plain
-# checkout below is all you need.
+# SOURCE LAYOUT (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): the sources that
+# compile into the shipped binaries are git-tracked under src/ of THIS repo, and
+# the build jobs compile them from the plain checkout (no separate compile-source
+# repo, no submodule). The binaries built for ALL platforms are committed into
+# bin/ in the release commit before the tag; this workflow also attaches them to the
+# release. Anything regenerable or redownloadable (deps, build intermediates) is
+# NOT tracked.
 #
 # The binary name is `@@BIN@@` (the plugin name by default). For a Rust crate
 # whose `[[bin]]` name differs, change `@@BIN@@` in the staging step only.
@@ -7353,12 +7363,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      # STRICT-CANON build source (issue #175): NOT a submodule (no .gitmodules).
-      # If the compiled source lives in a SEPARATE repo, clone it by pinned URL/tag
-      # here before the cargo steps (adapt --manifest-path accordingly):
-      #   - name: Clone build source
-      #     run: git clone --depth 1 --branch "<pinned-tag>" -- "<https-source-repo-url>" src
-      # For an in-tree crate no clone step is needed.
+      # The build source is src/ of THIS repo (owner src/ ruling 2026-11-28,
+      # TRDD-NFKQ65E1): the checkout above already has it, no clone step. For a
+      # crate that is not at the repo root, add --manifest-path src/<crate>/Cargo.toml
+      # to the cargo steps below.
       - name: Add clippy component
         run: rustup component add clippy
       - name: Clippy (deny warnings) - issue #175
@@ -7404,8 +7412,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      # STRICT-CANON build source (issue #175): NOT a submodule. Clone a separate
-      # source repo by pinned URL/tag here if this component builds from one.
+      # The build source is src/ of THIS repo (owner src/ ruling 2026-11-28,
+      # TRDD-NFKQ65E1): the checkout above already has it, no clone step.
       - name: Add Rust target
         run: rustup target add "${{ matrix.target }}"
       - name: Build
@@ -7468,6 +7476,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ steps.tag.outputs.tag }}" dist/* --clobber --repo "${{ github.repository }}"
+      # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): the plugin ships the binaries
+      # built from src/ for ALL platforms, committed into bin/ in the release commit
+      # BEFORE the tag, so the tagged commit carries them. This workflow does not push
+      # to the default branch: the baseline rulesets require a PR there, and a commit
+      # made after the tag would not be in the tagged version.
 """
     return template.replace("@@BIN@@", p.name)
 
