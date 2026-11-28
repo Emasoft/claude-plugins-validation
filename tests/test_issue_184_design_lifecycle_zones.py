@@ -46,18 +46,18 @@ class TestDevScratchCoversEveryLifecycleZone:
 
     @pytest.mark.parametrize("zone", LIFECYCLE_ZONES)
     def test_lifecycle_zone_is_dev_scratch(self, zone: str) -> None:
-        assert vs._is_dev_scratch_path(f"/plug/design/{zone}/TRDD-899317b3-x.md") is True
+        assert vs._is_dev_scratch_path(f"design/{zone}/TRDD-899317b3-x.md") is True
 
     @pytest.mark.parametrize("other", NON_LIFECYCLE_DIRS)
     def test_non_lifecycle_design_dir_is_not_dev_scratch(self, other: str) -> None:
         """The two-sided half: a non-lifecycle dir under design/ still scans."""
-        assert vs._is_dev_scratch_path(f"/plug/design/{other}/TRDD-899317b3-x.md") is False
+        assert vs._is_dev_scratch_path(f"design/{other}/TRDD-899317b3-x.md") is False
 
     def test_design_root_itself_is_not_dev_scratch(self) -> None:
-        assert vs._is_dev_scratch_path("/plug/design/README.md") is False
+        assert vs._is_dev_scratch_path("design/README.md") is False
 
     def test_an_ordinary_skill_is_never_dev_scratch(self) -> None:
-        assert vs._is_dev_scratch_path("/plug/skills/demo/SKILL.md") is False
+        assert vs._is_dev_scratch_path("skills/demo/SKILL.md") is False
 
 
 class TestSelfScanEligibleCoversEveryLifecycleZone:
@@ -119,11 +119,11 @@ class TestNonVacuity:
         monkeypatch.setattr(vs, "_DEV_SCRATCH_DIR_PARTS", pre_fix)
 
         # The bug, restored: identical bytes, opposite verdict by zone.
-        assert vs._is_dev_scratch_path("/plug/design/archived/TRDD-899317b3-x.md") is False
-        assert vs._is_dev_scratch_path("/plug/design/tasks/TRDD-899317b3-x.md") is True
+        assert vs._is_dev_scratch_path("design/archived/TRDD-899317b3-x.md") is False
+        assert vs._is_dev_scratch_path("design/tasks/TRDD-899317b3-x.md") is True
 
     def test_control_would_catch_a_blanket_design_mute(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """If someone 'simplified' the fix to a blanket `/design/` skip, the
         non-lifecycle control must fail — proving it guards that regression."""
         monkeypatch.setattr(vs, "_DEV_SCRATCH_DIR_PARTS", ("/design/",))
-        assert vs._is_dev_scratch_path("/plug/design/notes/TRDD-899317b3-x.md") is True
+        assert vs._is_dev_scratch_path("design/notes/TRDD-899317b3-x.md") is True

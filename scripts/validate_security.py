@@ -33,6 +33,7 @@ import ast
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -1586,6 +1587,11 @@ _DESIGN_DOC_DIR_PARTS = (
     "/design/specs/",
 )
 
+# Issue #298: EVERY entry is a repo-level folder and matches ONLY as the leading directory
+# chain of the plugin-relative path (see _is_dev_scratch_path). None is any-depth: the
+# same names under agents/, skills/, commands/, hooks/ are shipped content and must be
+# scanned (scan evasion otherwise). That includes .claude/chat_history/, .claude/worktrees/
+# and anthropic_dev/, which CPV and the dev rules only ever place at the project root.
 _DEV_SCRATCH_DIR_PARTS = (
     "/docs_dev/",
     "/scripts_dev/",
@@ -1618,8 +1624,8 @@ _DEV_SCRATCH_DIR_PARTS = (
 )
 
 
-def _is_dev_scratch_path(rel_or_abs: str) -> bool:
-    """True for files inside a gitignored dev-scratch / design-spec dir.
+def _is_dev_scratch_path(plugin_rel: str) -> bool:
+    """True for files inside a gitignored dev-scratch / design-spec dir AT THE PLUGIN ROOT.
 
     These dirs (docs_dev/, scripts_dev/, the design/ TRDD lifecycle zones, …)
     are NEVER shipped — they're listed in _plugin_compute_hashes.py's
@@ -1636,12 +1642,29 @@ def _is_dev_scratch_path(rel_or_abs: str) -> bool:
     only external-scanner output, which is why keying on one zone was
     observable as a plugin flipping red purely by archiving a card (#184).
 
+    Issue #298 (security, scan evasion): the argument MUST be the PLUGIN-RELATIVE
+    path and each entry matches ONLY as the leading directory chain from the
+    plugin root. The old test was a substring match anywhere in the path, so a
+    shipped file nested under a same-named folder (`agents/design/tasks/evil.md`,
+    `skills/x/docs_dev/evil.md`) skipped skillaudit although Claude Code loads
+    it. These names are repo-level folders: the same name deeper in a shipped
+    component tree is ordinary shipped content. An absolute path (or a path
+    climbing out of the plugin with `..`) cannot be placed relative to a root,
+    so it is never exempt (False -> the file is scanned, the fail-safe
+    direction); callers derive the relative form first (`PathJudge.rel`).
+
     Marker prefix `/` on each entry forces a directory-boundary match so
     a file literally named `docs_dev_helper.py` doesn't accidentally
     qualify.
     """
-    p = "/" + rel_or_abs.lower().replace("\\", "/").lstrip("/")
-    return any(part in p for part in _DEV_SCRATCH_DIR_PARTS)
+    p = plugin_rel.lower().replace("\\", "/")
+    if p.startswith("/") or re.match(r"[a-z]:/", p):
+        return False
+    norm = posixpath.normpath(p)
+    if norm == ".." or norm.startswith("../"):
+        return False
+    anchored = "/" + norm
+    return any(anchored.startswith(part) for part in _DEV_SCRATCH_DIR_PARTS)
 
 
 _PYTEST_TEST_FILE_RE = re.compile(r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.py|conftest\.py)$")
