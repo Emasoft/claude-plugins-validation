@@ -395,6 +395,9 @@ _VALIDATOR_TIMEOUT_SEC = 1800.0
 # in a minute is not going to; three attempts absorb a real transient.
 _GH_PROBE_TIMEOUT_SEC = 60.0
 _GH_PROBE_MAX_ATTEMPTS = 3
+# Waits between the (len + 1) origin fetch attempts in `_refresh_remote_tracking_refs`.
+# A module constant so tests can zero it without waiting 7 s per failing case.
+_FETCH_RETRY_BACKOFF_SEC: tuple[float, ...] = (2.0, 5.0)
 # Whole-phase ceiling for the Gate 5 remote probes, so N workflow files cannot
 # multiply the per-call budget without bound.
 _GH_PROBE_PHASE_BUDGET_SEC = 300.0
@@ -2528,6 +2531,36 @@ def _infer_bump_type(old: str, new: str) -> str | None:
     return None
 
 
+def _origin_configured(plugin_root: Path) -> bool:
+    """True unless git PROVES there is no `origin` remote (a first release has none).
+
+    "No origin" is the one case that licenses bumping from the local
+    plugin.json, so it must be proven, not assumed: only exit 2 (`No such
+    remote`) or a directory that is not a git repository at all counts. Any
+    other failure (git cannot run, a locked or corrupt config, exit 128 under
+    load) is an UNKNOWN state and fails toward "configured" — treating it as
+    "no origin" would re-open the 2026-11-28 double-bump.
+    """
+    try:
+        result = git_with_retry(
+            ["git", "remote", "get-url", "origin"],
+            # LC_ALL=C: the "not a git repository" match below is the English text.
+            env={**os.environ, "LC_ALL": "C"},
+            cwd=str(plugin_root),
+            check=False,
+            capture_output=True,
+            timeout=15,
+            max_attempts=1,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if result.returncode == 2:
+        return False
+    if result.returncode == 128 and "not a git repository" in (result.stderr or ""):
+        return False
+    return True
+
+
 @lru_cache(maxsize=None)
 def _refresh_remote_tracking_refs(plugin_root: Path) -> bool:
     """Fetch origin once per process so the tracking refs are not stale.
@@ -2537,44 +2570,89 @@ def _refresh_remote_tracking_refs(plugin_root: Path) -> bool:
     is arbitrarily old, and the bump baseline, the double-bump guard and the
     interrupted-publish recovery all reason from it.
 
-    Returns False when the fetch could not run or failed. The caller then
+    Tries up to `len(_FETCH_RETRY_BACKOFF_SEC) + 1` times, sleeping the listed
+    seconds between attempts, because a single fetch failure under host load is
+    transient (2026-11-28) and must not decide a release. Returns False when
+    there is no origin to fetch or every attempt failed. The caller then
     reports the remote version as UNKNOWN rather than reading a stale ref —
-    "we could not look" must never render as "we looked and it is in sync".
+    "we could not look" must never render as "we looked and it is in sync";
+    `_remote_state_unknown` separates "no origin" from "origin unreachable".
 
     ponytail: memoised per plugin_root, so a FAILED fetch also stays failed for
-    the life of the process. One publish makes one fetch, so there is nothing
-    to retry within a run; tests call `_refresh_remote_tracking_refs.cache_clear()`.
-    Drop the cache if this ever runs in a long-lived process.
+    the life of the process. One publish makes one fetch (with its retries), so
+    there is nothing more to retry within a run; tests call
+    `_refresh_remote_tracking_refs.cache_clear()`. Drop the cache if this ever
+    runs in a long-lived process.
     """
-    try:
-        result = git_with_retry(
-            ["git", "fetch", "--tags", "origin"],
-            cwd=str(plugin_root),
-            check=False,
-            capture_output=True,
-            timeout=_GH_PROBE_TIMEOUT_SEC,
-            max_attempts=_GH_PROBE_MAX_ATTEMPTS,
-        )
-    except (OSError, subprocess.SubprocessError):
+    if not _origin_configured(plugin_root):
         return False
-    return result.returncode == 0
+    for attempt in range(len(_FETCH_RETRY_BACKOFF_SEC) + 1):
+        if attempt > 0:
+            time.sleep(_FETCH_RETRY_BACKOFF_SEC[attempt - 1])
+        try:
+            result = git_with_retry(
+                ["git", "fetch", "--tags", "origin"],
+                cwd=str(plugin_root),
+                check=False,
+                capture_output=True,
+                timeout=_GH_PROBE_TIMEOUT_SEC,
+                # One attempt per iteration: this loop owns the retry/backoff, a
+                # nested retry would multiply the 60 s probe timeout 3x per round.
+                max_attempts=1,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            return True
+    return False
+
+
+def _remote_state_unknown(plugin_root: Path) -> bool:
+    """True when origin is configured but could not be fetched (remote version UNKNOWN)."""
+    return _origin_configured(plugin_root) and not _refresh_remote_tracking_refs(plugin_root)
+
+
+def _origin_branch_ref_exists(plugin_root: Path) -> bool:
+    """True unless git PROVES none of origin/master, origin/main, origin/HEAD exists.
+
+    `git rev-parse --verify --quiet` exits 1 for a missing ref; any other outcome
+    (exit 0, a timeout, git failing for another reason) counts as "exists" so an
+    unreadable state fails closed. Called only after a successful fetch. Reads the
+    LOCAL origin/* refs; a stale ref left by a fetch without --prune for an origin
+    that is now empty also counts as "exists" (refuses, never bumps from local).
+    """
+    for ref in ("origin/master", "origin/main", "origin/HEAD"):
+        try:
+            result = git_with_retry(
+                ["git", "rev-parse", "--verify", "--quiet", ref],
+                cwd=str(plugin_root),
+                check=False,
+                capture_output=True,
+                timeout=15,
+                max_attempts=1,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if result.returncode != 1:
+            return True
+    return False
 
 
 def _read_remote_version(plugin_root: Path) -> str | None:
     """Read plugin.json `version` from the remote tracking branch (origin/master).
 
     Fetches origin FIRST (once per process). Returns None when the fetch failed
-    or the remote tracking branch isn't available (fresh clone without origin,
-    no internet, etc.) — caller falls back to bump-from-local behaviour, which
-    is the conservative direction: a missing baseline is visible, a stale one
-    is not.
+    or the remote tracking branch isn't available (no origin, empty remote).
+    None alone does NOT mean "safe to bump from local": a caller that must not
+    act on an unknown remote asks `_remote_state_unknown` (origin configured but
+    the fetch failed) and refuses — see `stage_bump`.
     """
     if not _refresh_remote_tracking_refs(plugin_root):
-        print(
-            f"{YELLOW}  ⚠ Could not fetch origin — the remote version is UNKNOWN "
-            f"(not assumed in sync); bumping from the local plugin.json.{NC}",
-            file=sys.stderr,
-        )
+        if _remote_state_unknown(plugin_root):
+            print(
+                f"{YELLOW}  ⚠ Could not fetch origin — the remote version is UNKNOWN (not assumed in sync).{NC}",
+                file=sys.stderr,
+            )
         return None
     for ref in ("origin/master", "origin/main", "origin/HEAD"):
         try:
@@ -2659,9 +2737,44 @@ def stage_bump(plugin_root: Path, bump_type: str, dry_run: bool) -> tuple[int, s
         print(f"{RED}✗ Cannot read current version from plugin.json{NC}", file=sys.stderr)
         return 1, None
     remote = _read_remote_version(plugin_root)
+    if _remote_state_unknown(plugin_root):
+        # WHY one fresh retry: the first fetch ran during the parallel preflight,
+        # while the test suite loaded the machine, and lru_cache makes that failure
+        # final for the whole run — Gate 7 would refuse even after the network
+        # recovered. Drop the memo and fetch once more here, outside the busy phase.
+        _refresh_remote_tracking_refs.cache_clear()
+        remote = _read_remote_version(plugin_root)
+    # WHY fail closed: on 2026-11-28 a fetch that failed under host load made this
+    # fall back to the local plugin.json (already 5.31.0, origin at 5.30.0), so it
+    # double-bumped to 5.32.0 and pushed with the remote state unknown. An
+    # unreadable remote must never become "bump from local" when an origin exists;
+    # only a repo with no origin at all (first release) keeps that behaviour.
+    if _remote_state_unknown(plugin_root):
+        print(
+            f"{RED}✗ Gate 7: cannot fetch origin after retrying "
+            f"— the remote version is UNKNOWN, so no bump was made and nothing was written. "
+            f"Re-run publish.py when the network to origin is back.{NC}",
+            file=sys.stderr,
+        )
+        return 1, None
+    # WHY a second fail-closed check: the fetch can succeed while `git show
+    # <ref>:.claude-plugin/plugin.json` fails or times out (15 s) on every ref under
+    # host load. `remote` is then None and `baseline = current` would double-bump
+    # exactly like the unfetchable-origin case. Bump from local only when NO origin
+    # branch ref exists at all (an empty remote, first push).
+    if remote is None and _origin_configured(plugin_root) and _origin_branch_ref_exists(plugin_root):
+        print(
+            f"{RED}✗ Gate 7: the origin branch exists but its .claude-plugin/plugin.json "
+            f"could not be read — the remote version is UNKNOWN, so no bump was made and "
+            f"nothing was written. Re-run publish.py once origin is readable; if that branch "
+            f"has no plugin.json at all, fix the branch by hand (re-running will not help).{NC}",
+            file=sys.stderr,
+        )
+        return 1, None
     # Baseline for the bump = the version already published. Falling back to
-    # the local plugin.json keeps the old behaviour on first-time releases or
-    # when the remote ref isn't available (offline, fresh clone, etc.).
+    # the local plugin.json is only reached on first-time releases (no origin)
+    # or an origin with no branch ref at all (empty remote) — never when origin is
+    # unreachable or its branch exists but is unreadable (both refused above).
     baseline = remote if remote else current
     target = bump_semver(baseline, bump_type)
     if target is None:

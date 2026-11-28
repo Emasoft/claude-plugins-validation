@@ -258,6 +258,8 @@ def test_row8_positive_control_no_project_table_still_skips(tmp_path):
 def test_row9_remote_version_is_unknown_when_the_fetch_fails(monkeypatch, tmp_path):
     """Row 9: a failed `git fetch origin` yields UNKNOWN, never a stale 'in sync'."""
     publish._refresh_remote_tracking_refs.cache_clear()
+    # Row 9 asserts UNKNOWN on a failed fetch, not the 2 s + 5 s retry waits.
+    monkeypatch.setattr(publish, "_FETCH_RETRY_BACKOFF_SEC", ())
     monkeypatch.setattr(publish, "git_with_retry", lambda *a, **k: _completed(128, stderr="no origin"))
     monkeypatch.setattr(
         publish.subprocess, "run", lambda *a, **k: pytest.fail("must not read a stale tracking ref")
