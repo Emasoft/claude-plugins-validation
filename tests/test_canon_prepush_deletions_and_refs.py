@@ -175,11 +175,18 @@ class _World:
         _git(self.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
         _git(self.repo, "remote", "set-url", "origin", str(self.tmp_path / "missing.git"))
 
-    def push(self, stdin: str, url: str | None = None, remote: str = "origin") -> subprocess.CompletedProcess[str]:
+    def push(
+        self,
+        stdin: str,
+        url: str | None = None,
+        remote: str = "origin",
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["PATH"] = f"{self.binp}:/usr/bin:/bin"
         env.pop("CPV_PUBLISH_REMOTE", None)
         env.pop("GIT_SSH_COMMAND", None)
+        env.update(extra_env or {})
         # git hands the hook the PUSH url as $2 (the pushurl when one is set); `url` stands in for it.
         url = url if url is not None else _git(self.repo, "config", "--get", "remote.origin.url")
         # argv[0] is SH, always one of the three fixed paths in _ALLOWED_SHELLS: an
@@ -757,6 +764,99 @@ def test_no_push_url_asks_nobody_and_scans_the_whole_branch(world: _World) -> No
     assert not ls_log.exists(), "with no push url the remote must not be asked at all"
     assert world.since_commits() == [""]
     assert "no push url given" in r.stderr
+
+
+# --- TRDD-XFDWU3M6 NEXT ACTION 3: a printed remote name is shown only when it is plain (allowlist) ----------------
+# Only a configured name made of letters, digits, dot, underscore, slash and hyphen is printed; any other name is
+# replaced by the fixed text. The hook runs in a UTF-8 locale so the locale trap of bracket ranges is exercised
+# (the macOS /bin/bash 3.2 collates a range such as A-Z by locale; the hook must evaluate its allowlist under C).
+UTF8_LOCALE = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+REMOTE_NAME_CASES = [
+    pytest.param("we:ird", URL_HIDDEN, id="colon"),
+    pytest.param("we@ird", URL_HIDDEN, id="at-sign"),
+    pytest.param("up\N{RIGHT-TO-LEFT OVERRIDE}stream", URL_HIDDEN, id="bidi"),
+    pytest.param("my.fork-1", "my.fork-1", id="plain"),
+]
+
+
+@pytest.mark.parametrize(("name", "shown"), REMOTE_NAME_CASES)
+def test_allowlist_remote_name_is_shown_only_when_plain(world: _World, name: str, shown: str) -> None:
+    gone = str(world.tmp_path / "missing.git")
+    _git(world.repo, "config", f"remote.{name}.url", gone)
+    ssh = world.binp / "ssh"  # `we:ird` reads as an ssh address: a failing stub keeps the test off the network
+    ssh.write_text("#!/bin/sh\nexit 255\n")
+    ssh.chmod(0o755)
+    r = world.push(world.feature(), url=gone, remote=name, extra_env=UTF8_LOCALE)
+    assert f"the default branch of remote '{shown}' is unknown" in r.stderr, r.stderr
+    assert f"'git remote set-head {shown} --auto'" in r.stderr, r.stderr
+    if shown == URL_HIDDEN:
+        assert name not in r.stderr + r.stdout
+
+
+def test_allowlist_remote_with_only_a_push_url_shows_its_name(world: _World) -> None:
+    """A remote configured through remote.<name>.pushurl alone (no url key) is configured too."""
+    gone = str(world.tmp_path / "missing.git")
+    _git(world.repo, "config", "remote.pushonly.pushurl", gone)
+    r = world.push(world.feature(), url=gone, remote="pushonly", extra_env=UTF8_LOCALE)
+    assert "the default branch of remote 'pushonly' is unknown" in r.stderr, r.stderr
+    assert URL_HIDDEN not in r.stderr
+
+
+# --- TRDD-S17CN875 NEXT ACTION 4: refusal paths of the tracking-tip check -----------------------------------------
+# tracking_tip_ask returns 1 (unconfirmed) and the caller prints the NOTE and scans the whole branch (base empty).
+def _assert_whole_branch_scan_with_note(world: _World, r: subprocess.CompletedProcess[str]) -> None:
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [""], "an unconfirmed tracking tip must not be the scan base"
+    assert world.scanned_branches() == ["newb"]
+    assert f"refs/remotes/origin/{DEFAULT}" in r.stderr, "presence: the NOTE was printed"
+    assert "scanning the whole branch" in r.stderr
+    assert "git fetch origin" in r.stderr
+
+
+def test_remote_tip_not_in_this_clone_is_unconfirmed_and_scans_the_whole_branch(world: _World) -> None:
+    """The remote advanced (a push from another clone) and this clone has not fetched: its tip R is unknown here,
+    so the ancestry check cannot run and the tracking tip T is not confirmed."""
+    other = world.tmp_path / "other"
+    _git(world.tmp_path, "clone", "-q", str(world.bare), str(other))
+    _git(other, "config", "core.hooksPath", str(other / ".git" / "hooks"))
+    _git(other, "config", "user.email", "t@t.t")
+    _git(other, "config", "user.name", "t")
+    (other / "adv.txt").write_text("advance\n")
+    _git(other, "add", "adv.txt")
+    _git(other, "commit", "-qm", "remote advances")
+    _git(other, "push", "-q", "origin", f"HEAD:refs/heads/{DEFAULT}")
+    remote_tip = _git(other, "rev-parse", "HEAD")
+    tip = _new_branch_on_tip(world)
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", f"{remote_tip}^{{commit}}"], cwd=str(world.repo), capture_output=True, timeout=60
+    )
+    assert probe.returncode != 0, "premise: the remote tip is not in this clone"
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
+    _assert_whole_branch_scan_with_note(world, r)
+
+
+@pytest.mark.parametrize(
+    "remote_id",
+    ["not-a-hex-id", "AB" * 20, "a" * 39, ""],
+    ids=["not-hex", "uppercase", "short", "empty"],
+)
+def test_malformed_remote_tip_id_is_unconfirmed_and_scans_the_whole_branch(world: _World, remote_id: str) -> None:
+    """The remote answers a line whose id is not a full lowercase object id: nothing is trusted."""
+    tip = _new_branch_on_tip(world)
+    git_real = shutil.which("git")
+    assert git_real
+    wrapper = world.binp / "git"
+    wrapper.unlink()
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        f"  [ \"$a\" = ls-remote ] && {{ printf '%s\\t%s\\n' '{remote_id}' 'refs/heads/{DEFAULT}'; exit 0; }}\n"
+        "done\n"
+        f"exec '{git_real}' \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
+    _assert_whole_branch_scan_with_note(world, r)
 
 
 class TestShellAllowlist:

@@ -6120,25 +6120,30 @@ if [ -n "$push_remote" ] && [ -z "$(git config --get "remote.$push_remote.url" 2
 	fi
 fi
 
-# What may be printed for the push target (TRDD-XFDWU3M6). The push url ($2, and $1 on a push by
+# What may be printed for the push target. The push url ($2, and $1 on a push by
 # URL) can carry credentials in its userinfo (a token, or a user name and password),
 # and this hook's output reaches the terminal and any captured log. So no url is printed and none
-# is rendered or parsed: the label is "$push_remote" only when `git config --get remote.<name>.url`
-# succeeds AND the name holds no ":" and no "@" and no control character; else the fixed text
-# "<url hidden>". A remote defined only by pushurl or a legacy .git/remotes file shows "<url hidden>"
-# too (safe, merely less informative). Computed once, after push_remote is final.
+# is rendered or parsed: the label is "$push_remote" only when git knows it as a configured remote
+# (`git config --get remote.<name>.url` or `remote.<name>.pushurl` succeeds) AND the whole name is made
+# of plain characters only (letters, digits, dot, underscore, slash, hyphen); else the fixed text
+# "<url hidden>". Why an allowlist: a hand-edited remote name can hold any text (a colon, an at-sign, a
+# terminal escape, a text direction override), and a list of bad characters misses a class sooner or later.
+# Why LC_ALL=C: the macOS /bin/bash 3.2 expands a bracket range such as A-Z by locale collation, so in
+# a UTF-8 locale it can accept characters outside the plain ASCII set; under C only the listed bytes pass.
+# The function body is a subshell, so the locale change does not leak. Computed once, after push_remote is final.
+safe_name() (
+	LC_ALL=C
+	case $1 in
+	"" | *[!A-Za-z0-9._/-]*) exit 1 ;;
+	esac
+	exit 0
+)
 target_label="<url hidden>"
 if [ -z "$push_remote" ]; then
 	target_label="<none>"
-else
-	case "$push_remote" in
-	*:* | *@* | *[[:cntrl:]]*) : ;;
-	*)
-		if git config --get "remote.$push_remote.url" >/dev/null 2>&1; then
-			target_label="$push_remote"
-		fi
-		;;
-	esac
+elif safe_name "$push_remote" &&
+	{ git config --get "remote.$push_remote.url" >/dev/null 2>&1 || git config --get "remote.$push_remote.pushurl" >/dev/null 2>&1; }; then
+	target_label="$push_remote"
 fi
 
 # Default branch name of THAT remote (e.g. "main"/"master"), or empty when unknown.

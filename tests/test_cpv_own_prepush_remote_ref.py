@@ -1998,3 +1998,111 @@ def test_no_push_url_asks_nobody_and_the_tracking_tip_is_unconfirmed(
     assert asked == [], "with no push url the remote is not asked at all"
     out = capsys.readouterr().out
     assert "no push url given" in out
+
+
+# --- TRDD-XFDWU3M6 NEXT ACTION 1: a printed remote name is shown only when it is plain (allowlist) -----------------
+# A hand-edited remote name can hold any text. Only a configured name made of letters, digits, dot, underscore, slash
+# and hyphen is printed; every other name is replaced by the fixed text and never reaches stdout or stderr.
+REMOTE_NAME_CASES = [
+    pytest.param("we:ird", URL_HIDDEN, id="colon"),
+    pytest.param("we@ird", URL_HIDDEN, id="at-sign"),
+    pytest.param("up\N{RIGHT-TO-LEFT OVERRIDE}stream", URL_HIDDEN, id="bidi"),
+    pytest.param("my.fork-1", "my.fork-1", id="plain"),
+]
+
+
+def _named_release_push(tmp_path: Path, name: str, key: str = "url") -> subprocess.CompletedProcess[str]:
+    """A bumped release push BY NAME to a remote configured only through `remote.<name>.<key>` (the bare repo)."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    _stub_validate(repo)
+    bare = str(tmp_path / "upstream.git")
+    _git(repo, "config", f"remote.{name}.{key}", bare)
+    return _run(
+        repo,
+        # `we:ird` reads as an ssh address: the failing ssh stub keeps the test off the network
+        _stub_bin(tmp_path, publish_ancestor=True, ssh_log=tmp_path / "ssh.log"),
+        name,
+        bare,
+        *_publish_shape("trunk", new, old, "v1.0.1"),
+    )
+
+
+@pytest.mark.parametrize(("name", "shown"), REMOTE_NAME_CASES)
+def test_allowlist_remote_name_on_pushing_to_and_version_bump_ok(tmp_path: Path, name: str, shown: str) -> None:
+    r = _named_release_push(tmp_path, name)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"Pushing to: {shown}\n" in r.stdout, r.stdout
+    assert f"(via {shown}/trunk)" in r.stdout, r.stdout
+    if shown == URL_HIDDEN:
+        assert name not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("name", "shown"), REMOTE_NAME_CASES)
+def test_allowlist_remote_name_in_the_bump_block_messages(tmp_path: Path, name: str, shown: str) -> None:
+    """The bump headlines and detail lines that name the remote: unreadable tags, a tip missing from the clone."""
+    repo, _base = _make_repo(tmp_path, "upstream", "master", set_head=True)
+    new = _commit_plugin_json(repo, "1.0.0")
+    _stub_validate(repo)
+    gone = str(tmp_path / "gone.git")
+    _git(repo, "config", f"remote.{name}.url", gone)
+    binp = _stub_bin(tmp_path, publish_ancestor=True, ssh_log=tmp_path / "ssh.log")
+    first = _run(repo, binp, name, gone, _line("HEAD", new, "refs/heads/master"))
+    _expect_bump_block(first, "cannot read the remote tags")
+    assert f"push URL of {shown} failed" in first.stdout, first.stdout
+    missing = _run(repo, binp, name, gone, _line("HEAD", new, "refs/heads/master", "ab" * 20))
+    _expect_bump_block(missing, "is not in this clone")
+    assert f"the remote tip of {shown}/master" in missing.stdout, missing.stdout
+    assert f"Run: git fetch {shown}\n" in missing.stdout, missing.stdout
+    if shown == URL_HIDDEN:
+        assert name not in first.stdout + first.stderr + missing.stdout + missing.stderr
+
+
+@pytest.mark.parametrize("key", ["url", "pushurl"])
+def test_remote_configured_by_url_or_pushurl_only_shows_its_name(tmp_path: Path, key: str) -> None:
+    """NEXT ACTION 1: a pushurl-only remote (no remote.<name>.url) is configured too, so its plain name is shown."""
+    r = _named_release_push(tmp_path, "pushonly", key)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Pushing to: pushonly\n" in r.stdout, r.stdout
+    assert URL_HIDDEN not in r.stdout
+
+
+def test_first_push_by_name_to_an_unreachable_url_prints_the_name_and_never_the_url(tmp_path: Path) -> None:
+    """NEXT ACTION 2: a release first push BY NAME whose remote url is the unreachable token url. The headline
+    names only the remote; the url, its token, its host and its path appear nowhere.
+
+    This is not red-then-green: the message already printed only the name. Its teeth are one mutation (the url put
+    into the message), run once by hand and shown to fail; it is not part of the suite."""
+    repo, _base = _make_repo(tmp_path, "upstream", "master", set_head=True)
+    new = _commit_plugin_json(repo, "1.0.0")
+    _stub_validate(repo)
+    _git(repo, "remote", "set-url", "upstream", LEAK_MARKER_URL)
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, publish_ancestor=True),
+        "upstream",
+        LEAK_MARKER_URL,
+        _line("HEAD", new, "refs/heads/master"),
+    )
+    _expect_bump_block(r, "cannot read the remote tags")
+    assert "push URL of upstream failed" in r.stdout, r.stdout
+    _assert_no_url_leak(r)
+
+
+def test_empty_push_url_on_a_release_first_push_blocks_and_asks_no_remote(tmp_path: Path) -> None:
+    """TRDD-1J20UUBT: with an empty $2 the tags used to be read from the remote NAME (the fetch url, here a bare repo
+    that answers). Now nobody is asked and the first push blocks."""
+    repo, _base = _make_repo(tmp_path, "upstream", "master", set_head=True)
+    new = _commit_plugin_json(repo, "1.0.0")
+    _stub_validate(repo)
+    binp = _stub_bin(tmp_path, publish_ancestor=True)
+    asked = tmp_path / "ls_remote.log"
+    git_real = shutil.which("git")
+    assert git_real
+    (binp / "git").unlink()
+    wrapper = binp / "git"
+    wrapper.write_text(f'#!/bin/sh\n[ "$1" = ls-remote ] && echo "$@" >> "{asked}"\nexec "{git_real}" "$@"\n')
+    wrapper.chmod(0o755)
+    r = _run(repo, binp, "upstream", "", _line("HEAD", new, "refs/heads/master"))
+    _expect_bump_block(r, "cannot read the remote tags")
+    assert not asked.exists(), "with no push url nobody is asked: " + (asked.read_text() if asked.exists() else "")

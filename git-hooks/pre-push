@@ -22,7 +22,6 @@ import shutil
 import subprocess
 import sys
 import time
-import unicodedata
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -101,21 +100,24 @@ _DISPLAY_TARGET_CACHE: dict[str, str] = {}
 def _display_target(remote: str) -> str:
     """The text that may be printed for the push target ``remote`` ($1): its name, or "<url hidden>".
 
-    The name is returned only when ALL hold: `git config --get remote.<remote>.url` succeeds (it is a configured
-    remote, not a url or a path that was handed in as $1); it has no ":" and no "@" (a name shaped like a url or
-    an scp address is hidden); and it has no control or format character (unicodedata categories Cc and Cf: no
-    terminal escape, no bidi override). Anything else, and any failure at all, is "<url hidden>" (fails safe).
-    A remote defined only by pushurl, or by a legacy .git/remotes file, has no remote.<name>.url and so shows
-    "<url hidden>" too: safe, merely less informative. Computed once per hook run per name.
+    The name is returned only when BOTH hold: git knows it as a configured remote (`git config --get
+    remote.<remote>.url` OR `remote.<remote>.pushurl` succeeds, so it is not a url or a path that was handed in
+    as $1, and a remote defined only by pushurl is shown); and the whole name is made of plain characters only,
+    re.fullmatch of [A-Za-z0-9._/-]+ (fullmatch, not match with anchors: a trailing newline must not pass).
+    WHY an allowlist (TRDD-XFDWU3M6): a hand-edited remote name can hold any text (a colon, an at-sign, a
+    terminal escape, a bidi override, a lookalike letter); a denylist misses a class sooner or later, so only
+    names made of plain characters are shown. Anything else, and any failure at all, is "<url hidden>"
+    (fails safe). A remote defined only by a legacy .git/remotes file has neither key and shows "<url hidden>"
+    too: safe, merely less informative. Computed once per hook run per name.
     """
     if remote in _DISPLAY_TARGET_CACHE:
         return _DISPLAY_TARGET_CACHE[remote]
     shown = _URL_HIDDEN
     try:
-        if remote and ":" not in remote and "@" not in remote:
-            if not any(unicodedata.category(ch) in ("Cc", "Cf") for ch in remote):
+        if re.fullmatch(r"[A-Za-z0-9._/-]+", remote):
+            for key in ("url", "pushurl"):
                 configured = subprocess.run(
-                    ["git", "config", "--get", f"remote.{remote}.url"],
+                    ["git", "config", "--get", f"remote.{remote}.{key}"],
                     capture_output=True,
                     text=True,
                     stdin=subprocess.DEVNULL,
@@ -123,6 +125,7 @@ def _display_target(remote: str) -> str:
                 )
                 if configured.returncode == 0:
                     shown = remote
+                    break
     except Exception:
         shown = _URL_HIDDEN
     _DISPLAY_TARGET_CACHE[remote] = shown
@@ -898,14 +901,16 @@ def _bump_problem(
     push time, so it is never stale and needs no network call; a tracking ref can lag behind the remote or be
     absent. Every failure to read the counterpart BLOCKS (F3): an unreadable remote version is never a first push.
     """
-    ref = f"{remote}/{branch}"
+    # WHY _display_target (TRDD-XFDWU3M6): this label is printed; a remote name can hold any text, so only a plain
+    # configured name is shown. The git calls below use the raw values.
+    ref = f"{_display_target(remote)}/{branch}"
     if not _HEX_SHA.fullmatch(remote_sha):
         return (f"the remote tip of {ref} is not a full object id", [f"Tip on the push line: {remote_sha!r}"])
     known = _git_run(repo_root, ["cat-file", "-e", "--end-of-options", f"{remote_sha}^{{commit}}"])
     if known is None or known.returncode != 0:
         return (
             f"the remote tip of {ref} ({remote_sha[:12]}) is not in this clone",
-            [f"Run: git fetch {remote}", "Then run the release again."],
+            [f"Run: git fetch {_display_target(remote)}", "Then run the release again."],
         )
     # No `--end-of-options` on `git show`: on a git that lacks it every show would fail, and every release would
     # block as "no readable plugin.json". remote_sha is full lowercase hex (checked above), so it is no option.
@@ -962,13 +967,18 @@ def _first_push_problem(
     WHY the push URL: git hands the hook the URL it pushes to ($2). ls-remote of the remote NAME reads
     remote.<name>.url, which can differ from remote.<name>.pushurl; the tags must come from the push target.
     """
-    ref = f"{remote}/{branch}"
-    tags = _remote_release_tags(repo_root, url or remote)
+    # WHY _display_target (TRDD-XFDWU3M6): printed labels show only a plain configured remote name.
+    shown = _display_target(remote)
+    ref = f"{shown}/{branch}"
+    # WHY the url only, no fallback to the remote name (TRDD-1J20UUBT): the name reads the FETCH url, which can
+    # differ from the push target (same rule as _secret_scan_base). With no push url ("" or "<unknown>")
+    # _remote_release_tags returns None and the first push blocks as "cannot read the remote tags".
+    tags = _remote_release_tags(repo_root, url)
     if tags is None:
         return (
             "cannot read the remote tags",
             [
-                f"git ls-remote --tags on the push URL of {remote} failed: "
+                f"git ls-remote --tags on the push URL of {shown} failed: "
                 "fetch or retry, a new branch is never judged blind."
             ],
         )
