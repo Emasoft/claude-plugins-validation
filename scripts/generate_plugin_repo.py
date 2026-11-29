@@ -6017,6 +6017,11 @@ def gen_pre_push_hook(p: PluginParams) -> str:
       else a local branch whose tip is that sha, else the push is blocked
       (``git push origin dirty:feat`` used to scan the clean local feat). A ref
       shape that is neither a tag nor a branch is scanned, then release-gated.
+    * A NEW branch (remote sha all zeros) starts its scan at the remote-tracking
+      default-branch tip only while ``git ls-remote`` on the PUSH url ($2) confirms
+      it (same tip, or a tip this clone has that descends from it); else the whole
+      branch is scanned with a NOTE, so a remote history rewrite that purged a
+      secret cannot leave the stale tip as the scan start (TRDD-S17CN875).
 
     Server-side branch rulesets still gate the default branch behind PR +
     required checks, so a shared feature branch can never reach the default
@@ -6038,6 +6043,8 @@ def gen_pre_push_hook(p: PluginParams) -> str:
 #   * a malformed object id on a ref line -> release-gated and scanned (blocks).
 #   * any other ref shape (refs/notes/*, refs/for/*) -> scanned, then release gate.
 #   * a scan runs on a local branch whose tip IS the pushed commit, else it blocks.
+#   * a NEW branch starts its scan at the remote-tracking default tip only while the
+#     remote, asked now, confirms that tip; otherwise the whole branch is scanned.
 # POSIX sh, fail-fast, single code path.
 #
 # Auto-generated from claude-plugins-validation's gen_pre_push_hook template.
@@ -6099,6 +6106,9 @@ valid_branch_name() {
 # default branch, or against nothing when there is no origin, while publish.py
 # (issue #284) already publishes to its own chosen remote.
 push_remote="${1:-}"
+# The URL git will push to ($2; the separate push URL when one is set): the tracking-tip
+# confirmation is asked from it. Saved here, before push_remote may be renamed below.
+push_url="${2:-}"
 # `git push <url>` hands the hook the URL as $1, not a remote name. The only name
 # accepted for it is $CPV_PUBLISH_REMOTE (publish.py's remote), and ONLY when that
 # remote's configured URL is the very URL being pushed to: an env var naming some
@@ -6168,6 +6178,70 @@ run_release_gate() {
 	fi
 }
 
+# Is the remote-tracking tip $1 still what the remote holds? Returns 0 only when the
+# remote, asked NOW, confirms it; anything else (no answer, no such ref, a malformed id,
+# a rewritten history) returns 1 and the caller scans the whole branch.
+# WHY: after the owner purges a committed secret by rewriting the remote history, a clone
+# that has not fetched still holds the OLD tip. Used as the scan start of a NEW branch it
+# would put the purged commit below the scan, so a branch built on old history would
+# re-upload it unscanned. Confirmed means the remote tip R, from refs/heads/<default>
+# on the PUSH url ($2 of the hook, the separate push URL when one is set), is exactly the tracking
+# tip, or R is a commit this clone has and the tracking tip is its ancestor.
+# The remote is asked ONCE per push: tracking_tip_confirmed caches the answer for the
+# tip it was asked about (a plain function call, so the variables outlive it; never call
+# it inside $(...), a subshell would lose the cache).
+# The push url is never printed: it can carry credentials.
+tracking_tip_ask() {
+	ct_tip="$1"
+	ct_target="${push_url:-$push_remote}"
+	# A target starting with '-' could be read as an option: never ask it.
+	case "$ct_target" in
+	"" | -*) return 1 ;;
+	esac
+	is_hex_oid "$ct_tip" || return 1
+	[ -n "$default_branch" ] || return 1
+	ct_ref="refs/heads/$default_branch"
+	# Same non-interactive policy as the default-branch lookup above: no prompt, stdin
+	# from /dev/null (this runs inside the `while read` loop over the hook's stdin),
+	# ssh in batch mode with a connect timeout unless the user configured their own ssh
+	# command, and a low-speed cutoff for http(s). POSIX sh has no portable timeout,
+	# so these are the bounds; a GUI credential helper can still prompt.
+	if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git config --get core.sshCommand 2>/dev/null)" ]; then
+		ct_out="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5" git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 ls-remote --end-of-options "$ct_target" "$ct_ref" </dev/null 2>/dev/null)" || return 1
+	else
+		ct_out="$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=10 ls-remote --end-of-options "$ct_target" "$ct_ref" </dev/null 2>/dev/null)" || return 1
+	fi
+	# A ls-remote pattern can tail-match other refs: take only the line that names the
+	# exact ref. The here-document keeps the loop out of a subshell and off the hook
+	# stdin (git's ref lines, still being read by the caller's `while read`).
+	ct_id=""
+	while read -r ct_sha ct_name; do
+		if [ "$ct_name" = "$ct_ref" ]; then
+			ct_id="$ct_sha"
+		fi
+	done <<EOT
+$ct_out
+EOT
+	is_hex_oid "$ct_id" || return 1
+	[ "$ct_id" = "$ct_tip" ] && return 0
+	git cat-file -e "$ct_id^{commit}" 2>/dev/null || return 1
+	git merge-base --is-ancestor "$ct_tip" "$ct_id" 2>/dev/null
+}
+
+ct_cache_tip=""
+ct_cache_rc=1
+tracking_tip_confirmed() {
+	if [ "$ct_cache_tip" != "$1" ]; then
+		if tracking_tip_ask "$1"; then
+			ct_cache_rc=0
+		else
+			ct_cache_rc=1
+		fi
+		ct_cache_tip="$1"
+	fi
+	return "$ct_cache_rc"
+}
+
 # Secret-scan ONLY the new commits of a pushed ref.
 #   $1 local sha   $2 remote sha   $3 pushed ref name (short branch name, or the full ref)
 # Returns 0 (clean -> allow) or non-zero (secret found / cannot scan -> block).
@@ -6209,10 +6283,18 @@ secret_scan_range() {
 		# never pushed, and a base taken from it would put them below the scan start,
 		# so a new branch built on them went to the remote unscanned (fail-open). A
 		# commit reachable from refs/remotes/<remote>/... was on the remote at fetch
-		# time, the only safe exclusion (except right after a remote history rewrite,
-		# until the next fetch). No tracking ref -> base stays empty -> the
-		# whole branch is scanned.
+		# time, but after the owner rewrites the remote history (a purged secret) a
+		# clone that has not fetched still holds the OLD tip: a base taken from it
+		# would sit above the purged commit and a new branch built on old history
+		# would re-upload it unscanned. So the tip is kept only while the remote,
+		# asked now, confirms it (tracking_tip_confirmed). No tracking ref, or one
+		# the remote does not confirm -> base stays empty -> the whole branch is scanned.
 		base="$(git rev-parse --verify --quiet "refs/remotes/$push_remote/$default_branch^{commit}" 2>/dev/null || true)"
+		if [ -n "$base" ] && ! tracking_tip_confirmed "$base"; then
+			echo "NOTE: refs/remotes/$push_remote/$default_branch is not confirmed on the push target (history rewritten, not fetched, or unreachable): scanning the whole branch." >&2
+			echo "      Run git fetch $push_remote, then push again, to scan only the new commits." >&2
+			base=""
+		fi
 	fi
 	# Choose the LOCAL branch trufflehog scans. The scan proves nothing about this
 	# push unless that branch's tip IS the pushed commit ($1): `git push <remote>

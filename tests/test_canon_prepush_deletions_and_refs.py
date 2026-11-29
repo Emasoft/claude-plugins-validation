@@ -175,12 +175,13 @@ class _World:
         _git(self.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
         _git(self.repo, "remote", "set-url", "origin", str(self.tmp_path / "missing.git"))
 
-    def push(self, stdin: str) -> subprocess.CompletedProcess[str]:
+    def push(self, stdin: str, url: str | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["PATH"] = f"{self.binp}:/usr/bin:/bin"
         env.pop("CPV_PUBLISH_REMOTE", None)
         env.pop("GIT_SSH_COMMAND", None)
-        url = _git(self.repo, "config", "--get", "remote.origin.url")
+        # git hands the hook the PUSH url as $2 (the pushurl when one is set); `url` stands in for it.
+        url = url if url is not None else _git(self.repo, "config", "--get", "remote.origin.url")
         # argv[0] is SH, always one of the three fixed paths in _ALLOWED_SHELLS: an
         # environment value only picks among them and anything else stops collection.
         # ubs:ignore -- reviewed: no outside value can choose the executable
@@ -552,6 +553,126 @@ def test_control_new_branch_base_is_the_remote_tracking_tip(world: _World) -> No
     r = world.push(_line("refs/heads/newb", s, "refs/heads/newb", ZERO))
     assert r.returncode == 0, r.stderr
     assert world.since_commits() == [t]
+
+
+# --- The tracking tip is a scan base only while the remote confirms it (TRDD-S17CN875) -----------
+
+
+def _rewrite_remote_trunk(world: _World, bare: Path) -> str:
+    """Force-move `bare`'s trunk to a parentless commit (the purge shape); the clone keeps its tracking ref.
+
+    The new commit does not contain the old tip T. The push updates refs/remotes/origin/trunk,
+    so that ref is put back to T: a clone that has not fetched since the rewrite.
+    """
+    t = world.head
+    rewritten = _git(world.repo, "commit-tree", "HEAD^{tree}", "-m", "history rewritten after a purge")
+    _git(world.repo, "push", "-q", "-f", str(bare), f"{rewritten}:refs/heads/{DEFAULT}")
+    _git(world.repo, "update-ref", f"refs/remotes/origin/{DEFAULT}", t)
+    return rewritten
+
+
+def _new_branch_on_tip(world: _World) -> str:
+    """A NEW local branch `newb` one commit above T; return its tip."""
+    return _commit_on(world, "newb", "newb.txt")
+
+
+def test_remote_history_rewrite_drops_the_stale_tracking_base(world: _World) -> None:
+    """The remote trunk was force-moved off T and the clone kept T: whole-branch scan plus a NOTE."""
+    _rewrite_remote_trunk(world, world.bare)
+    tip = _new_branch_on_tip(world)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [""], "a tracking tip the remote no longer confirms must not be the base"
+    assert world.scanned_branches() == ["newb"]
+    assert f"refs/remotes/origin/{DEFAULT}" in r.stderr
+    assert "scanning the whole branch" in r.stderr
+    assert "git fetch origin" in r.stderr
+    assert str(world.bare) not in r.stderr + r.stdout, "the push url can carry credentials: never printed"
+
+
+def test_control_tracking_tip_equal_to_remote_tip_stays_the_base(world: _World) -> None:
+    """Control: the remote answers exactly T: --since-commit T and no NOTE."""
+    tip = _new_branch_on_tip(world)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [world.head]
+    assert "scanning the whole branch" not in r.stderr
+
+
+def test_control_remote_advanced_past_tracking_tip_stays_the_base(world: _World) -> None:
+    """Control: the remote tip R descends from T and R is in this clone: --since-commit stays T."""
+    t = world.head
+    _git(world.repo, "checkout", "-q", "-b", "adv")
+    (world.repo / "adv.txt").write_text("adv\n")
+    _git(world.repo, "add", "adv.txt")
+    _git(world.repo, "commit", "-qm", "remote advances")
+    _git(world.repo, "push", "-q", "origin", f"adv:refs/heads/{DEFAULT}")
+    _git(world.repo, "checkout", "-q", DEFAULT)
+    _git(world.repo, "update-ref", f"refs/remotes/origin/{DEFAULT}", t)
+    tip = _new_branch_on_tip(world)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [t]
+    assert "scanning the whole branch" not in r.stderr
+
+
+def test_unreachable_push_url_drops_the_tracking_base_with_a_note(world: _World) -> None:
+    """The remote cannot be asked: the tracking tip is unconfirmed, so the whole branch is scanned."""
+    tip = _new_branch_on_tip(world)
+    missing = str(world.tmp_path / "missing.git")
+    _git(world.repo, "remote", "set-url", "origin", missing)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [""]
+    assert world.scanned_branches() == ["newb"]
+    assert f"refs/remotes/origin/{DEFAULT}" in r.stderr
+    assert "scanning the whole branch" in r.stderr
+    assert missing not in r.stderr + r.stdout, "the push url can carry credentials: never printed"
+
+
+def test_confirmation_is_asked_from_the_push_url_not_the_fetch_url(world: _World) -> None:
+    """pushurl names a second bare repo whose trunk differs: the fetch url would confirm T, the push url must not."""
+    other = world.tmp_path / "other.git"
+    other.mkdir()
+    _git(other, "init", "--bare", "-q", "-b", DEFAULT)
+    _rewrite_remote_trunk(world, other)
+    _git(world.repo, "config", "remote.origin.pushurl", str(other))
+    tip = _new_branch_on_tip(world)
+    # git passes the pushurl to the hook as $2.
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url=str(other))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [""], "the base must be confirmed by the push url, not the fetch url"
+    assert "scanning the whole branch" in r.stderr
+    assert str(other) not in r.stderr + r.stdout, "the push url can carry credentials: never printed"
+
+
+def test_two_new_branches_in_one_push_are_both_scanned_and_the_remote_is_asked_once(world: _World) -> None:
+    """The guard runs inside the hook's `while read` loop: it must not eat the second ref line, and
+    it asks the remote once per push, not once per ref."""
+    first = _commit_on(world, "newb", "newb.txt")
+    second = _commit_on(world, "newb2", "newb2.txt")
+    ls_log = world.tmp_path / "ls_remote.log"
+    git_real = shutil.which("git")
+    assert git_real
+    wrapper = world.binp / "git"
+    wrapper.unlink()
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        # The wrapper drains its own stdin, as a git that read the hook's ref lines would.
+        f"  [ \"$a\" = ls-remote ] && {{ echo x >> '{ls_log}'; cat >/dev/null; }}\n"
+        "done\n"
+        f"exec '{git_real}' \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+    stdin = _line("refs/heads/newb", first, "refs/heads/newb", ZERO) + _line(
+        "refs/heads/newb2", second, "refs/heads/newb2", ZERO
+    )
+    r = world.push(stdin)
+    assert r.returncode == 0, r.stderr
+    assert world.scanned_branches() == ["newb", "newb2"], "the guard swallowed the second ref line"
+    assert world.since_commits() == [world.head, world.head]
+    assert ls_log.read_text().splitlines() == ["x"], "the remote must be asked once per push"
 
 
 class TestShellAllowlist:
