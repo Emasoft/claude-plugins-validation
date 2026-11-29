@@ -185,11 +185,13 @@ class TestBuildRuleset:
         rule_types = {r["type"] for r in ruleset["rules"]}
         assert "deletion" in rule_types
 
-    def test_blocks_force_push(self):
-        """Ruleset rules include 'non_fast_forward' to prevent force-push."""
+    def test_allows_history_rewrite(self):
+        """No `non_fast_forward` rule (owner rulings 2026-08-27, 2026-11-29: history rewrite
+        must be allowed in every ruleset); every other rule is kept."""
         ruleset = setup_branch_rules.build_ruleset([], [])
         rule_types = {r["type"] for r in ruleset["rules"]}
-        assert "non_fast_forward" in rule_types
+        assert "non_fast_forward" not in rule_types
+        assert rule_types == {"deletion", "pull_request", "required_status_checks"}
 
     def test_requires_pull_request(self):
         """Ruleset rules include 'pull_request' so every change goes via PR."""

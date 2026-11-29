@@ -1,0 +1,107 @@
+{
+  "_header": {
+    "branch_protection_lib_sha256": "a96d128a6aed79384852643442aa0818978119030231da75e189d462736c7d07",
+    "generated_by": "gen_janitor_fixture.py: ran the installed janitor code once, read-only, no gh and no network",
+    "janitor_files_loaded_by_the_call_sha256": {
+      "branch_protection_lib.py": "a96d128a6aed79384852643442aa0818978119030231da75e189d462736c7d07",
+      "exe_path.py": "08d059de155e1f12dbfe109eba7e52277d7083961be3a8fa30924f688e838cdd",
+      "state.py": "3a067ff184c34dd9e84f1e47e23aabad5c3ecf7c6a47a19b5cd1d5cefb1d109f"
+    },
+    "janitor_version": "3.10.0",
+    "source": "ai-maestro-janitor scripts/lib/branch_protection_lib.py baseline_ruleset_payloads(\"main\", [Lint, Validate, Test], require_pull_request=False)"
+  },
+  "payloads": {
+    "baseline-history-protect": {
+      "bypass_actors": [
+        {
+          "actor_id": 5,
+          "actor_type": "RepositoryRole",
+          "bypass_mode": "always"
+        }
+      ],
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "~DEFAULT_BRANCH"
+          ]
+        }
+      },
+      "enforcement": "active",
+      "name": "baseline-history-protect",
+      "rules": [
+        {
+          "type": "deletion"
+        }
+      ],
+      "target": "branch"
+    },
+    "baseline-pr-and-checks": {
+      "bypass_actors": [
+        {
+          "actor_id": 5,
+          "actor_type": "RepositoryRole",
+          "bypass_mode": "always"
+        }
+      ],
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "~DEFAULT_BRANCH"
+          ]
+        }
+      },
+      "enforcement": "active",
+      "name": "baseline-pr-and-checks",
+      "rules": [
+        {
+          "parameters": {
+            "required_status_checks": [
+              {
+                "context": "Lint"
+              },
+              {
+                "context": "Validate"
+              },
+              {
+                "context": "Test"
+              }
+            ],
+            "strict_required_status_checks_policy": true
+          },
+          "type": "required_status_checks"
+        }
+      ],
+      "target": "branch"
+    },
+    "baseline-tag-protect": {
+      "bypass_actors": [
+        {
+          "actor_id": 5,
+          "actor_type": "RepositoryRole",
+          "bypass_mode": "always"
+        }
+      ],
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "refs/tags/v*.*.*"
+          ]
+        }
+      },
+      "enforcement": "active",
+      "name": "baseline-tag-protect",
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "update"
+        }
+      ],
+      "target": "tag"
+    }
+  }
+}

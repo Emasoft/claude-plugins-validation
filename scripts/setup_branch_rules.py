@@ -14,8 +14,10 @@ RATIFIED (default)
     Applying the ratified baseline as-is (and restoring a drifted one back to
     it) is the approval-EXEMPT operation under `manager-approval-defaults.md`
     §F. Payload semantics follow the janitor's code SSOT
-    (branch_protection_lib.baseline_ruleset_payloads), NEVER the machine-global
-    prose, which still describes the pre-2026-08-13-ruling shape.
+    (branch_protection_lib.baseline_ruleset_payloads), NEVER the known stale prose
+    outside this repo — ~/.claude/rules/manager-approval-defaults.md section F
+    (per janitor TRDD-7EXBJB03) — which still describes the pre-2026-08-27-ruling
+    shape.
 
 LEGACY (`--legacy-cpv-ruleset`)
     Applies CPV's own pre-#203 ruleset `cpv-branch-rules`. This is NOT
@@ -27,9 +29,12 @@ LEGACY (`--legacy-cpv-ruleset`)
 
 Two invariants this command will not break, whatever else changes:
   * A ruleset named `baseline-*` is NEVER nominated for deletion, in any mode.
-  * `baseline-history-protect` carries `deletion` + `non_fast_forward` ONLY.
-    `required_linear_history` was removed by an explicit owner ruling and MUST
-    NEVER be re-added.
+  * `baseline-history-protect` carries `deletion` ONLY (owner bypass kept) and
+    `baseline-tag-protect` carries `deletion` + `update` with the owner bypass:
+    NEITHER carries `non_fast_forward`, because the owner rulings of 2026-08-27
+    and 2026-11-29 say history rewrite must be allowed in every ruleset of every
+    repo. `required_linear_history` was removed by an explicit owner ruling and
+    MUST NEVER be re-added.
 
 Design goals:
   1. Enforceable — required_status_checks blocks PR merges until CI is green.
@@ -145,7 +150,7 @@ LEGACY_RULESET_NAME = "cpv-branch-rules"
 # Back-compat alias: build_ruleset() and existing callers/tests bind this name.
 RULESET_NAME = LEGACY_RULESET_NAME
 
-# The fleet-ratified baseline is a PAIR of rulesets with fixed names. This
+# The fleet-ratified baseline is a TRIO of rulesets with fixed names. This
 # command targets them BY NAME so that a repo already carrying the baseline is
 # brought to spec instead of gaining a third, parallel ruleset beside it.
 BASELINE_HISTORY_PROTECT_NAME = "baseline-history-protect"
@@ -157,9 +162,9 @@ RATIFIED_BASELINE_NAMES: tuple[str, ...] = (
     BASELINE_TAG_PROTECT_NAME,
 )
 
-# The release-tag pattern baseline-tag-protect makes immutable. Creating a NEW
-# tag stays unrestricted (publish.py still cuts each vX.Y.Z release); only
-# repointing or deleting an EXISTING one is blocked.
+# The release-tag pattern baseline-tag-protect guards. Creating a NEW tag stays
+# unrestricted (publish.py still cuts each vX.Y.Z release); deleting or repointing
+# an EXISTING one is blocked for everyone except the owner admin bypass.
 TAG_PROTECT_REF = "refs/tags/v*.*.*"
 
 # Any ruleset whose name starts with this prefix is fleet-ratified and is
@@ -174,10 +179,12 @@ TAG_PROTECT_REF = "refs/tags/v*.*.*"
 # has never heard of.
 BASELINE_NAME_PREFIX = "baseline-"
 
-# The ratified `baseline-pr-and-checks` bypass: the repository role the
-# ratified spec designates for admin direct-push, so a scripted release
-# (publish.py) can push to the default branch while everything outside a
-# release stays gated by the pull_request + required_status_checks rules.
+# The ratified admin bypass, carried by ALL THREE baseline rulesets: the repository
+# role the ratified spec designates for the owner. On `baseline-pr-and-checks` it
+# allows a scripted release (publish.py) to push to the default branch while
+# everything outside a release stays gated by the pull_request +
+# required_status_checks rules; on history-protect and tag-protect it keeps a
+# history rewrite (and moving the tags afterwards) possible for the owner.
 #
 # Pinned here rather than derived from DEFAULT_TRUSTED_ROLE_IDS: that seed
 # belongs to the legacy ruleset and may change independently. Note the two
@@ -729,6 +736,14 @@ def build_ruleset(
     is built by build_baseline_history_protect_ruleset(),
     build_baseline_pr_and_checks_ruleset() and
     build_baseline_tag_protect_ruleset().
+
+    Like the ratified rulesets it carries NO `non_fast_forward` rule. USER
+    Tier-3 ruling 2026-08-27: "i already told you that history rewrite is
+    allowed and must be allowed in all rulesets of all github repos. the
+    janitor must ensure of that. decide the rest by yourself." USER
+    confirmation 2026-11-29: "yes. history rewrite must be allowed, since very
+    often can happen to commit secrets by mistake. it should be possible to
+    remove them immediately from the history."
     """
     return {
         "name": RULESET_NAME,
@@ -741,9 +756,9 @@ def build_ruleset(
             },
         },
         "rules": [
-            # Block destructive ops on the default branch.
+            # Block default-branch deletion. DELIBERATELY NO non_fast_forward: owner
+            # rulings 2026-08-27 and 2026-11-29 say history rewrite must be allowed.
             {"type": "deletion"},
-            {"type": "non_fast_forward"},
             # Require a PR before merging, but do NOT require a manual
             # approving review. This is the key compromise:
             #   - Humans: admin bypass lets you merge your own PRs
@@ -779,30 +794,49 @@ def build_ruleset(
 # ── The ratified baseline pair ────────────────────────────────────────────
 
 
-def ratified_pr_and_checks_bypass_actors() -> list[BypassActor]:
-    """The bypass_actors the ratified `baseline-pr-and-checks` carries.
+def ratified_admin_bypass_actors() -> list[BypassActor]:
+    """The ratified admin bypass_actors, shared by ALL THREE baseline rulesets.
 
-    Exactly one entry: the admin repository role, direct-push always. That is
-    what makes a scripted release possible; outside a release, pushes are
-    still gated by the pull_request + required_status_checks rules.
+    Exactly one entry: the admin repository role (the owner), `always`. On
+    `baseline-pr-and-checks` it makes a scripted release possible; on
+    `baseline-history-protect` and `baseline-tag-protect` it is what lets the
+    owner rewrite history and move tags (owner rulings 2026-08-27, 2026-11-29).
+    The release path stays gated outside a release by the pull_request +
+    required_status_checks rules of `baseline-pr-and-checks`.
     """
     return [BypassActor(RATIFIED_ADMIN_BYPASS_ROLE_ID, "RepositoryRole", RATIFIED_ADMIN_BYPASS_MODE)]
+
+
+# Back-compat alias: the function was named for baseline-pr-and-checks alone, but
+# since the 2026-08-27 ruling it feeds all three rulesets. External callers and
+# older tests bound to the old name keep working; new code uses the new name.
+ratified_pr_and_checks_bypass_actors = ratified_admin_bypass_actors
 
 
 def build_baseline_history_protect_ruleset() -> dict:
     """Build the ratified `baseline-history-protect` payload.
 
-    The OWNER (admin role) bypasses history-protect. USER Tier-3 ruling
-    2026-08-13: "both baseline-history-protect and baseline-pr-and-checks must
-    be changed to allow mutations in history and direct pushing/merging by the
-    owner." This was `[]` — nobody, explicitly including the admin — which on
-    a repo whose only human IS the owner is not protection but a lock with no
-    key: an amend, a rebase, or a force-push to undo a bad commit becomes
-    impossible for the one person entitled to do it. `deletion` +
-    `non_fast_forward` still bind EVERY non-admin actor (CI, agents, outside
-    contributors), so only the owner is exempt. Do NOT "restore" the empty
-    list: the machine-global prose describing the baseline still states the
-    pre-ruling shape — the prose is stale, this is not.
+    Rules are `deletion` ONLY — there is deliberately NO `non_fast_forward`.
+    USER Tier-3 ruling 2026-08-27: "i already told you that history rewrite is
+    allowed and must be allowed in all rulesets of all github repos. the
+    janitor must ensure of that. decide the rest by yourself." USER
+    confirmation 2026-11-29: "yes. history rewrite must be allowed, since very
+    often can happen to commit secrets by mistake. it should be possible to
+    remove them immediately from the history."
+    `non_fast_forward` is GitHub's "Block force pushes" rule, the one rule whose
+    whole function is to forbid a history rewrite, so emitting it contradicts
+    the ruling. Do NOT re-add it, and do not restore it while reconciling
+    drift: a repo that carries it is what this baseline REPAIRS.
+
+    The OWNER (admin role, id 5) is also kept as an `always` bypass (USER
+    Tier-3 ruling 2026-08-13: allow history mutations and direct push by the
+    owner). `deletion` still binds EVERY non-admin actor (CI, agents, outside
+    contributors), so only the owner may drop the default branch.
+
+    The shape is byte-identical (after key-sorted normalisation) to the janitor
+    library's baseline_ruleset_payloads() as of janitor 3.10.0, which applied
+    it fleet-wide on 2026-08-28 (janitor TRDD-7EXBJB03); a CPV re-apply must
+    not flip-flop a repo the janitor already repaired.
 
     DO NOT ADD `required_linear_history`. It was part of an earlier draft of
     this baseline and was REMOVED by an explicit owner ruling; a non-linear
@@ -820,9 +854,8 @@ def build_baseline_history_protect_ruleset() -> dict:
         },
         "rules": [
             {"type": "deletion"},
-            {"type": "non_fast_forward"},
         ],
-        "bypass_actors": [a.to_dict() for a in ratified_pr_and_checks_bypass_actors()],
+        "bypass_actors": [a.to_dict() for a in ratified_admin_bypass_actors()],
     }
 
 
@@ -856,7 +889,7 @@ def build_baseline_pr_and_checks_ruleset(
     `required_status_checks` rule whose context list is empty, and the 422
     fails the WHOLE ruleset write, taking the other rules down with it.
     """
-    actors = ratified_pr_and_checks_bypass_actors() if bypass_actors is None else list(bypass_actors)
+    actors = ratified_admin_bypass_actors() if bypass_actors is None else list(bypass_actors)
     rules: list[dict] = []
     if require_pull_request:
         rules.append(
@@ -899,12 +932,28 @@ def build_baseline_pr_and_checks_ruleset(
 def build_baseline_tag_protect_ruleset() -> dict:
     """Build the ratified `baseline-tag-protect` payload.
 
-    No bypass actor: creating a NEW tag is unrestricted, so publish.py still
-    cuts each vX.Y.Z release — zero publish-path impact, nobody needs to
-    bypass. Rules are `deletion` + `update` (NOT non_fast_forward): `update`
-    blocks EVERY repoint of an existing tag, including a fast-forward move
-    onto a descendant commit — the bypass a non_fast_forward-only rule would
-    miss (append a malicious child commit, ff-move vX.Y.Z onto it).
+    Rules are `deletion` + `update` (NOT non_fast_forward). `update` blocks
+    EVERY repoint of an existing tag, including a fast-forward move onto a
+    descendant commit — the bypass a non_fast_forward-only rule would miss
+    (append a malicious child commit, ff-move vX.Y.Z onto it). It is KEPT
+    because it protects published release tags against CI, agents and
+    contributors silently repointing them.
+
+    The OWNER (admin role, id 5, `always`) bypasses it, the same ratified admin
+    bypass as the other two rulesets. USER Tier-3 ruling 2026-08-27: "i already
+    told you that history rewrite is allowed and must be allowed in all
+    rulesets of all github repos. the janitor must ensure of that. decide the
+    rest by yourself." USER confirmation 2026-11-29: "yes. history rewrite must
+    be allowed, since very often can happen to commit secrets by mistake. it
+    should be possible to remove them immediately from the history." The old
+    empty bypass list stranded every release tag on a commit that no longer
+    existed after a permitted history rewrite, with nobody able to move it;
+    the owner bypass lets the rewrite move the tags (janitor TRDD-7EXBJB03
+    reasoning). Creating a NEW tag stays unrestricted, so publish.py still cuts
+    each vX.Y.Z release without using the bypass.
+
+    Byte-identical (after key-sorted normalisation) to the janitor library's
+    baseline_ruleset_payloads() tag payload as of janitor 3.10.0.
     """
     return {
         "name": BASELINE_TAG_PROTECT_NAME,
@@ -920,7 +969,7 @@ def build_baseline_tag_protect_ruleset() -> dict:
             {"type": "deletion"},
             {"type": "update"},
         ],
-        "bypass_actors": [],
+        "bypass_actors": [a.to_dict() for a in ratified_admin_bypass_actors()],
     }
 
 
@@ -953,7 +1002,7 @@ def non_ratified_bypass_actors(actors: list[BypassActor]) -> list[BypassActor]:
     actor an owner added by hand is destructive-adjacent, and silently keeping
     one turns an exempt restore into a non-exempt deviation.
     """
-    ratified = {(a.actor_type, a.actor_id) for a in ratified_pr_and_checks_bypass_actors()}
+    ratified = {(a.actor_type, a.actor_id) for a in ratified_admin_bypass_actors()}
     return [a for a in actors if (a.actor_type, a.actor_id) not in ratified]
 
 
@@ -1126,6 +1175,10 @@ def parse_args() -> argparse.Namespace:
             "  DEVIATES from the ratified baseline, and the run says so.\n"
             "\n"
             "  A ruleset named baseline-* is never nominated for deletion, in either mode.\n"
+            "\n"
+            "  RATIFIED SHAPES: history-protect = deletion (no non_fast_forward); tag-protect =\n"
+            "  deletion + update; both keep the admin owner bypass, because owner rulings\n"
+            "  2026-08-27 and 2026-11-29 say history rewrite must be allowed in every ruleset.\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -1155,8 +1208,9 @@ def parse_args() -> argparse.Namespace:
             "Ratified mode only: keep bypass actors found on a pre-existing ruleset "
             "instead of restoring 'baseline-pr-and-checks' to its ratified admin-only "
             "list. This DEVIATES from the ratified baseline and is not approval-exempt. "
-            "It never touches 'baseline-history-protect' (pinned admin-only bypass) "
-            "or 'baseline-tag-protect' (pinned no-bypass)."
+            "It never touches 'baseline-history-protect' or 'baseline-tag-protect' "
+            "(both pinned to the admin-only owner bypass, so a permitted history "
+            "rewrite stays possible)."
         ),
     )
     p.add_argument(
@@ -1373,7 +1427,7 @@ def resolve_ratified_pr_bypass_actors(
         return None
 
     kept = extras if args.adopt_bypass_actors else []
-    actors = merge_bypass_actors(kept + cli_additions, ratified_pr_and_checks_bypass_actors())
+    actors = merge_bypass_actors(kept + cli_additions, ratified_admin_bypass_actors())
     if not non_ratified_bypass_actors(actors):
         # --adopt-bypass-actors was passed but there was nothing extra to keep.
         # The payload is the ratified one, so do not claim a deviation.

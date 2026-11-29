@@ -1,0 +1,66 @@
+{
+  "_header": {
+    "kept_fields": [
+      "name",
+      "target",
+      "enforcement",
+      "conditions",
+      "rules",
+      "bypass_actors"
+    ],
+    "source": "CPV repo rulesets 20573904 and 20572584, janitor-applied, GitHub-echoed, captured 2026-11-29"
+  },
+  "baseline-history-protect": {
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ],
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": [
+          "~DEFAULT_BRANCH"
+        ]
+      }
+    },
+    "enforcement": "active",
+    "name": "baseline-history-protect",
+    "rules": [
+      {
+        "type": "deletion"
+      }
+    ],
+    "target": "branch"
+  },
+  "baseline-tag-protect": {
+    "bypass_actors": [
+      {
+        "actor_id": 5,
+        "actor_type": "RepositoryRole",
+        "bypass_mode": "always"
+      }
+    ],
+    "conditions": {
+      "ref_name": {
+        "exclude": [],
+        "include": [
+          "refs/tags/v*.*.*"
+        ]
+      }
+    },
+    "enforcement": "active",
+    "name": "baseline-tag-protect",
+    "rules": [
+      {
+        "type": "deletion"
+      },
+      {
+        "type": "update"
+      }
+    ],
+    "target": "tag"
+  }
+}
