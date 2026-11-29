@@ -928,15 +928,17 @@ class TestPublishPyAutoBump:
         assert 'dest="bump", const="major"' in src
 
     def test_main_auto_detects_when_bump_unset(self):
-        """main() calls detect_bump_type when args.bump is None."""
+        """main() delegates to _resolve_release_version, which calls detect_bump_type when no bump is forced."""
         src = self._src()
-        assert "if args.bump is None:" in src
+        assert "_resolve_release_version(" in src
+        assert "if forced_bump is None:" in src
         assert "bump_type = detect_bump_type(root, baseline)" in src
 
     def test_main_honors_forced_bump(self):
-        """main() uses args.bump when the user passed --patch/--minor/--major."""
+        """main() hands args.bump to _resolve_release_version, which uses it when --patch/--minor/--major was passed."""
         src = self._src()
-        assert "bump_type = args.bump" in src
+        assert "_resolve_release_version(" in src
+        assert "bump_type = forced_bump" in src
 
     def test_header_documents_auto_bump(self):
         """The module docstring explains auto-bump behavior."""

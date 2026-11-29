@@ -4308,6 +4308,100 @@ def _read_remote_version(plugin_root: Path) -> str | None:
     return None
 
 
+def _interrupted_first_publish(root: Path, local: str) -> str | None:
+    """Pre-bump version when HEAD is the unpushed bump commit of an interrupted first publish, else None.
+
+    WHY (TRDD-ZEC9BPZF): with no remote branch (empty remote, or no remote
+    configured) there is no remote baseline, so a first publish whose bump commit
+    landed locally but whose push failed would, on re-run, bump again from the
+    already-bumped local version and lose one version. The bump commit at HEAD
+    (subject exactly "chore: bump version to <local>") marks that state, and its
+    parent holds the version the release started from. If that version cannot be
+    read, guessing would repeat the double bump, so this exits 1 instead.
+    """
+    if _head_commit_message(root) != f"chore: bump version to {local}":
+        return None
+    parent_version: object = None
+    try:
+        r = subprocess.run(
+            [_exe("git"), "show", "HEAD~1:.claude-plugin/plugin.json"],
+            capture_output=True, text=True, cwd=str(root),
+            check=False, timeout=15,
+        )
+        if r.returncode == 0:
+            data = json.loads(r.stdout)
+            parent_version = data.get("version") if isinstance(data, dict) else None
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        parent_version = None
+    if not isinstance(parent_version, str):
+        cprint(f"  {RED}HEAD is the bump commit 'chore: bump version to {local}' of an interrupted "
+               f"first publish, but the pre-bump version cannot be read from "
+               f"HEAD~1:.claude-plugin/plugin.json. Nothing was written. Fix the "
+               f"history by hand, then re-run publish.py.{NC}")
+        sys.exit(1)
+    return parent_version
+
+
+def _resolve_release_version(
+    root: Path, local: str, remote: str | None, forced_bump: str | None
+) -> tuple[str, str]:
+    """Return (current, new_ver) for the release: the bump baseline and the version it targets.
+
+    `remote` is the publish remote's version (None: no remote or an empty one).
+    WHY a separate function (TRDD-ZEC9BPZF): main() and the tests share the one
+    baseline decision, including the resume of an interrupted first publish,
+    which must target the already-bumped local version without bumping again.
+    """
+    if remote is None:
+        resume_from = _interrupted_first_publish(root, local)
+        if resume_from is not None:
+            # A forced bump type would contradict the bump already committed.
+            if forced_bump is not None:
+                cprint(f"{RED}A forced bump (--{forced_bump}) on an interrupted first publish is "
+                       f"ambiguous: the bump commit to {local} already exists. Re-run "
+                       f"without a bump flag.{NC}")
+                sys.exit(1)
+            # The tag on a remote with no branch means an earlier push half-landed:
+            # resuming would try to create it again, so refuse and let a human look.
+            remote_name = _publish_remote(root)
+            if _remote_configured(root, remote_name):
+                # WHY (TRDD-ZEC9BPZF): "remote did not answer" must not read as "tag absent".
+                # _remote_tag_exists maps None to False, so an unreachable remote would let
+                # the resume proceed with the remote state unknown; refuse on None instead.
+                tag_state = _remote_tag_state(root, f"v{local}")
+                if tag_state is True:
+                    cprint(f"{RED}Tag v{local} is already on '{remote_name}' but the remote has no "
+                           f"branch: inconsistent state, nothing was written. Fix the remote by "
+                           f"hand, then re-run publish.py.{NC}")
+                    sys.exit(1)
+                if tag_state is None:
+                    cprint(f"{RED}Could not ask '{remote_name}' whether tag v{local} exists, so "
+                           f"the resume is refused and nothing was written. Re-run publish.py "
+                           f"when the remote answers.{NC}")
+                    sys.exit(1)
+            cprint(f"{YELLOW}resuming interrupted first publish at {local} "
+                   f"(bump commit at HEAD, remote has no branch){NC}")
+            return resume_from, local
+    baseline = remote or local
+
+    if forced_bump is None:
+        bump_type = detect_bump_type(root, baseline)
+        cprint(f"{BLUE}Bump type: {bump_type} (auto-detected from git-cliff){NC}")
+    else:
+        bump_type = forced_bump
+        cprint(f"{BLUE}Bump type: {bump_type} (forced via --{bump_type}){NC}")
+
+    new_ver = bump_semver(baseline, bump_type)
+    if not new_ver:
+        cprint(f"{RED}Cannot parse baseline version: {baseline}{NC}")
+        sys.exit(1)
+
+    if remote and local != remote:
+        cprint(f"{YELLOW}Local plugin.json is at {local} but {_publish_remote(root)} is at {remote} — "
+               f"using remote as bump baseline (interrupted-publish recovery).{NC}")
+    return baseline, new_ver
+
+
 def _infer_bump_type(old: str, new: str) -> str | None:
     """Classify a semver delta as 'major', 'minor', 'patch', or None."""
     o = parse_semver(old)
@@ -4499,8 +4593,12 @@ def stage_bump(root: Path, new_ver: str, dry_run: bool) -> None:
     current = get_current_version(root)
     # Exits 1 itself when a configured remote cannot be read (TRDD-E4BTHVZO).
     remote = _read_remote_version(root)
-    if remote and current and current == new_ver:
-        cprint(f"  {YELLOW}Local plugin.json is already at {new_ver} (remote at {remote}) — "
+    # No `remote and` guard (TRDD-ZEC9BPZF): current == new_ver can only mean the bump
+    # already happened. With a remote baseline the target differs from the remote;
+    # with a local baseline (no remote branch) and no resume the target differs from
+    # local, and a resumed first publish targets the local bump itself.
+    if current and current == new_ver:
+        cprint(f"  {YELLOW}Local plugin.json is already at {new_ver} (remote at {remote or 'none'}) — "
                f"skipping bump (interrupted-publish recovery).{NC}")
         return
     if remote and current and current != remote and current != new_ver:
@@ -5577,7 +5675,7 @@ def main() -> int:
     # unconfigured exits 1 here, before any stage has touched the tree.
     global _publish_remote_override
     _publish_remote_override = args.remote
-    publish_remote = _publish_remote(root)
+    _publish_remote(root)
     # The pre-push hook runs `publish.py --gate` as a CHILD process of the push;
     # the resolved name reaches that child through the push subprocess env (see
     # stage_commit_and_push), so it uses the same remote instead of
@@ -5607,33 +5705,20 @@ def main() -> int:
     # baseline. When local is ahead (interrupted publish: bumped + committed
     # but not pushed), bumping from local would double-bump. From remote,
     # bumping recomputes the SAME target as the original interrupted run,
-    # and stage_bump's "already-at-target" guard then skips the bump.
+    # and stage_bump's "already-at-target" guard then skips the bump. With no
+    # remote branch at all (first publish) there is no remote baseline: the resume
+    # case is read from the bump commit at HEAD instead (TRDD-ZEC9BPZF).
     local = get_current_version(root)
     if not local:
         cprint(f"{RED}Cannot read version from .claude-plugin/plugin.json{NC}")
         return 1
     # _read_remote_version exits 1 when a configured publish remote is unreadable
-    # (TRDD-E4BTHVZO), so `remote or local` below is reached only with no remote
-    # configured or an empty remote: the one case where local is the right baseline.
+    # (TRDD-E4BTHVZO), so None here means no remote is configured or the remote is
+    # empty. Local is then the baseline UNLESS HEAD is the bump commit of an
+    # interrupted first publish: _resolve_release_version resumes from the pre-bump
+    # version instead of bumping again (TRDD-ZEC9BPZF).
     remote = _read_remote_version(root)
-    baseline = remote or local
-
-    if args.bump is None:
-        bump_type = detect_bump_type(root, baseline)
-        cprint(f"{BLUE}Bump type: {bump_type} (auto-detected from git-cliff){NC}")
-    else:
-        bump_type = args.bump
-        cprint(f"{BLUE}Bump type: {bump_type} (forced via --{bump_type}){NC}")
-
-    new_ver = bump_semver(baseline, bump_type)
-    if not new_ver:
-        cprint(f"{RED}Cannot parse baseline version: {baseline}{NC}")
-        return 1
-
-    if remote and local != remote:
-        cprint(f"{YELLOW}Local plugin.json is at {local} but {publish_remote} is at {remote} — "
-               f"using remote as bump baseline (interrupted-publish recovery).{NC}")
-    current = baseline
+    current, new_ver = _resolve_release_version(root, local, remote, args.bump)
 
     cprint(f"\n{BOLD}Publish pipeline: {current} -> {new_ver}{NC}")
     if args.dry_run:
