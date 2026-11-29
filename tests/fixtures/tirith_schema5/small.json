@@ -1,0 +1,37 @@
+{
+  "analysis_incomplete": false,
+  "coverage_gaps": [],
+  "dlp_redaction_incomplete": false,
+  "files": [
+    {
+      "findings": [
+        {
+          "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+          "evidence": [
+            {
+              "description": "zero-width character U+200B",
+              "hex": "U+200B",
+              "offset": 5,
+              "type": "byte_sequence"
+            }
+          ],
+          "mitre_id": "T1036.005",
+          "rule_id": "zero_width_chars",
+          "severity": "CRITICAL",
+          "title": "Zero-width characters detected"
+        }
+      ],
+      "is_config_file": false,
+      "path": "small/zw.md"
+    }
+  ],
+  "panic_count": 0,
+  "panic_files": [],
+  "scan_analysis_incomplete": false,
+  "scanned_count": 2,
+  "schema_version": 5,
+  "skipped_count": 0,
+  "total_findings": 1,
+  "truncated": false,
+  "truncation_reason": null
+}

@@ -7594,6 +7594,27 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         findings = data
     elif isinstance(data, dict):
         _flatten_nested_files(data)
+        # tirith 0.5.0 truncated shape (issue #288 / TRDD-CUDV1TAB): a flat capped
+        # ``priority_findings`` list replaces ``files``. Each item already carries
+        # path/rule_id/severity/title/description, so it feeds the SAME severity map
+        # and post-parse gitignore filter below as a nested files[].findings[] item.
+        # EXTEND for the same reason as the key loop below: never discard earlier shapes.
+        # De-duplicate, never drop: complete schema-5 output carries no
+        # priority_findings (captured tests/fixtures/tirith_schema5/small.json), but a
+        # later version may send both shapes. An item already parsed from files[] must
+        # not be counted twice, and an item present only in priority_findings must
+        # still be reported.
+        priority = data.get("priority_findings")
+        if isinstance(priority, list):
+
+            def _finding_key(f: dict[str, Any]) -> tuple[str, str, str, str]:
+                path = str(f.get("path") or f.get("_tirith_parent_path") or "")
+                return (path, str(f.get("rule_id") or ""), str(f.get("title") or ""), str(f.get("description") or ""))
+
+            seen = {_finding_key(f) for f in findings if isinstance(f, dict)}
+            for item in priority:
+                if not isinstance(item, dict) or _finding_key(item) not in seen:
+                    findings.append(item)
         for key in ("findings", "results", "verdicts", "issues"):
             v = data.get(key)
             if isinstance(v, list):
@@ -7609,6 +7630,36 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
                 if isinstance(run, dict) and isinstance(run.get("results"), list):
                     findings.extend(run["results"])
 
+    # Incomplete-result gate (issue #288 / TRDD-CUDV1TAB). Past
+    # max_presentation_bytes (262144) tirith 0.5.0 replaces ``files`` with a
+    # truncated shape: priority_findings (a flat, capped subset) plus
+    # priority_findings_omitted, and flags presentation_truncated. Findings
+    # beyond the cap, or a scan its own flags call incomplete, were never
+    # shown to us, so "no findings" would be a lie — the result is UNVERIFIED,
+    # not clean. MAJOR because that is the only level that blocks --strict here:
+    # the existing UNVERIFIED convention (identity-probe timeout) is a WARNING,
+    # and a WARNING never changes the exit code (exit_code_strict ignores it),
+    # which is exactly how a truncated scan used to pass. One finding, so the
+    # reason is stated once.
+    truncation_reasons: list[str] = []
+    if isinstance(data, dict):
+        for flag in ("presentation_truncated", "truncated", "analysis_incomplete", "scan_analysis_incomplete"):
+            if data.get(flag) is True:
+                truncation_reasons.append(f"{flag}=true")
+        omitted_raw = data.get("priority_findings_omitted")
+        if isinstance(omitted_raw, int) and not isinstance(omitted_raw, bool) and omitted_raw > 0:
+            truncation_reasons.append(f"priority_findings_omitted={omitted_raw}")
+    if truncation_reasons:
+        # data is a dict here (truncation_reasons stays empty otherwise).
+        detail = list(truncation_reasons)
+        for extra in ("total_findings", "max_presentation_bytes", "truncation_reason"):
+            if data.get(extra) is not None and not isinstance(data.get(extra), bool):
+                detail.append(f"{extra}={data[extra]}")
+        report.major(
+            f"tirith ({mode}): scan output is TRUNCATED or incomplete ({', '.join(detail)}); "
+            f"only {len(findings)} finding(s) parsed — result UNVERIFIED, not clean"
+        )
+
     # Schema-drift canary (TRDD-DLMX817H review round 9): tirith 0.4.x
     # self-reports total_findings. A parse that misses a shape (the nesting
     # FN this card fixed) leaves len(findings) out of step with the count the
@@ -7616,8 +7667,17 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
     # double-counts (over), a missed shape under-counts (drop). Guarded on
     # presence + int type: a version that omits the field, or emits it
     # non-numeric, can never false-WARN here.
+    # The canary stays silent when the truncation finding above fired: the omitted
+    # findings are the reason parsed != total_findings, so a second "parser may not recognise the
+    # schema" warning for the same cause would blame the parser wrongly (issue #288). A mismatch
+    # with NO truncation flag still reaches it.
     total_raw = data.get("total_findings") if isinstance(data, dict) else None
-    if isinstance(total_raw, int) and not isinstance(total_raw, bool) and len(findings) != total_raw:
+    if (
+        not truncation_reasons
+        and isinstance(total_raw, int)
+        and not isinstance(total_raw, bool)
+        and len(findings) != total_raw
+    ):
         report.warning(
             f"tirith ({mode}): parsed {len(findings)} finding(s) but the scan JSON self-reports "
             f"total_findings={total_raw} — the parser may not recognise this schema version; "
@@ -7625,9 +7685,10 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         )
 
     if not findings:
-        if result.returncode == 0:
+        # Never "clean" on an incomplete result (issue #288): the blocking finding above stands alone.
+        if result.returncode == 0 and not truncation_reasons:
             report.passed(f"tirith ({mode}): no findings (external scan clean)")
-        return 0
+        return 1 if truncation_reasons else 0
 
     # Map tirith verdict / severity strings to cpv levels. Tirith documents
     # high / medium / low / info severities and Allow/Block/Warn/WarnAck
@@ -7721,7 +7782,8 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         report_fn(f"tirith {rule_id}: {str(msg)[:120]}", file_ref, line)
         issues_found += 1
 
-    return issues_found
+    # +1 for the blocking truncation finding emitted above (issue #288 / TRDD-CUDV1TAB).
+    return issues_found + (1 if truncation_reasons else 0)
 
 
 # =============================================================================
