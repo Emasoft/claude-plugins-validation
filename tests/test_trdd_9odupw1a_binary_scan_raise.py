@@ -50,6 +50,13 @@ def test_binary_scan_raise_emits_blocking_finding_and_skips_cache_put(
     (plugin / "data.bin").write_bytes(b"\x00\x01\x02\x03" + bytes(range(256)) * 4)
     puts = _cache_env(monkeypatch, tmp_path / "cache")
 
+    # Positive control: without the raise the SAME plugin must PUT a row with the exact file_ext the
+    # assertion below filters on ("binary:" + suffix, see bin_ext in _scan_one_file_skillaudit). If this
+    # fails the filter is wrong and the "no PUT" assertion below would pass for the wrong reason.
+    native.run_skillaudit_scan(plugin)
+    assert [p for p in puts if p[1].get("file_ext") == "binary:.bin"], f"control run produced no binary PUT: {puts}"
+    puts.clear()
+
     def boom(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         raise RuntimeError("scanner crashed")
 
@@ -63,17 +70,25 @@ def test_binary_scan_raise_emits_blocking_finding_and_skips_cache_put(
 
 
 def test_text_scan_raise_propagates_and_skips_cache_put(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """TRDD-9ODUPW1A: the text path has no swallow, so a raising scan_content writes no cache row."""
+    """TRDD-9ODUPW1A: a raising scan_content crashes run_skillaudit_scan on the serial path and writes no cache row.
+
+    Caller-level result, class (c): _scan_one_file_skillaudit has no swallow on the text path
+    (scan_content call), _scan_path_serial has no except, run_skillaudit_scan has no try (its docstring
+    claim "NEVER raises" is false for this case), and validate_plugin.main / validate_security.main have
+    no outer except, so the validation ends in a traceback and a non-zero exit with no report. That is
+    fail-closed (never a clean verdict). The parallel path instead ends as a blocking
+    SKILLAUDIT_WORKER_ERROR finding (_scan_path_parallel); this test pins the serial path, which a small
+    plugin takes. CPV_SKILLAUDIT_PARALLEL=0 forces it, so the monkeypatched scan_content runs in-process.
+    """
     plugin = _make_plugin(tmp_path)
-    readme = plugin / "README.md"
-    readme.write_text("# Demo\n\nSome plain prose about the plugin.\n", encoding="utf-8")
+    (plugin / "README.md").write_text("# Demo\n\nSome plain prose about the plugin.\n", encoding="utf-8")
     puts = _cache_env(monkeypatch, tmp_path / "cache")
-    monkeypatch.setenv(native._WORKER_ENV_PLUGIN_ROOT, str(plugin))
+    monkeypatch.setenv("CPV_SKILLAUDIT_PARALLEL", "0")
 
     def boom(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         raise RuntimeError("scanner crashed")
 
     monkeypatch.setattr(native, "scan_content", boom)
-    with pytest.raises(RuntimeError):
-        native._scan_one_file_skillaudit(readme)
+    with pytest.raises(RuntimeError, match="scanner crashed"):
+        native.run_skillaudit_scan(plugin)
     assert not puts
