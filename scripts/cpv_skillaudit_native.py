@@ -1973,6 +1973,39 @@ def _setup_token_consent_is_visible(lines: list[str], line_idx: int) -> bool:
     return open_tag is None
 
 
+# The six HTML-entity spellings of the zero-width characters that the INVISIBLE_TEXT
+# catalog rule matches (&#x200b/c/d; in either hex-digit case, &#8203/4/5;).
+_INVISIBLE_ENTITY_SPELLINGS: frozenset[str] = frozenset(
+    {"&#x200b;", "&#x200c;", "&#x200d;", "&#8203;", "&#8204;", "&#8205;"}
+)
+# Fence languages whose content a renderer / browser parses as markup, so an entity
+# inside still decodes to the real character.
+_ENTITY_DECODING_FENCE_LANGS: frozenset[str] = frozenset({"html", "xml", "svg"})
+
+
+def _entity_hidden_text_survives_render(content: str, line_idx: int, match: str, rule_id: str) -> bool:
+    """True iff an INVISIBLE_TEXT HTML-entity match is real hidden text once rendered (TRDD-VCJKOD2Q).
+
+    Why: a Markdown renderer decodes ``&#8203;`` into an actual zero-width character that
+    hides text from a reviewer, and README/docs files are fed to agents. Inline code spans
+    and non-markup fences print the entity literally, so those stay inert. Backslash-u
+    spellings are not entities and never qualify here (TRDD-FMTALCP3). Only called after
+    the dispatcher imported the markdown classifier, so this import cannot fail here.
+    """
+    if rule_id != "INVISIBLE_TEXT" or match.lower() not in _INVISIBLE_ENTITY_SPELLINGS:
+        return False
+    from _skillaudit_markdown_context import (  # type: ignore[import-not-found]
+        _build_fence_map,
+        _match_falls_inside_inline_code,
+    )
+
+    lines = content.split("\n")
+    if not 0 <= line_idx < len(lines) or _match_falls_inside_inline_code(lines[line_idx], match):
+        return False
+    fence = _build_fence_map(content)[line_idx]
+    return fence is None or fence[2] in _ENTITY_DECODING_FENCE_LANGS
+
+
 def _context_classifier_verdict(
     file_path: str,
     lines: list[str],
@@ -2469,7 +2502,16 @@ def _context_classifier_dispatch(
         # "run this recipe", so an executable payload (`curl … | bash`, reverse
         # shell, `eval "$(curl …)"`, a launchd install) in a "doc" file IS
         # reachable. It demotes to NIT (visible) instead of vanishing.
-        if is_doc_only and not _rule_is_secret_detection(rule_id) and rule_id not in _EXECUTION_CLASS_RULES:
+        # TRDD-VCJKOD2Q: an HTML-entity zero-width spelling (&#8203; ...) in Markdown prose is
+        # decoded by renderers into a real invisible character, so suppressing it hides real
+        # hidden text from reviewers (READMEs are fed to agents). Let it fall through to the
+        # same "demote" SKILL.md gets; inline code / non-markup fences / backslash-u stay suppressed.
+        if (
+            is_doc_only
+            and not _rule_is_secret_detection(rule_id)
+            and rule_id not in _EXECUTION_CLASS_RULES
+            and not _entity_hidden_text_survives_render(content, line_idx, match, rule_id)
+        ):
             return "suppress"
         if rule_id in _INTENT_SOFT_SIGNAL_RULES:
             # Soft signals — the rule's verb / concept appears benignly
@@ -2489,7 +2531,13 @@ def _context_classifier_dispatch(
         # Suppress the same way safe_doc execution-class is suppressed
         # in doc-only paths — EXCEPT execution-class rules, which stay visible
         # (demote) everywhere per the bypass fix above.
-        if _is_documentation_only_path(file_path) and rule_id not in _EXECUTION_CLASS_RULES:
+        # TRDD-VCJKOD2Q: same carve-out as the safe_doc branch above. An svg/xml/html fence
+        # classifies as code_fence_neutral, and the entity there is decoded by renderers.
+        if (
+            _is_documentation_only_path(file_path)
+            and rule_id not in _EXECUTION_CLASS_RULES
+            and not _entity_hidden_text_survives_render(content, line_idx, match, rule_id)
+        ):
             return "suppress"
         return "demote"
     if classifier_verdict == "suspect":
