@@ -166,15 +166,29 @@ def test_multiple_drifts_emit_per_file_warnings(tmp_path: Path) -> None:
 def test_drift_warning_includes_unified_diff_with_line_numbers(tmp_path: Path) -> None:
     """Issue #21 ask #3: the WARNING body MUST embed a unified diff with @@
     line markers so the user sees WHICH lines drifted, not just the file.
+
+    The plugin hook is the canonical hook with ONE line altered near the top.
+    The diff is canon -> plugin, so a completely different (short) hook would
+    list every canonical line as `-` BEFORE the first `+` line, and the
+    validator caps the diff at 200 lines: the planted line would then fall
+    past the cap and the assertion would depend on whatever the canonical
+    text happens to contain (TRDD-OH67HA41). A one-line drift keeps the
+    single hunk at the top of the diff, whatever the canonical hook length.
     """
+    import re
+
     from cpv_validation_common import ValidationReport
     from validate_plugin import validate_canonical_pipeline_drift
 
     plugin_root = _make_minimal_plugin(tmp_path)
-    (plugin_root / "git-hooks").mkdir()
-    (plugin_root / "git-hooks" / "pre-push").write_text(
-        "#!/usr/bin/env bash\n# obviously not the canonical hook\necho 'stale'\n"
-    )
+    _make_canonical_pre_push(plugin_root)
+    hook = plugin_root / "git-hooks" / "pre-push"
+    marker = "echo CPV-TEST-DRIFT-MARKER-7QX2"
+    canon_lines = hook.read_text().splitlines()
+    replaced_line = canon_lines[1]
+    assert marker not in canon_lines, "marker must not already be in the canonical hook"
+    canon_lines[1] = marker
+    hook.write_text("\n".join(canon_lines) + "\n")
 
     report = ValidationReport()
     validate_canonical_pipeline_drift(plugin_root, report)
@@ -185,10 +199,14 @@ def test_drift_warning_includes_unified_diff_with_line_numbers(tmp_path: Path) -
     # Unified-diff signature — fromfile/tofile headers + @@ hunk markers.
     assert "canonical/git-hooks/pre-push" in msg, "unified diff header missing"
     assert "plugin/git-hooks/pre-push" in msg, "unified diff header missing"
-    assert "@@" in msg, "unified diff hunk marker @@ missing — line numbers not embedded"
-    # The drifted line content should appear in the diff body so the reader
-    # can grep-correlate the citation.
-    assert "stale" in msg
+    assert re.search(r"^@@ -\d+(,\d+)? \+\d+(,\d+)? @@", msg, re.MULTILINE), (
+        "unified diff hunk marker @@ -a,b +c,d @@ missing — line numbers not embedded"
+    )
+    # The drifted line must appear as an added line, and the canonical line it
+    # replaced as a removed line, so the reader can grep-correlate the citation.
+    assert f"\n+{marker}\n" in msg, "added (drifted) line missing from the diff body"
+    assert f"\n-{replaced_line}\n" in msg, "removed (canonical) line missing from the diff body"
+    assert "diff truncated" not in msg, "a one-line drift must not hit the diff cap"
 
 
 def test_drift_warning_caps_diff_at_max_hunks_or_lines(tmp_path: Path) -> None:

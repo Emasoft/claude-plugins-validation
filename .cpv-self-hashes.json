@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-29T21:38:03+00:00",
+  "computed_at": "2026-11-29T21:49:31+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -1653,7 +1653,7 @@
     "tests/test_canon_rc1_rc8_rc9_template.py": "sha256:7380d861dcbcdc524fd2d65153fad576d6a030aaefe2f846667fb6ec47c0d22d",
     "tests/test_canon_repository_dispatch_sha_pin.py": "sha256:16760c435524981efd954ef47cf4be6c178e88d2d955960d364b77c5989015e8",
     "tests/test_canon_shfmt_cache_timeouts.py": "sha256:4bec21f84349921d5bab396e9b89451583c8317ffb71fb37aeb26ba58cbb7d9e",
-    "tests/test_canonical_pipeline_drift.py": "sha256:8bfe7eb393f67a0ff261fd8ea57e848ac7958dfec5580b2b7ef4570d93b3d025",
+    "tests/test_canonical_pipeline_drift.py": "sha256:e61505afec23c9c07d5324f56b85e303a22dcc0204670c49b7f712ee600700ba",
     "tests/test_catalog_env_exfil_tools.py": "sha256:0fcc0874cce9197be5e3ba05ee252346cbc9569042215be14f306a0212c8ddb6",
     "tests/test_catalog_no_control_chars.py": "sha256:d5851bf4bb77fe278eb45f9dffd8d97b71bc1ba1b938209f765ccc6b3e2cdde5",
     "tests/test_catalog_split_env_dump_send.py": "sha256:8890bf174a2d176582cd2b47edd35f583d9f396960c3d4a6dffae16a80d555c2",
