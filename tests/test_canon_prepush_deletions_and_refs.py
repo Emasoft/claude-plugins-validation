@@ -76,6 +76,9 @@ class _World:
         self.repo = tmp_path / "repo"
         self.repo.mkdir()
         _git(self.repo, "init", "-q")
+        # WHY: the developer machine's GLOBAL core.hooksPath (e.g. a pre-commit secret shield)
+        # must not run in throwaway fixture repos; the repo-local default .git/hooks keeps hook tests working.
+        _git(self.repo, "config", "core.hooksPath", str(self.repo / ".git" / "hooks"))
         _git(self.repo, "config", "user.email", "t@t.t")
         _git(self.repo, "config", "user.name", "t")
         _git(self.repo, "symbolic-ref", "HEAD", f"refs/heads/{DEFAULT}")

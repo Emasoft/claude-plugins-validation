@@ -129,6 +129,9 @@ def _make_repo(
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
+    # WHY: the developer machine's GLOBAL core.hooksPath (e.g. a pre-commit secret shield)
+    # must not run in throwaway fixture repos; the repo-local default .git/hooks keeps hook tests working.
+    _git(repo, "config", "core.hooksPath", str(repo / ".git" / "hooks"))
     _git(repo, "config", "user.email", "t@t.t")
     _git(repo, "config", "user.name", "t")
     _git(repo, "config", "commit.gpgsign", "false")
