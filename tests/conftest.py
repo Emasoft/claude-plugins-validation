@@ -7,6 +7,7 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -197,6 +198,22 @@ def _integrity_audit_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factor
 
     monkeypatch.setattr(_pvh, "_AUDIT_LOG", tmp_path_factory.getbasetemp() / "integrity-audit.log")
 
+
+@pytest.fixture(scope="session", autouse=True)
+def _trdd_pspt83m8_isolated_scan_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Point CPV_SCAN_CACHE_DIR at a fresh temporary folder for the whole session.
+
+    TRDD-PSPT83M8: tests must never read or write a real user cache. A shared
+    on-disk cache let verdicts cached by one worktree's scanner code (or an
+    earlier run) answer another tree's tests. Restored at teardown.
+    """
+    previous = os.environ.get("CPV_SCAN_CACHE_DIR")
+    os.environ["CPV_SCAN_CACHE_DIR"] = str(tmp_path_factory.mktemp("cpv-scan-cache"))
+    yield
+    if previous is None:
+        os.environ.pop("CPV_SCAN_CACHE_DIR", None)
+    else:
+        os.environ["CPV_SCAN_CACHE_DIR"] = previous
 
 
 @pytest.fixture(autouse=True)

@@ -32,6 +32,8 @@ import hashlib
 import json
 import os
 import re
+import sys
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -228,6 +230,83 @@ def _compute_catalog_hash() -> str:
 
 _CATALOG_HASH: str = _compute_catalog_hash()
 
+_SCANNER_CODE_HASH: str | None = None
+_SCANNER_CODE_HASH_FAILED: bool = False
+_SCANNER_CODE_HASH_LOCK = threading.Lock()
+
+
+def _scanner_code_hash(scripts_dir: Path, *, python_version: tuple[int, int] | None = None) -> str:
+    """Return SHA-256 over every scanner source and rule file under ``scripts_dir``.
+
+    Covers the Python minor version (``python_version``, default the running
+    interpreter, a parameter so a test can pass two values), then each ``*.py`` file and each file under
+    the top-level ``rules`` folder (``__pycache__`` excluded), sorted by relative
+    POSIX path, as length-prefixed (path, size, bytes) records so no two file
+    sets can produce the same stream.
+
+    TRDD-PSPT83M8: the cache key had only content, catalog, version and extension,
+    so trees with the same version shared verdicts produced by different scanner
+    code (measured: a fix was masked by the old code's cached verdict). Hashing
+    every script over-invalidates on purpose: any script edit starts the cache
+    cold. Line-ending differences only cause misses, never stale hits.
+    """
+    digest = hashlib.sha256()
+    major, minor = python_version if python_version is not None else sys.version_info[:2]
+    digest.update(f"python{major}.{minor}".encode())
+    found: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(scripts_dir, followlinks=False):
+        dirnames[:] = [d for d in dirnames if d != "__pycache__"]
+        for name in filenames:
+            full = Path(dirpath) / name
+            rel = full.relative_to(scripts_dir).as_posix()
+            if name.endswith(".py") or rel.startswith("rules/"):
+                found.append((rel, full))
+    for rel, full in sorted(found):
+        data = full.read_bytes()
+        rel_bytes = rel.encode("utf-8")
+        digest.update(len(rel_bytes).to_bytes(8, "big"))
+        digest.update(rel_bytes)
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
+def _cache_version() -> str:
+    """Return the scan-cache version key: engine version plus scanner-code hash.
+
+    The code hash is computed lazily, once per process, at the first cache use
+    and not at import. Trade-off: pool workers that never touch the cache pay
+    nothing, but the scanner files are read at first use, not at import, so a
+    script edited between import and first use is hashed in its edited state while
+    the process runs the code it imported. The entry is then keyed by code that is
+    not the code that produced it; the next process, which imports the edited
+    code, can reuse it. TRDD-PSPT83M8.
+
+    If hashing fails, the cache is switched off for the process (see
+    ``_cache_enabled``) and the error is re-raised to the cache call sites,
+    which treat it as a miss.
+    """
+    global _SCANNER_CODE_HASH, _SCANNER_CODE_HASH_FAILED
+    if _SCANNER_CODE_HASH is None:
+        # WHY a lock: concurrent threads would each walk and hash the scripts and each
+        # print the failure line; the second check under the lock makes it once per process.
+        with _SCANNER_CODE_HASH_LOCK:
+            if _SCANNER_CODE_HASH is None:
+                # WHY a flag: without it every GET and PUT would retry the full walk and
+                # fail again, one stderr line per file instead of one per process.
+                if _SCANNER_CODE_HASH_FAILED:
+                    raise RuntimeError("scan cache disabled: scanner code hash failed earlier in this process")
+                try:
+                    _SCANNER_CODE_HASH = _scanner_code_hash(Path(__file__).resolve().parent)
+                except Exception as exc:  # any hashing failure (e.g. an undecodable file name), not only OSError
+                    _SCANNER_CODE_HASH_FAILED = True
+                    print(
+                        f"cpv_skillaudit_native: scan cache disabled for this process, scanner code hash failed: {exc}",
+                        file=sys.stderr,
+                    )
+                    raise
+    return f"{__version__}+{_SCANNER_CODE_HASH}"
+
 
 # Lazy imports of the 3 opt-in helper modules. Each import is wrapped
 # in its own try/except so a missing module disables ONLY that feature
@@ -279,6 +358,9 @@ def _cache_enabled() -> bool:
     Resolved at call time so tests can ``monkeypatch.setenv`` per-test.
     """
     if not _CACHE_AVAILABLE:
+        return False
+    # TRDD-PSPT83M8: a failed scanner-code hash turns the cache off for the whole process.
+    if _SCANNER_CODE_HASH_FAILED:
         return False
     return os.environ.get("CPV_SCAN_CACHE", "1") != "0"
 
@@ -4623,7 +4705,7 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
 
             if bin_cache_on and bin_content_hash and not _cache_deep_enabled() and _scan_cache_get is not None:
                 try:
-                    bin_cached = _scan_cache_get(bin_content_hash, _CATALOG_HASH, __version__, file_ext=bin_ext)
+                    bin_cached = _scan_cache_get(bin_content_hash, _CATALOG_HASH, _cache_version(), file_ext=bin_ext)
                 except Exception:  # pragma: no cover — cache must never break a scan
                     bin_cached = None
                 if bin_cached is not None:
@@ -4652,7 +4734,7 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                     _scan_cache_put(
                         bin_content_hash,
                         _CATALOG_HASH,
-                        __version__,
+                        _cache_version(),
                         findings_bin,
                         file_ext=bin_ext,
                     )
@@ -4708,7 +4790,8 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
     cache_on = _cache_enabled()
     if cache_on and not _cache_deep_enabled() and _scan_cache_get is not None:
         try:
-            cached = _scan_cache_get(content_hash, _CATALOG_HASH, __version__, file_ext=file_ext)
+            # TRDD-PSPT83M8: the key carries the scanner-code hash, so a verdict cached by other scanner code misses.
+            cached = _scan_cache_get(content_hash, _CATALOG_HASH, _cache_version(), file_ext=file_ext)
         except Exception:  # pragma: no cover — cache must never break a scan
             cached = None
         if cached is not None:
@@ -4743,7 +4826,7 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                 # shallow copy minus the file path
                 f_copy = {k: v for k, v in f.items() if k != "file"}
                 to_cache.append(f_copy)
-            _scan_cache_put(content_hash, _CATALOG_HASH, __version__, to_cache, file_ext=file_ext)
+            _scan_cache_put(content_hash, _CATALOG_HASH, _cache_version(), to_cache, file_ext=file_ext)
         except Exception:  # pragma: no cover — cache must never break a scan
             pass
 
