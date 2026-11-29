@@ -703,8 +703,8 @@ def _bump_problem(
             f"the remote tip of {ref} ({remote_sha[:12]}) is not in this clone",
             [f"Run: git fetch {remote}", "Then run the release again."],
         )
-    # No `--end-of-options` on `git show`: on a git that lacks it the call would fail and a failed show would read
-    # as "no remote plugin.json" (fail-OPEN). remote_sha is full lowercase hex here, so it cannot look like an option.
+    # No `--end-of-options` on `git show`: on a git that lacks it every show would fail, and every release would
+    # block as "no readable plugin.json". remote_sha is full lowercase hex (checked above), so it is no option.
     shown = _git_run(repo_root, ["show", f"{remote_sha}:.claude-plugin/plugin.json"])
     # Blocks on purpose: a remote branch existing WITHOUT .claude-plugin/plugin.json is not a first push (CPV own
     # repo always carries one), so it is never waved through as "no remote version".
@@ -744,15 +744,16 @@ def _first_push_problem(
     branch: str,
     local_version: str,
     local_key: SemverKey,
-    tag_refs: list[str],
 ) -> BumpProblem | None:
     """Bump check for a NEW remote branch (remote sha all zeros): compare with the release tags the remote reports.
 
     WHY (TRDD-1J20UUBT F3): a new branch has no counterpart, and "nothing to compare with" used to pass. Now the
     version must beat the highest release tag of its MAJOR.MINOR line, or (a new line) the highest release tag
-    overall, pre-releases excluded; a version equal to any tag blocks. Tags in THIS push are excluded (publish.py
-    pushes the branch together with its own new release tag). Only a remote that answered with NO v<semver> tag
-    is a first release; an unreadable remote blocks.
+    overall, pre-releases excluded; a version equal to any tag blocks. Only a remote that answered with NO
+    v<semver> tag is a first release; an unreadable remote blocks.
+    WHY no tag of THIS push is excluded: ls-remote reads the remote BEFORE the push lands, so a new release tag of
+    this push is not in the list. A tag that IS in the list is already on the remote: that version is released,
+    and excluding a re-sent (forced) copy of it would let the released version through.
     """
     ref = f"{remote}/{branch}"
     tags = _remote_release_tags(repo_root, remote)
@@ -761,7 +762,7 @@ def _first_push_problem(
             "cannot read the remote tags",
             [f"git ls-remote --tags {remote} failed: fetch or retry, a new branch is never judged blind."],
         )
-    prior = [(name, key) for name, key in tags if name not in tag_refs]
+    prior = tags
     for name, key in prior:
         if key == local_key:
             return (
@@ -1066,10 +1067,9 @@ def main() -> int:
 
     # --- Version bump enforcement ---
     # Block push if local version is not greater than remote version.
-    # For tag-only pushes, verify that the tag name matches the local version
-    # (publish.py pushes the branch first, then the tag; at tag-push time the
-    # remote master is already at the new version, so the "strictly greater"
-    # rule would fail. Instead, verify tag name == local version).
+    # For tag pushes, verify that every tag names the local version
+    # (publish.py pushes the branch and its tags in ONE atomic push; the
+    # branch line takes the strict-bump check, each tag line the name check).
     cprint(f"{BLUE}Checking version bump...{NC}")
 
     local_version = extract_version(repo_root / ".claude-plugin" / "plugin.json")
@@ -1131,7 +1131,7 @@ def main() -> int:
         else:
             continue
         problem = (
-            _first_push_problem(repo_root, remote, branch_name, local_version, local_key, tag_refs)
+            _first_push_problem(repo_root, remote, branch_name, local_version, local_key)
             if _is_zero_sha(ref_remote_sha)
             else _bump_problem(repo_root, remote, branch_name, ref_remote_sha, local_version, local_key)
         )

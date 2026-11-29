@@ -1288,11 +1288,24 @@ def test_first_push_ignores_a_tag_that_exists_only_in_this_clone(tmp_path: Path)
     _expect_bump_pass(r)
 
 
-def test_first_push_excludes_the_tag_pushed_in_the_same_push(tmp_path: Path) -> None:
-    """Control: publish.py pushes the branch together with its own new release tag; that tag is not a prior release."""
+def test_first_push_tag_sent_in_the_same_push_is_not_yet_a_remote_release(tmp_path: Path) -> None:
+    """Control: the new release tag of this push is not on the remote yet, so it is no prior release.
+
+    ls-remote reads the remote before the push lands (publish.py pushes the branch with its new tag).
+    """
     r, _repo = _first_push(tmp_path, "5.22.2", ["v5.22.1"], push_tag=True)
     _expect_bump_pass(r)
     assert "Tag(s) match local version: v5.22.2" in r.stdout
+
+
+def test_first_push_blocks_a_re_sent_tag_the_remote_already_holds(tmp_path: Path) -> None:
+    """Red before the fix: the remote already holds v5.22.2, so 5.22.2 is released.
+
+    Re-sending that tag in the same push used to exclude it from the comparison and let the released version through.
+    """
+    r, _repo = _first_push(tmp_path, "5.22.2", ["v5.22.1", "v5.22.2"], push_tag=True)
+    _expect_bump_block(r, "Version not bumped")
+    assert "remote tag v5.22.2" in r.stdout
 
 
 def test_first_push_with_no_release_tag_on_the_remote_is_a_first_release(tmp_path: Path) -> None:
