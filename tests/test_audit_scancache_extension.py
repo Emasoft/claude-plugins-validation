@@ -17,14 +17,14 @@ Every test here is TWO-SIDED, per the audit-fix mandate:
 
   * the "no collision" side proves a DIFFERENT extension is a MISS /
     runs its own classifier;
-  * the "still shares a bucket" side proves SAME extension + SAME
-    content at a DIFFERENT directory path is still a HIT with the
-    finding's ``file`` re-anchored to the new path.
+  * the "own row" side proves SAME extension + SAME content at a DIFFERENT
+    directory path is a MISS that adds its own row, with the finding's
+    ``file`` anchored to the new path (TRDD-78DSJXL7).
 
-A one-sided test would pass with a broken implementation that keyed on
-the FULL path (every lookup a miss) or that ignored the extension
-entirely (every cross-extension lookup a wrong hit). Both sides
-together pin the exact contract: key on extension, re-anchor on path.
+A one-sided test would pass with a broken implementation that ignored the
+extension entirely (every cross-extension lookup a wrong hit) or that ignored
+the path (every cross-path lookup a wrong hit). Both sides together pin the
+exact contract: key on extension and on path, anchor findings on the path.
 """
 
 from __future__ import annotations
@@ -227,13 +227,14 @@ def test_scan_same_bytes_different_extension_no_collision(tmp_path: Path) -> Non
     assert md_sev == ["critical"]
 
 
-def test_scan_same_extension_different_path_is_cache_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Shares a bucket (end-to-end): same content + same ext, two dirs → HIT.
+def test_scan_same_extension_different_path_is_cache_miss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Own row (end-to-end): same content + same ext, two dirs → MISS, own row.
 
-    With a shared plugin root, ``a/foo.py`` and ``b/foo.py`` relativise
-    to different ``rel`` strings but the SAME ``.py`` extension. The
-    second scan must HIT the cache (no new row) and re-anchor the
-    finding's ``file`` field to the second path.
+    TRDD-78DSJXL7: a file must never receive the cached verdict of another
+    path with the same bytes (the path decides, for example, whether a file is
+    documentation-only). With a shared plugin root, ``a/foo.py`` and
+    ``b/foo.py`` relativise to different ``rel`` strings, so the second scan
+    must MISS, add its OWN row, and anchor its findings to its own path.
     """
     import cpv_skillaudit_native as native
     from cpv_scan_cache import cache_stats
@@ -257,20 +258,19 @@ def test_scan_same_extension_different_path_is_cache_hit(tmp_path: Path, monkeyp
     b_result = native._scan_one_file_skillaudit(b_file)
     entries_after_b = cache_stats().get("entries", 0)
 
-    # HIT: same content + same extension must NOT add a second row.
-    assert entries_after_b == entries_after_a, (
-        "same content + same extension at a different path created a new "
-        f"cache row ({entries_after_a} → {entries_after_b}) — it should "
-        "have hit the existing entry"
+    # MISS: same content + same extension at another path adds its own row.
+    assert entries_after_b == entries_after_a + 1, (
+        "same content + same extension at a different path must get its own "
+        f"cache row ({entries_after_a} → {entries_after_b}); a file must never "
+        "receive the cached verdict of another path"
     )
 
-    # Re-anchoring: the served findings carry THIS scan's path, not the
-    # one baked into the cached entry.
+    # Each result carries THIS scan's path.
     assert {f.get("file") for f in a_result} == {"a/foo.py"}
     assert {f.get("file") for f in b_result} == {"b/foo.py"}
 
-    # The cached verdict is served verbatim (same severity), proving the
-    # HIT actually returned the stored findings.
+    # Both paths are classified alike (a .py file in a/ and in b/), so the
+    # freshly computed verdicts have the same severity.
     assert _data_exfil_severity(a_result) == _data_exfil_severity(b_result)
 
 

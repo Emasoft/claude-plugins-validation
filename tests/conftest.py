@@ -7,7 +7,6 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -199,21 +198,52 @@ def _integrity_audit_log_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path_factor
     monkeypatch.setattr(_pvh, "_AUDIT_LOG", tmp_path_factory.getbasetemp() / "integrity-audit.log")
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _trdd_pspt83m8_isolated_scan_cache(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """Point CPV_SCAN_CACHE_DIR at a fresh temporary folder for the whole session.
+# TRDD-78DSJXL7 review: the per-test fixture below does not cover collection-time scans or module- and
+# session-scoped fixtures, which run before any function-scoped fixture. These two hooks give the whole run a
+# private scan-cache folder, so none of them ever sees an unset CPV_SCAN_CACHE_DIR (and so a real user cache).
+_SCAN_CACHE_RUN_DIR: str | None = None
+_SCAN_CACHE_RUN_PREVIOUS: str | None = None
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Point CPV_SCAN_CACHE_DIR at a private temporary folder for the whole run."""
+    global _SCAN_CACHE_RUN_DIR, _SCAN_CACHE_RUN_PREVIOUS
+    _SCAN_CACHE_RUN_PREVIOUS = os.environ.get("CPV_SCAN_CACHE_DIR")
+    _SCAN_CACHE_RUN_DIR = tempfile.mkdtemp(prefix="cpv-scan-cache-run-")
+    os.environ["CPV_SCAN_CACHE_DIR"] = _SCAN_CACHE_RUN_DIR
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    """Restore the previous CPV_SCAN_CACHE_DIR and remove only the folder pytest_configure created."""
+    global _SCAN_CACHE_RUN_DIR
+    if _SCAN_CACHE_RUN_DIR is None:
+        return
+    if os.environ.get("CPV_SCAN_CACHE_DIR") == _SCAN_CACHE_RUN_DIR:
+        if _SCAN_CACHE_RUN_PREVIOUS is None:
+            os.environ.pop("CPV_SCAN_CACHE_DIR", None)
+        else:
+            os.environ["CPV_SCAN_CACHE_DIR"] = _SCAN_CACHE_RUN_PREVIOUS
+    shutil.rmtree(_SCAN_CACHE_RUN_DIR, ignore_errors=True)
+    _SCAN_CACHE_RUN_DIR = None
+
+
+@pytest.fixture(autouse=True)
+def _trdd_pspt83m8_isolated_scan_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Point CPV_SCAN_CACHE_DIR at a fresh temporary folder for EVERY test.
 
     TRDD-PSPT83M8: tests must never read or write a real user cache. A shared
     on-disk cache let verdicts cached by one worktree's scanner code (or an
-    earlier run) answer another tree's tests. Restored at teardown.
+    earlier run) answer another tree's tests. Restored at teardown by monkeypatch.
+
+    Function scope, not session scope (TRDD-78DSJXL7 review): inside one session a
+    cache shared by all tests let a verdict cached by one test, run with code another
+    test had patched in memory (a monkeypatched scanner function or rule set), answer
+    a later test, so no test could trust a cache hit. A fresh folder per test also keeps
+    the entry counts that cache tests read independent of test order.
     """
-    previous = os.environ.get("CPV_SCAN_CACHE_DIR")
-    os.environ["CPV_SCAN_CACHE_DIR"] = str(tmp_path_factory.mktemp("cpv-scan-cache"))
-    yield
-    if previous is None:
-        os.environ.pop("CPV_SCAN_CACHE_DIR", None)
-    else:
-        os.environ["CPV_SCAN_CACHE_DIR"] = previous
+    monkeypatch.setenv("CPV_SCAN_CACHE_DIR", str(tmp_path_factory.mktemp("cpv-scan-cache")))
 
 
 @pytest.fixture(autouse=True)

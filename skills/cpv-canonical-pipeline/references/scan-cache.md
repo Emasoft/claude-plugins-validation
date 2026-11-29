@@ -20,24 +20,32 @@
 The scan cache is a content-hash-keyed SQLite result cache for per-file
 skillaudit findings. On a clean repo the first run computes the sha256
 of every scanned file and stores
-`(content_hash, catalog_hash, scanner_version, file_ext) → findings_json`
-rows. Every subsequent invocation recomputes the file hash and, on a
-cache hit, skips the LLM-pattern scan entirely and replays the persisted
-findings. This is what gets repeat `validate_plugin .` invocations
-against the CPV repo from ≈ 17 s (cold) down to < 1 s (warm, ≥ 90 % hit
-rate) — roughly a **50× speedup on repeat runs**.
+`(content_key, catalog_hash, scanner_version, file_ext) → findings_json`
+rows, where `content_key` is the sha256 of the file content hash, the
+file's path relative to the plugin root and the verdict-relevant
+`CPV_*` switches (see [SQLite schema](#sqlite-schema)). Every subsequent
+invocation recomputes the key and, on a cache hit, skips the LLM-pattern
+scan entirely and replays the persisted findings. This is what gets
+repeat `validate_plugin .` invocations against the CPV repo from ≈ 17 s
+(cold) down to < 1 s (warm, ≥ 90 % hit rate) — roughly a **50× speedup
+on repeat runs** (measured at v2.104.0, not re-measured since shell and
+unclassified files stopped being cached).
 
 The cache is purely additive: a MISS always falls through to the real
 scanner and writes the result; a HIT only happens when all four keys
-(content + catalog + scanner version + file extension) match exactly.
-There is no version that produces stale findings — bumping
+(content and path + catalog + scanner version + file extension) match
+exactly. There is no version that produces stale findings — bumping
 `scripts/rules/skillaudit_patterns.json` or
 `cpv_skillaudit_native.__version__` invalidates every prior entry by
 construction. The file extension is part of the key because the
 skillaudit scanner picks its context classifier from the file suffix, so
 the same bytes can produce different verdicts under `.py` vs `.md` vs
 `.json` — without `file_ext` in the key the first-scanned extension would
-poison every other extension's lookup.
+poison every other extension's lookup. The relative path is part of the
+key too, because the verdict also depends on it (a README.md is a
+documentation-only path and a SKILL.md is instruction-loadable), so a
+file never receives the cached verdict of another path with the same
+bytes.
 
 ## Storage path resolution chain
 
@@ -67,9 +75,9 @@ A single table with a composite quadruple-key for invalidation safety
 
 ```sql
 CREATE TABLE IF NOT EXISTS scan_cache (
-    content_hash    TEXT NOT NULL,   -- sha256 of file bytes (lowercase hex)
+    content_hash    TEXT NOT NULL,   -- path-bound content key: sha256 of (file content hash, relative path, CPV_BINARY_SCAN and CPV_RE2_DISABLE values), lowercase hex
     catalog_hash    TEXT NOT NULL,   -- sha256 of scripts/rules/skillaudit_patterns.json
-    scanner_version TEXT NOT NULL,   -- cpv_skillaudit_native.__version__
+    scanner_version TEXT NOT NULL,   -- cpv_skillaudit_native.__version__ plus the scanner-code hash
     file_ext        TEXT NOT NULL DEFAULT '', -- lowercased suffix, e.g. '.py' (selects the classifier)
     findings_json   TEXT NOT NULL,   -- JSON-encoded list of findings
     cached_at       INTEGER NOT NULL,-- epoch seconds; prune key (age + LRU)
@@ -82,6 +90,12 @@ The quadruple-key guarantees that a single file's findings entry is
 immediately stale on **any** of:
 
 - File contents changed (`content_hash` differs)
+- File path changed (`content_hash` differs — the key is built from the
+  path relative to the plugin root, so the same bytes at another path do
+  not share an entry; the path decides, for example, whether a file is
+  documentation-only)
+- A verdict switch changed (`CPV_RE2_DISABLE` or `CPV_BINARY_SCAN`, which
+  are folded into `content_hash`)
 - Pattern catalog changed (`catalog_hash` differs, e.g. after rule
   catalog regen)
 - Scanner module bumped (`scanner_version` differs, e.g. after an
@@ -89,6 +103,15 @@ immediately stale on **any** of:
 - File extension changed (`file_ext` differs — the same bytes scanned as
   a different file type select a different context classifier, so they
   must not share a cache bucket)
+
+Only files whose verdict is shown, by a static audit of call names over 14
+modules and a runtime differential over the allowlisted suffixes (not a
+proof), to read nothing but their content and path are cached: the `.md`, `.markdown`, `.json`, `.jsonc`, `.yml`,
+`.yaml`, `.py`, `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.rs`,
+`.html` and `.htm` suffixes, and binary files. Every other file (the
+shell suffixes and any suffix with no classifier) is scanned on every
+run, because its verdict can depend on the content of other files of the
+plugin tree, which no per-file key can capture.
 
 ## Security invariants
 
@@ -215,13 +238,28 @@ for the current single-table design.
 
 You should rarely need to. The quadruple-key in
 [SQLite schema](#sqlite-schema) handles every automatic invalidation
-case:
+case. The `content_hash` column is a path-bound key: it carries the file
+content, its path relative to the plugin root (plus its absolute path, symlinks
+not followed, when no plugin root is known) and the values of the verdict switches
+`CPV_RE2_DISABLE` and `CPV_BINARY_SCAN`; the `scanner_version` column
+carries the engine version plus a hash of the scanner code (every `.py`
+file in `scripts/` and the rule files, plus the Python minor version):
 
 - **Catalog bump** (`scripts/rules/skillaudit_patterns.json` changed) — automatic
 - **Scanner version bump** (`cpv_skillaudit_native.__version__` changed)
   — automatic
+- **Scanner code changed** (any scanner script or rule file, or another
+  Python minor version) — automatic (the code hash in `scanner_version`
+  differs), including an edit that does not bump the version
 - **File content changed** — automatic (content hash differs)
+- **File moved or renamed** — automatic (the path in the key differs, so a
+  file never receives the cached verdict of another path with the same bytes)
+- **Verdict switch changed** (`CPV_RE2_DISABLE`, `CPV_BINARY_SCAN`) — automatic
 - **File extension changed** — automatic (`file_ext` differs)
+
+Never cached, so never stale: files whose verdict can read other files of
+the plugin tree — the shell suffixes (`.sh`, `.bash`, `.zsh`, `.fish`) and
+every suffix with no classifier. They are scanned on every run.
 
 Manual invalidation is only justified for:
 
@@ -244,6 +282,11 @@ should.
 Scope is deliberately narrow: only the per-file skillaudit findings get
 cached. Everything else runs fresh on every invocation, including:
 
+- **Files whose verdict can read other files** — the shell suffixes and
+  every suffix with no classifier are never read from or written to the
+  cache: the shell classifier resolves launched sibling files (the
+  persistence check), so the same bytes at the same path can get a
+  different verdict when a sibling changes.
 - **Cross-file checks** — `validate_xref`, `validate_canonical_pipeline_drift`,
   `validate_marketplace`, dependency-graph walks. These are
   whole-repo-shape questions; their answer depends on files the
@@ -272,7 +315,7 @@ else continues to run on every invocation.
 | Scenario | Wall time | Notes |
 |---|---|---|
 | Cold cache (first run, or after `reset`) | ≈ baseline (~17 s for CPV repo) | Identical to v2.103.x; cache write overhead is negligible relative to scan time |
-| Warm cache, ≥ 90 % hit rate (typical repeat run, no file changes) | < 1 s | ~50× speedup vs. cold |
+| Warm cache, ≥ 90 % hit rate (typical repeat run, no file changes) | < 1 s | ~50× speedup vs. cold (measured at v2.104.0, not re-measured since shell and unclassified files stopped being cached) |
 | Warm cache, partial hit (after editing N files) | ≈ baseline × (changed_files / total_files) | Linear in the changed-files fraction; editing 30 % of files runs in ≈ 30 % of cold time |
 | `CPV_SCAN_CACHE=0` (disabled) | ≈ baseline (~17 s) | Restores pre-v2.104.0 behaviour for debugging |
 | `CPV_SCAN_CACHE_DEEP=1` (deep-write) | ≈ baseline × 1.05 | Same as cold plus a small SQLite write overhead per file; used by integrity gate |

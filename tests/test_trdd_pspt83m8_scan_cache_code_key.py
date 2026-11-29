@@ -145,11 +145,27 @@ def test_entry_cached_by_other_scanner_code_does_not_hide_a_finding(
     assert all(f.get("suppressed") is False for f in precondition), "the fixture finding must not be suppressed"
 
     # The key any tree of the same version writes: (content, catalog, version, ext), no code hash.
-    put_cached_findings(native._content_hash(content), native._CATALOG_HASH, native.__version__, [], file_ext=".md")
+    # Seeded under the path-bound key the scanner computes (TRDD-78DSJXL7), so only the version column can
+    # make it miss. Master has no _cache_key and keys entries by the bare content hash.
+    key_fn = getattr(native, "_cache_key", None)
+    seed_key = key_fn(native._content_hash(content), "skills/x/SKILL.md") if key_fn else native._content_hash(content)
 
-    result = native.run_skillaudit_scan(plugin)
-    hits = [f for f in result.findings if f.rule_id == "INVISIBLE_TEXT" and (f.file_path or "").endswith("SKILL.md")]
-    assert hits, "the stale empty verdict must not hide the INVISIBLE_TEXT finding"
+    def finding_hits() -> list[Any]:
+        result = native.run_skillaudit_scan(plugin)
+        return [
+            f for f in result.findings if f.rule_id == "INVISIBLE_TEXT" and (f.file_path or "").endswith("SKILL.md")
+        ]
+
+    # Control: the SAME key under the CURRENT version is a hit and hides the finding. This proves the seed key
+    # equals the key the scan computes, so the version-only seed below can only miss on the version column.
+    current_version = native._cache_version() if hasattr(native, "_cache_version") else native.__version__
+    _cache_env(monkeypatch, tmp_path / "control_cache")
+    put_cached_findings(seed_key, native._CATALOG_HASH, current_version, [], file_ext=".md")
+    assert finding_hits() == [], "control: an entry under the current key must be a hit and hide the finding"
+
+    _cache_env(monkeypatch, tmp_path / "cache")
+    put_cached_findings(seed_key, native._CATALOG_HASH, native.__version__, [], file_ext=".md")
+    assert finding_hits(), "the stale empty verdict must not hide the INVISIBLE_TEXT finding"
 
 
 @pytest.mark.parametrize(
@@ -214,13 +230,22 @@ def test_session_isolation_routes_the_cache_to_the_isolated_folder(
     isolated = Path(os.environ["CPV_SCAN_CACHE_DIR"]).resolve()
 
     native.run_skillaudit_scan(plugin)
-    digest = native._content_hash(content)
+    # TRDD-78DSJXL7: the row is keyed by the path-bound key the scanner computes. Master has no
+    # _cache_key and keys rows by the bare content hash.
+    key_fn = getattr(native, "_cache_key", None)
+    digest = key_fn(native._content_hash(content), "README.md") if key_fn else native._content_hash(content)
 
     # Only the isolated database is opened. No real cache file is read or copied: cached rows hold
     # matched line text, which can include secrets.
     resolved = cpv_scan_cache._resolve_cache_path()
     assert resolved is not None, "the cache module must resolve a database path"
     assert resolved.resolve().parent == isolated, f"the cache resolves outside the isolated folder: {resolved}"
+    # The FIRST candidate must itself be inside the isolated folder and writable, so that a write-time
+    # fall-through to another candidate (the real user cache) cannot pass unseen.
+    first = cpv_scan_cache._candidate_paths()[0]
+    assert first.resolve().parent == isolated, f"the first cache candidate is outside the isolated folder: {first}"
+    assert os.access(first.parent, os.W_OK), f"the first cache candidate is not writable: {first}"
+    assert resolved == first, f"the resolver fell through from the first candidate {first} to {resolved}"
     conn = sqlite3.connect(str(resolved))
     try:
         rows = conn.execute("SELECT COUNT(*) FROM scan_cache WHERE content_hash = ?", (digest,)).fetchone()[0]

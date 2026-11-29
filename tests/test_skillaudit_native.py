@@ -94,14 +94,24 @@ class TestSkillAuditNativeModule:
             "binascii",
             "hashlib",
             "json",
-            # ``os`` added in task #384 (Agent B1) — pure stdlib,
-            # used only for env-var resolution
-            # (``CPV_SKILLAUDIT_PARALLEL`` escape hatch +
-            # ``CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT`` worker bootstrap).
-            # No network, no subprocess, no filesystem mutation —
-            # iron rule preserved.
+            # ``os`` added in task #384 (Agent B1) — pure stdlib, used for
+            # env-var resolution (``CPV_SKILLAUDIT_PARALLEL`` escape hatch,
+            # ``CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT`` worker bootstrap, the verdict
+            # switches folded into the scan-cache key) and, since TRDD-PSPT83M8,
+            # for ``_scanner_code_hash``, which walks and READS CPV's own
+            # ``scripts/`` folder to hash the scanner code. No network, no
+            # subprocess, no writes — iron rule preserved.
             "os",
             "re",
+            # ``sys`` added for TRDD-PSPT83M8 — pure stdlib, no I/O: ``_scanner_code_hash``
+            # folds ``sys.version_info``'s minor version into the scan-cache key so a
+            # verdict cached under another Python minor is not reused. No network, no
+            # subprocess, no filesystem access — iron rule preserved.
+            "sys",
+            # ``threading`` added for TRDD-PSPT83M8 — pure stdlib, no I/O: a lock so the
+            # scanner-code hash is computed once per process. No network, no subprocess,
+            # no filesystem access — iron rule preserved.
+            "threading",
             "unicodedata",
             "collections.abc",
             "dataclasses",

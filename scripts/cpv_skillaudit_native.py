@@ -308,6 +308,72 @@ def _cache_version() -> str:
     return f"{__version__}+{_SCANNER_CODE_HASH}"
 
 
+# TRDD-78DSJXL7: the only suffixes whose cached verdict is shown, by a static audit of call names over 14 modules and
+# a runtime differential over the allowlisted suffixes (not a proof), to read nothing but the file content, its
+# relative path and the switches in _VERDICT_ENV_NAMES. The audit found no module on the path of scan_content for
+# these suffixes (the markdown, json, yaml, python, typescript, rust and html classifiers, cpv_surface_class,
+# cpv_tool_permission_match and the secondary detectors in this module) that opens, lists or stats a file, reads the
+# working directory or reads an environment variable. A suffix is left OUT, and its files are scanned every time,
+# when its classifier reads other files of the tree: the shell suffixes and every suffix with no classifier
+# (a shebang can select the shell classifier, whose persistence check reads the launched sibling file).
+_CACHEABLE_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".md",
+        ".markdown",
+        ".json",
+        ".jsonc",
+        ".yml",
+        ".yaml",
+        ".py",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".rs",
+        ".html",
+        ".htm",
+    }
+)
+
+# Environment switches that select the code path of a scan (sorted). Their values are part of the key so that
+# a verdict cached under one setting is not served under another (TRDD-ISB91WHM: gating runs trust cached
+# verdicts). CPV_RE2_DISABLE selects the RE2 pre-filter or the plain ``re`` fallback; CPV_BINARY_SCAN selects
+# whether binary files are scanned.
+_VERDICT_ENV_NAMES: tuple[str, ...] = ("CPV_BINARY_SCAN", "CPV_RE2_DISABLE")
+
+
+def _cache_key(content_hash: str, rel_path: str, *, binary: bool = False, abs_path: str | None = None) -> str | None:
+    """Return the scan-cache content key, or ``None`` when the file must not be cached.
+
+    TRDD-78DSJXL7: the verdict of ``scan_content`` depends on the PATH as well as the bytes
+    (``_is_documentation_only_path``, ``cpv_surface_class``, the extension dispatch, the test-file
+    and ignore-file carve-outs). A key made of the bytes alone let a file receive the cached verdict of
+    another path with the same bytes, for example a README.md and a SKILL.md, depending on scan order.
+    The key is the sha256 of the content hash, ``rel_path`` exactly as ``scan_content`` receives it (never
+    normalised: a backslash is a legal file-name character on POSIX and the classifiers see the raw string),
+    ``abs_path`` when the caller passes it, and the sorted ``name=value`` pairs of ``_VERDICT_ENV_NAMES``,
+    joined with NUL, which none of them contains, so no two part lists collide.
+
+    The caller passes ``abs_path`` (``str(file_path.absolute())``, symlinks not followed, ``..`` not collapsed)
+    when ``rel_path`` is not relative to a known plugin root: then ``rel_path`` can be a bare file name, and
+    two different files, a symlink and its target, or two spellings of one path, must not share a key.
+
+    Returns ``None`` for a text file whose suffix is not in ``_CACHEABLE_SUFFIXES``: its verdict can depend on
+    the content of other files, which no key built from this file can capture. A binary file
+    (``binary=True``) is read by the binary scanner alone and is keyed by bytes and path.
+    """
+    rel = rel_path
+    if not binary and Path(rel).suffix.lower() not in _CACHEABLE_SUFFIXES:
+        return None
+    parts = [content_hash, rel]
+    if abs_path is not None:
+        parts.append(abs_path)
+    parts.extend(f"{name}={os.environ.get(name, '')}" for name in _VERDICT_ENV_NAMES)
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
+
+
 # Lazy imports of the 3 opt-in helper modules. Each import is wrapped
 # in its own try/except so a missing module disables ONLY that feature
 # rather than cascading. Tests can monkeypatch the resolver functions
@@ -4666,9 +4732,16 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
     plugin_root_str = os.environ.get(_WORKER_ENV_PLUGIN_ROOT)
     plugin_root = Path(plugin_root_str) if plugin_root_str else file_path.parent
 
+    # TRDD-78DSJXL7: the path the cache key carries. A path relative to a KNOWN plugin root is the key path as it is.
+    # When no root is known (the env var is absent, the root falls back to the file's own folder and ``rel`` would be a
+    # bare file name) or ``relative_to`` fails, the key carries ``rel`` (the string the classifier receives) AND
+    # ``str(file_path.absolute())`` (symlinks not followed, ``..`` not collapsed): two files in different folders, a
+    # symlink and its target, or two spellings of one path must not share a key.
     rel = str(file_path)
+    rel_is_root_relative = False
     try:
         rel = str(file_path.relative_to(plugin_root))
+        rel_is_root_relative = bool(plugin_root_str)
     except ValueError:
         pass
 
@@ -4688,9 +4761,9 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
             is_bin = False
         if is_bin:
             # v2.106.0 (audit MINOR #6): binary findings now (a) go through
-            # the result cache like the text path, keyed on the RAW BYTES
-            # with a ``binary:<suffix>`` ext tag so they re-anchor across
-            # directories and skip re-scanning unchanged binaries; and
+            # the result cache like the text path, keyed on the RAW BYTES bound
+            # to the relative path (TRDD-78DSJXL7) with a ``binary:<suffix>`` ext
+            # tag so they skip re-scanning unchanged binaries at the same path; and
             # (b) pass through a thin placeholder-suppression normaliser so
             # an extracted ``YOUR_API_KEY`` string-table match suppresses
             # like it would in the text path. There is no doc/code-fence
@@ -4701,11 +4774,23 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                 raw = b""
             bin_content_hash = hashlib.sha256(raw).hexdigest() if raw else ""
             bin_ext = "binary:" + Path(rel).suffix.lower()
+            # TRDD-78DSJXL7: the binary key is path-bound like the text key (see _cache_key).
             bin_cache_on = _cache_enabled()
-
-            if bin_cache_on and bin_content_hash and not _cache_deep_enabled() and _scan_cache_get is not None:
+            bin_key: str | None = None
+            if bin_cache_on and bin_content_hash:
                 try:
-                    bin_cached = _scan_cache_get(bin_content_hash, _CATALOG_HASH, _cache_version(), file_ext=bin_ext)
+                    bin_key = _cache_key(
+                        bin_content_hash,
+                        rel,
+                        binary=True,
+                        abs_path=None if rel_is_root_relative else str(file_path.absolute()),
+                    )
+                except Exception:  # pragma: no cover — cache must never break a scan
+                    bin_key = None
+
+            if bin_key is not None and not _cache_deep_enabled() and _scan_cache_get is not None:
+                try:
+                    bin_cached = _scan_cache_get(bin_key, _CATALOG_HASH, _cache_version(), file_ext=bin_ext)
                 except Exception:  # pragma: no cover — cache must never break a scan
                     bin_cached = None
                 if bin_cached is not None:
@@ -4729,10 +4814,10 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                     f["file"] = rel
                     findings_bin.append(f)
 
-            if bin_cache_on and bin_content_hash and _scan_cache_put is not None:
+            if bin_key is not None and _scan_cache_put is not None:
                 try:
                     _scan_cache_put(
-                        bin_content_hash,
+                        bin_key,
                         _CATALOG_HASH,
                         _cache_version(),
                         findings_bin,
@@ -4772,8 +4857,9 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
         return [{"_skillaudit_sentinel": "scanned", "file": rel}]
 
     # v2.104.0 — cache GET. Hash the textual content (NOT the raw
-    # bytes — _content_hash already encodes utf-8) and look up against
-    # (content_hash, catalog_hash, engine_version, file_ext). CPV_SCAN_CACHE=0
+    # bytes — _content_hash already encodes utf-8), bind it to the relative path with _cache_key
+    # (TRDD-78DSJXL7) and look up against (path-bound key, catalog_hash, engine_version, file_ext).
+    # CPV_SCAN_CACHE=0
     # disables; CPV_SCAN_CACHE_DEEP=1 forces a miss but still writes
     # back so a release can pre-warm a fresh cache without an explicit
     # purge step.
@@ -4787,11 +4873,23 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
     # Path(rel).suffix.lower() matches the classifier's extension dispatch.
     content_hash = _content_hash(content)
     file_ext = Path(rel).suffix.lower()
+    # TRDD-78DSJXL7: the key binds the bytes to the relative path, because a file could otherwise receive the
+    # cached verdict of another path with the same bytes (README.md and SKILL.md score the same bytes differently).
+    # None means this file is never cached: its verdict can read other files of the tree. The key is computed
+    # only when the cache is on and under try/except, so a key failure can never break a scan.
     cache_on = _cache_enabled()
-    if cache_on and not _cache_deep_enabled() and _scan_cache_get is not None:
+    cache_key: str | None = None
+    if cache_on:
+        try:
+            cache_key = _cache_key(
+                content_hash, rel, abs_path=None if rel_is_root_relative else str(file_path.absolute())
+            )
+        except Exception:  # pragma: no cover — cache must never break a scan
+            cache_key = None
+    if cache_key is not None and not _cache_deep_enabled() and _scan_cache_get is not None:
         try:
             # TRDD-PSPT83M8: the key carries the scanner-code hash, so a verdict cached by other scanner code misses.
-            cached = _scan_cache_get(content_hash, _CATALOG_HASH, _cache_version(), file_ext=file_ext)
+            cached = _scan_cache_get(cache_key, _CATALOG_HASH, _cache_version(), file_ext=file_ext)
         except Exception:  # pragma: no cover — cache must never break a scan
             cached = None
         if cached is not None:
@@ -4799,10 +4897,10 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
             for f in cached:
                 if isinstance(f, dict):
                     # Re-anchor file path — the cache key is
-                    # (content, catalog, version, extension), NOT the
-                    # full path, so the same bytes + same extension
-                    # scanned at a different directory still hits. The
-                    # cached entry must reflect THIS scan's file location.
+                    # (content+path, catalog, version, extension). The path is
+                    # inside the key (TRDD-78DSJXL7), so a hit is always this same
+                    # relative path. Re-anchoring still maps the entry to THIS
+                    # scan's plugin root, which may sit at another directory.
                     f["file"] = rel
                     findings_cached.append(f)
             if findings_cached:
@@ -4816,17 +4914,17 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
     # v2.104.0 — cache PUT (always, including in DEEP mode, so an
     # explicit re-warm pass populates the cache). We persist the
     # findings stripped of the per-scan "file" key — the key is
-    # (content, catalog, version, extension), file paths get re-anchored
-    # on GET above. file_ext keeps two same-content/different-extension
+    # (path-bound content key, catalog, version, extension); the file path is
+    # re-anchored on GET above. file_ext keeps two same-content/different-extension
     # scans in separate rows (no overwrite, no cross-extension collision).
-    if cache_on and _scan_cache_put is not None:
+    if cache_key is not None and _scan_cache_put is not None:
         try:
             to_cache: list[dict[str, Any]] = []
             for f in findings:
                 # shallow copy minus the file path
                 f_copy = {k: v for k, v in f.items() if k != "file"}
                 to_cache.append(f_copy)
-            _scan_cache_put(content_hash, _CATALOG_HASH, _cache_version(), to_cache, file_ext=file_ext)
+            _scan_cache_put(cache_key, _CATALOG_HASH, _cache_version(), to_cache, file_ext=file_ext)
         except Exception:  # pragma: no cover — cache must never break a scan
             pass
 

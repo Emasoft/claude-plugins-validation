@@ -19,6 +19,10 @@ own classifier's verdict (cross-extension collision → FP or FN).
 Callers that don't care about extension-sensitivity (or scan
 extensionless content) pass ``file_ext=""`` and share one bucket.
 
+``content_hash`` is whatever content key the caller supplies. The skillaudit scanner passes a path-bound
+key (sha256 of the file content hash, the relative path and the verdict switches; TRDD-78DSJXL7), so a
+file never receives the entry of another path with the same bytes.
+
 Storage location is resolved by walking a 5-step priority chain (first
 writable wins); see :func:`_resolve_cache_path`. When NO candidate is
 writable, the module degrades gracefully: every ``get`` returns ``None``,

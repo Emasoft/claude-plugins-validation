@@ -149,10 +149,11 @@ specs live in `scan-cache.md` and `binary-scanning.md`.
 Repeat runs of `validate_plugin` against the same source tree do not
 need to re-scan files that have not changed. The v2.104.0 content-hash
 cache (`scripts/cpv_scan_cache.py`) skips the entire SkillAudit
-pipeline for any file whose `(SHA-256, catalog_hash, scanner_version)`
+pipeline for any file whose `(SHA-256 of content and path, catalog_hash, scanner_version)`
 tuple is already on disk. Expected effect on the CPV repo: a warm
 second run drops from ~17 s to < 0.5 s — roughly a 50× speedup on
-top of the v2.103.0 parallelism win.
+top of the v2.103.0 parallelism win (measured at v2.104.0, not re-measured
+since shell and unclassified files stopped being cached).
 
 Storage path is resolved via a 5-level fallback chain (CLI flag →
 `CPV_SCAN_CACHE_DIR` env → `XDG_CACHE_HOME` → `~/.cache/cpv/scan-cache/`
@@ -165,7 +166,7 @@ is correctness-safe rather than just a performance hack:
 
 | Key | Invalidates when… | Why required |
 |---|---|---|
-| `content_hash` | file bytes change | same file, different content → different result |
+| `content_hash` | file bytes or relative path change | same file, different content → different result; the same bytes at another path (README.md vs SKILL.md) → different verdict (TRDD-78DSJXL7) |
 | `catalog_hash` | `scripts/rules/skillaudit_patterns.json` changes | new patterns → must re-scan |
 | `scanner_version` | `cpv_skillaudit_native` semver bumps | logic change (e.g. new context classifier) → must re-scan |
 
