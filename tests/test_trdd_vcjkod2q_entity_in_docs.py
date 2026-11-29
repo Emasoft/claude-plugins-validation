@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 import cpv_skillaudit_native as native  # noqa: E402
+from cpv_validation_common import EXIT_CRITICAL, EXIT_MAJOR, EXIT_MINOR, EXIT_NIT
 
 RULE = "INVISIBLE_TEXT"
 BS = "\\"  # one backslash: the backslash-u spelling is TRDD-FMTALCP3 territory, not touched here
@@ -163,12 +165,17 @@ def _run_strict_gate(monkeypatch, capsys, plugin_root: Path) -> tuple[int, dict]
     return code, json.loads(capsys.readouterr().out)
 
 
+_SKILLAUDIT_RULE_RE = re.compile(r"\[skillaudit:\S+ ([A-Za-z0-9_]+)\]")
+
+
 def _invisible_rows(data: dict) -> list[dict]:
-    return [
-        r
-        for r in data["results"]
-        if "INVISIBLE_TEXT" in r["message"] and r["level"] in ("CRITICAL", "MAJOR", "MINOR", "NIT")
-    ]
+    """Blocking-level rows whose skillaudit rule id is exactly INVISIBLE_TEXT (not rows that only mention it)."""
+    rows = []
+    for r in data["results"]:
+        m = _SKILLAUDIT_RULE_RE.search(r["message"])
+        if m and m.group(1) == "INVISIBLE_TEXT" and r["level"] in ("CRITICAL", "MAJOR", "MINOR", "NIT"):
+            rows.append(r)
+    return rows
 
 
 def _add_ci_canon_files(root: Path) -> None:
@@ -185,22 +192,35 @@ def _add_ci_canon_files(root: Path) -> None:
     )
 
 
-def test_readme_prose_entity_blocks_strict_gate_and_inline_code_does_not(tmp_path, monkeypatch, capsys) -> None:
-    """TRDD-VCJKOD2Q end to end: the inline-code control passes --strict; the same plugin with the entity in README prose fails it, and every blocking row it has is an INVISIBLE_TEXT row."""
+_STRICT_EXIT = {"CRITICAL": EXIT_CRITICAL, "MAJOR": EXIT_MAJOR, "MINOR": EXIT_MINOR, "NIT": EXIT_NIT}
+
+
+@pytest.mark.parametrize("bad_line", ["Use {} here", "Hello{}world"], ids=["spaced", "glued"])
+def test_readme_prose_entity_blocks_strict_gate_and_inline_code_does_not(
+    bad_line, tmp_path, monkeypatch, capsys
+) -> None:
+    """TRDD-VCJKOD2Q end to end: the inline-code control passes --strict; the same plugin with the entity in README prose fails it with the exit code of its INVISIBLE_TEXT rows, which are its only blocking rows and sit on the README entity line."""
     blocking_levels = ("CRITICAL", "MAJOR", "MINOR", "NIT")
-    # The control runs first, so no state a first run leaves in this process can make its clean result vacuous.
+    # Ordering only: the control runs before the bad plugin, so the bad run cannot leave state that empties the control's result; earlier tests in this process still run before both.
     good = _build_plugin(tmp_path, "vcjk-gate-ctl", f"Use `{DEC}` here")
     _add_ci_canon_files(good)
     ctl_code, ctl = _run_strict_gate(monkeypatch, capsys, good)
     assert _invisible_rows(ctl) == [], _invisible_rows(ctl)
     # The fixture must pass --strict on its own, or the bad plugin's verdict says nothing about the entity.
     assert ctl_code == 0, (ctl_code, [r for r in ctl["results"] if r["level"] in blocking_levels])
-    # The two plugins differ only in their name and in the backticks around the entity.
-    bad = _build_plugin(tmp_path, "vcjk-gate-bad", f"Use {DEC} here")
+    # The two plugins differ only in their name and in the README line around the entity.
+    bad = _build_plugin(tmp_path, "vcjk-gate-bad", bad_line.format(DEC))
     _add_ci_canon_files(bad)
+    entity_line = next(
+        i for i, text in enumerate((bad / "README.md").read_text(encoding="utf-8").splitlines(), 1) if DEC in text
+    )
     code, data = _run_strict_gate(monkeypatch, capsys, bad)
     rows = _invisible_rows(data)
     assert rows, f"INVISIBLE_TEXT never reached the plugin gate; counts={data['counts']}"
-    assert code != 0, f"a prose entity in README must turn --strict red; got {code}"
+    # Every INVISIBLE_TEXT row is the README entity line.
+    assert all(Path(r["file"]).name == "README.md" and r["line"] == entity_line for r in rows), rows
     # No other rule may explain the verdict: the blocking rows are exactly the INVISIBLE_TEXT rows.
     assert [r for r in data["results"] if r["level"] in blocking_levels] == rows, data["results"]
+    # The exit code is the one --strict gives for the most severe of those rows.
+    highest = next(level for level in blocking_levels if any(r["level"] == level for r in rows))
+    assert code == _STRICT_EXIT[highest], (code, highest)
