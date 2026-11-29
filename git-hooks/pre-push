@@ -586,6 +586,214 @@ def _configured_remote_name(repo_root: Path, remote: str, url: str) -> str | Non
     return by_url
 
 
+# ---------------------------------------------------------------------------
+# Version-bump check helpers (TRDD-1J20UUBT)
+# ---------------------------------------------------------------------------
+
+# semver 2.0.0: no leading zeros in numeric parts, dot-separated pre-release identifiers, optional
+# build metadata (ignored for precedence). ASCII digits only ([0-9], never \d).
+_SEMVER_IDENT = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_SEMVER = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    rf"(?:-({_SEMVER_IDENT}(?:\.{_SEMVER_IDENT})*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+# (major, minor, patch, (1, ()) for a release | (0, identifiers) for a pre-release): plain tuple order is semver
+# precedence (a release outranks its pre-releases; numeric identifiers rank below alphanumeric ones; a shorter
+# identifier list ranks below a longer one with the same prefix).
+SemverKey = tuple[int, int, int, tuple[int, tuple[tuple[int, int, str], ...]]]
+
+
+def _semver_key(version: str) -> SemverKey | None:
+    """Sort key of a semver 2.0.0 version string, or None when it is not valid semver (no "v" prefix, no padding)."""
+    match = _SEMVER.fullmatch(version)
+    if match is None:
+        return None
+    pre = match.group(4)
+    pre_key: tuple[int, tuple[tuple[int, int, str], ...]]
+    if pre is None:
+        pre_key = (1, ())
+    else:
+        pre_key = (0, tuple((0, int(ident), "") if ident.isdigit() else (1, 0, ident) for ident in pre.split(".")))
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)), pre_key)
+
+
+def _is_prerelease(key: SemverKey) -> bool:
+    return key[3][0] == 0
+
+
+def _git_run(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run a local git command; None when it cannot be run or times out (the caller must fail closed)."""
+    try:
+        return subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _remote_release_tags(repo_root: Path, remote: str) -> list[tuple[str, SemverKey]] | None:
+    """The v<semver> release tags the REMOTE itself reports (name, key), or None when it cannot be read.
+
+    Same non-interactive policy as _ls_remote_default_branch (stdin /dev/null, no terminal prompt, ssh
+    BatchMode unless the user configured their own ssh command, detached session), bounded to 30 s. A failure
+    is None, never an empty list: "no tags" must come from a remote that answered.
+    """
+    if not remote or remote == "<unknown>" or remote.startswith("-"):
+        return None
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
+        cfg = _git_run(repo_root, ["config", "--get", "core.sshCommand"])
+        if cfg is None:
+            return None
+        if not cfg.stdout.strip():
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=5"
+    try:
+        r = subprocess.run(
+            ["git", "ls-remote", "--tags", "--refs", "--end-of-options", remote, "refs/tags/v*"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    tags: list[tuple[str, SemverKey]] = []
+    for line in r.stdout.splitlines():
+        _sha, _tab, refname = line.partition("\t")
+        if not refname.startswith("refs/tags/v"):
+            continue
+        name = refname[len("refs/tags/") :]
+        key = _semver_key(name[1:])
+        if key is not None:
+            tags.append((name, key))
+    return tags
+
+
+# A bump problem: (headline, detail lines). None means the check passed.
+BumpProblem = tuple[str, list[str]]
+
+
+def _bump_problem(
+    repo_root: Path, remote: str, branch: str, remote_sha: str, local_version: str, local_key: SemverKey
+) -> BumpProblem | None:
+    """Strict bump check against the remote branch counterpart: the remote tip named on the stdin line.
+
+    WHY the stdin sha and not a tracking ref (TRDD-1J20UUBT F4): the sha is the remote current value advertised at
+    push time, so it is never stale and needs no network call; a tracking ref can lag behind the remote or be
+    absent. Every failure to read the counterpart BLOCKS (F3): an unreadable remote version is never a first push.
+    """
+    ref = f"{remote}/{branch}"
+    if not _HEX_SHA.fullmatch(remote_sha):
+        return (f"the remote tip of {ref} is not a full object id", [f"Tip on the push line: {remote_sha!r}"])
+    known = _git_run(repo_root, ["cat-file", "-e", "--end-of-options", f"{remote_sha}^{{commit}}"])
+    if known is None or known.returncode != 0:
+        return (
+            f"the remote tip of {ref} ({remote_sha[:12]}) is not in this clone",
+            [f"Run: git fetch {remote}", "Then run the release again."],
+        )
+    # No `--end-of-options` on `git show`: on a git that lacks it the call would fail and a failed show would read
+    # as "no remote plugin.json" (fail-OPEN). remote_sha is full lowercase hex here, so it cannot look like an option.
+    shown = _git_run(repo_root, ["show", f"{remote_sha}:.claude-plugin/plugin.json"])
+    # Blocks on purpose: a remote branch existing WITHOUT .claude-plugin/plugin.json is not a first push (CPV own
+    # repo always carries one), so it is never waved through as "no remote version".
+    no_plugin = (
+        f"{ref} has no readable .claude-plugin/plugin.json at its tip",
+        ["A release branch always carries one."],
+    )
+    if shown is None or shown.returncode != 0:
+        return no_plugin
+    try:
+        data = json.loads(shown.stdout)
+    except ValueError:
+        return no_plugin
+    remote_version = data.get("version") if isinstance(data, dict) else None
+    remote_key = _semver_key(remote_version) if isinstance(remote_version, str) else None
+    if remote_version is None or remote_key is None:
+        return (f"the version of {ref} is not valid semver", [f"{ref}: {remote_version!r}"])
+    if local_key > remote_key:
+        cprint(f"{GREEN}Version bump OK: {remote_version} → {local_version} (via {ref}){NC}")
+        return None
+    return (
+        "Version not bumped!",
+        [
+            f"Local: {local_version}  {ref}: {remote_version}",
+            # WHY explicit: a resumed/re-run publish that adds a NEW commit while the version equals the
+            # already-released one is refused (fail closed); a LOWER version is a downgrade.
+            "A new commit on an already-released version is refused: bump the version again."
+            if local_key == remote_key
+            else "A LOWER version than the remote is a downgrade, refused: bump the version again.",
+        ],
+    )
+
+
+def _first_push_problem(
+    repo_root: Path,
+    remote: str,
+    branch: str,
+    local_version: str,
+    local_key: SemverKey,
+    tag_refs: list[str],
+) -> BumpProblem | None:
+    """Bump check for a NEW remote branch (remote sha all zeros): compare with the release tags the remote reports.
+
+    WHY (TRDD-1J20UUBT F3): a new branch has no counterpart, and "nothing to compare with" used to pass. Now the
+    version must beat the highest release tag of its MAJOR.MINOR line, or (a new line) the highest release tag
+    overall, pre-releases excluded; a version equal to any tag blocks. Tags in THIS push are excluded (publish.py
+    pushes the branch together with its own new release tag). Only a remote that answered with NO v<semver> tag
+    is a first release; an unreadable remote blocks.
+    """
+    ref = f"{remote}/{branch}"
+    tags = _remote_release_tags(repo_root, remote)
+    if tags is None:
+        return (
+            "cannot read the remote tags",
+            [f"git ls-remote --tags {remote} failed: fetch or retry, a new branch is never judged blind."],
+        )
+    prior = [(name, key) for name, key in tags if name not in tag_refs]
+    for name, key in prior:
+        if key == local_key:
+            return (
+                "Version not bumped!",
+                [
+                    f"Local: {local_version}  remote tag {name}: same version",
+                    "A released version is refused: bump the version again.",
+                ],
+            )
+    same_line = [(name, key) for name, key in prior if key[:2] == local_key[:2]]
+    if same_line:
+        scope, scope_name = same_line, f"the {local_key[0]}.{local_key[1]} line"
+    else:
+        scope, scope_name = [(n, k) for n, k in prior if not _is_prerelease(k)], "all release tags"
+    if not scope:
+        cprint(
+            f"{GREEN}Version: {local_version} (new branch {ref}; the remote has no release tag: treated as a first release){NC}"
+        )
+        return None
+    top_name, top_key = max(scope, key=lambda item: item[1])
+    if local_key <= top_key:
+        return (
+            "Version not bumped!",
+            [
+                f"Local: {local_version}  highest remote tag of {scope_name}: {top_name}",
+                "A new branch must carry a version above the released ones: bump the version again.",
+            ],
+        )
+    cprint(f"{GREEN}Version bump OK: {top_name} → {local_version} (new branch {ref}, vs {scope_name}){NC}")
+    return None
+
+
 def _run_feature_secret_gate(
     repo_root: Path,
     feature_refs: list[Push],
@@ -865,97 +1073,77 @@ def main() -> int:
     cprint(f"{BLUE}Checking version bump...{NC}")
 
     local_version = extract_version(repo_root / ".claude-plugin" / "plugin.json")
-    if local_version:
-        # WHY two independent `if`s (not if/else): publish.py's real push is ONE
-        # atomic `git push --atomic <remote> HEAD <tag>...`, i.e. a branch line AND
-        # tag lines together. A push that carries tags must never skip the
-        # tag-name check because a branch line is present, and a push that carries a
-        # branch must never skip the strict-bump check because a tag line is present.
-        if tag_refs:
-            # For tag pushes: every pushed tag must name THIS version. A release
-            # legitimately pushes TWO tags:
-            #   v<version>                  — the human-facing release tag
-            #   <plugin-name>--v<version>   — the DEPENDENCY-RESOLUTION tag that
-            #                                 Claude Code resolves a
-            #                                 version-constrained dependency
-            #                                 against (it IGNORES the plain tag).
-            # Both are pushed in one atomic push, so the guard must accept both.
-            # It stays strict: a tag naming any OTHER version, or any other shape,
-            # is still blocked — this widens the allowlist, it does not disable it.
-            expected_tag = f"v{local_version}"
-            allowed = {expected_tag}
-            plugin_name = extract_name(repo_root / ".claude-plugin" / "plugin.json")
-            if plugin_name:
-                allowed.add(f"{plugin_name}--v{local_version}")
-            mismatched = [t for t in tag_refs if t not in allowed]
-            if mismatched:
-                cprint(f"{RED}========================================{NC}")
-                cprint(f"{RED}  BLOCKED: Tag name does not match plugin version!{NC}")
-                cprint(f"{RED}  Pushed tag(s): {', '.join(mismatched)}{NC}")
-                cprint(f"{RED}  Expected one of: {', '.join(sorted(allowed))}{NC}")
-                cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
-                cprint(f"{RED}========================================{NC}")
-                return 1
-            cprint(f"{GREEN}Tag(s) match local version: {', '.join(sorted(tag_refs))}{NC}")
-        if branch_refs:
-            # For branch pushes: local version must be strictly greater than remote.
-            # The default branch was resolved for the REMOTE BEING PUSHED TO
-            # (default_branch above: refs/remotes/<remote>/HEAD, else ls-remote),
-            # never a hardcoded `origin` -- a push to `upstream` must be compared
-            # with upstream's branch, or the bump check reads the wrong remote (or
-            # none at all and reports "first push"). main/master stay as fallbacks
-            # (audit finding v2.12.27 MAJOR #5).
-            candidate_refs: list[str] = []
-            if default_branch:
-                candidate_refs.append(f"{remote}/{default_branch}")
-            for fallback in (f"{remote}/main", f"{remote}/master"):
-                if fallback not in candidate_refs:
-                    candidate_refs.append(fallback)
-            remote_version: str | None = None
-            matched_ref: str | None = None
-            for ref in candidate_refs:
-                # No `--end-of-options` on `git show`: on a git that lacks it the call would
-                # fail and a failed show reads as "no remote plugin.json" (a fail-OPEN "first
-                # push"). Refuse an option-looking ref here instead.
-                if ref.startswith("-"):
-                    continue
-                try:
-                    remote_result = subprocess.run(
-                        ["git", "show", f"{ref}:.claude-plugin/plugin.json"],
-                        capture_output=True,
-                        text=True,
-                        cwd=str(repo_root),
-                        timeout=10,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    continue
-                if remote_result.returncode == 0 and remote_result.stdout:
-                    try:
-                        rv = json.loads(remote_result.stdout).get("version")
-                        if isinstance(rv, str):
-                            remote_version = rv
-                            matched_ref = ref
-                            break
-                    except json.JSONDecodeError:
-                        continue
+    # WHY this blocks (TRDD-1J20UUBT F1, F5): a missing, unreadable or non-semver local version used to print
+    # "skipping version check" and carry on, so removing the field disarmed the release gate. No usable version,
+    # no release.
+    local_key = _semver_key(local_version) if isinstance(local_version, str) else None
+    if local_key is None or not isinstance(local_version, str):
+        cprint(f"{RED}========================================{NC}")
+        if local_version is None:
+            cprint(f"{RED}  BLOCKED: local plugin.json version is missing or unreadable{NC}")
+        else:
+            cprint(f"{RED}  BLOCKED: local plugin.json version is not valid semver: {local_version!r}{NC}")
+        cprint(f"{RED}  Expected MAJOR.MINOR.PATCH with an optional -PRERELEASE.{NC}")
+        cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+        cprint(f"{RED}========================================{NC}")
+        return 1
 
-            if remote_version is None:
-                # No remote plugin.json on any candidate branch — first push.
-                cprint(f"{GREEN}Version: {local_version} (first push, no remote plugin.json){NC}")
-            elif local_version == remote_version:
-                cprint(f"{RED}========================================{NC}")
-                cprint(f"{RED}  BLOCKED: Version not bumped!{NC}")
-                cprint(f"{RED}  Local: {local_version}  {matched_ref}: {remote_version}{NC}")
-                # WHY explicit: a resumed/re-run publish that adds a NEW commit while the
-                # version equals the already-released one is refused (fail closed).
-                cprint(f"{RED}  A new commit on an already-released version is refused: bump the version again.{NC}")
-                cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
-                cprint(f"{RED}========================================{NC}")
-                return 1
-            else:
-                cprint(f"{GREEN}Version bump OK: {remote_version} → {local_version} (via {matched_ref}){NC}")
-    else:
-        cprint(f"{YELLOW}No local version found — skipping version check{NC}")
+    # WHY two independent `if`s (not if/else): publish.py real push is ONE
+    # atomic `git push --atomic <remote> HEAD <tag>...`, i.e. a branch line AND
+    # tag lines together. A push that carries tags must never skip the
+    # tag-name check because a branch line is present, and a push that carries a
+    # branch must never skip the strict-bump check because a tag line is present.
+    if tag_refs:
+        # For tag pushes: every pushed tag must name THIS version. A release
+        # legitimately pushes TWO tags:
+        #   v<version>                  — the human-facing release tag
+        #   <plugin-name>--v<version>   — the DEPENDENCY-RESOLUTION tag that
+        #                                 Claude Code resolves a
+        #                                 version-constrained dependency
+        #                                 against (it IGNORES the plain tag).
+        # Both are pushed in one atomic push, so the guard must accept both.
+        # It stays strict: a tag naming any OTHER version, or any other shape,
+        # is still blocked — this widens the allowlist, it does not disable it.
+        expected_tag = f"v{local_version}"
+        allowed = {expected_tag}
+        plugin_name = extract_name(repo_root / ".claude-plugin" / "plugin.json")
+        if plugin_name:
+            allowed.add(f"{plugin_name}--v{local_version}")
+        mismatched = [t for t in tag_refs if t not in allowed]
+        if mismatched:
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: Tag name does not match plugin version!{NC}")
+            cprint(f"{RED}  Pushed tag(s): {', '.join(mismatched)}{NC}")
+            cprint(f"{RED}  Expected one of: {', '.join(sorted(allowed))}{NC}")
+            cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
+        cprint(f"{GREEN}Tag(s) match local version: {', '.join(sorted(tag_refs))}{NC}")
+    # Strict bump, per RELEASE ref (default branch, main/master, unclassifiable heads refs), not per pushed
+    # branch: a feature ref riding in a mixed push has no release counterpart to compare with. The counterpart
+    # comes from the remote sha on the stdin line (see _bump_problem), never from a tracking ref or the default
+    # branch (F4). A "other" ref outside refs/heads/ (refs/for/*, refs/notes/*) gets no version comparison, as before.
+    for ref_kind, _ref_local_sha, ref_remote_sha, ref_name, _ref_local_branch in release_refs:
+        if ref_kind == "branch":
+            branch_name = ref_name
+        elif ref_kind == "other" and ref_name.startswith("refs/heads/"):
+            branch_name = ref_name[len("refs/heads/") :]
+        else:
+            continue
+        problem = (
+            _first_push_problem(repo_root, remote, branch_name, local_version, local_key, tag_refs)
+            if _is_zero_sha(ref_remote_sha)
+            else _bump_problem(repo_root, remote, branch_name, ref_remote_sha, local_version, local_key)
+        )
+        if problem is not None:
+            headline, details = problem
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: {headline}{NC}")
+            for detail in details:
+                cprint(f"{RED}  {detail}{NC}")
+            cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
 
     cprint("")
     cprint(f"{BLUE}Running full plugin validation...{NC}")

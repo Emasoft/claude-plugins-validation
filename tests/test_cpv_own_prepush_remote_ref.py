@@ -322,7 +322,8 @@ def test_version_gate_compares_against_the_pushed_remote_not_origin(tmp_path: Pa
         _stub_bin(tmp_path, publish_ancestor=True),
         "upstream",
         str(tmp_path / "upstream.git"),
-        _line("refs/heads/feat", head, "refs/heads/trunk"),
+        # the remote tip on the stdin line (not a tracking ref) is the counterpart; here it equals the local version
+        _line("refs/heads/feat", head, "refs/heads/trunk", head),
     )
     assert r.returncode != 0, r.stdout + r.stderr
     assert "Version not bumped" in r.stdout
@@ -1054,3 +1055,299 @@ def test_control_scan_base_for_a_new_branch_is_the_remote_tracking_tip(tmp_path:
     base = _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin")
     # ubs:ignore -- reviewed: base and t are git commit ids, not secrets (the name _secret_scan_base trips the rule)
     assert base == t
+
+
+# --- TRDD-1J20UUBT: the version-bump check must not fail open --------------------------------------
+# A release ref that already exists on the remote is compared with the remote tip named on its stdin
+# line (never a tracking ref); a NEW remote branch is compared with the release tags the REMOTE reports.
+# "red before the fix" tests fail on the old hook; "control" tests pass before and after.
+
+NO_VALIDATION = "Running full plugin validation"
+
+
+def _commit_plugin_json(repo: Path, version: str) -> str:
+    """Commit .claude-plugin/plugin.json at ``version`` (creating the folder when the base had none)."""
+    (repo / ".claude-plugin").mkdir(exist_ok=True)
+    return _bump_commit(repo, version)
+
+
+def _bump_run(repo: Path, tmp_path: Path, *lines: str) -> subprocess.CompletedProcess[str]:
+    return _run(repo, _stub_bin(tmp_path, publish_ancestor=True), "upstream", str(tmp_path / "upstream.git"), *lines)
+
+
+def _remote_tag(tmp_path: Path, tag: str, sha: str) -> None:
+    """Tag ``sha`` in the fixture bare remote (git ls-remote reads a bare path offline)."""
+    _git(tmp_path / "upstream.git", "tag", tag, sha)
+
+
+def _expect_bump_block(r: subprocess.CompletedProcess[str], text: str) -> None:
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert text in r.stdout, r.stdout
+    assert NO_VALIDATION not in r.stdout, "the bump check must block before validation runs"
+
+
+def _expect_bump_pass(r: subprocess.CompletedProcess[str]) -> None:
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "PASSED" in r.stdout
+
+
+def _counterpart_push(tmp_path: Path, remote_version: str, local_version: str) -> subprocess.CompletedProcess[str]:
+    """Release push of trunk: the remote tip (stdin) carries ``remote_version``, the pushed commit ``local_version``."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version=remote_version)
+    new = old if local_version == remote_version else _bump_commit(repo, local_version)
+    _stub_validate(repo)
+    return _bump_run(repo, tmp_path, *_publish_shape("trunk", new, old, f"v{local_version}"))
+
+
+@pytest.mark.parametrize(
+    ("plugin_json", "expected"),
+    [
+        (None, "missing or unreadable"),
+        ("{not json", "missing or unreadable"),
+        ('{"name": "demo"}', "missing or unreadable"),
+        ('{"name": "demo", "version": 5}', "not valid semver"),
+        ('{"name": "demo", "version": "1.0"}', "not valid semver"),
+    ],
+    ids=["no-file", "bad-json", "no-version-key", "non-string-version", "not-semver"],
+)
+def test_missing_or_invalid_local_version_blocks(tmp_path: Path, plugin_json: str | None, expected: str) -> None:
+    """F1/F5, red before the fix: the old hook printed "skipping version check" and let the push through."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    _stub_validate(repo)
+    target = repo / ".claude-plugin" / "plugin.json"
+    if plugin_json is None:
+        target.unlink()
+    else:
+        target.write_text(plugin_json + "\n")
+    r = _bump_run(repo, tmp_path, *_publish_shape("trunk", old, old, "v1.0.0"))
+    _expect_bump_block(r, expected)
+    assert "skipping version check" not in r.stdout
+
+
+def test_local_version_lower_than_the_remote_blocks(tmp_path: Path) -> None:
+    """F2, red before the fix: only equality blocked, so a downgrade passed as "Version bump OK"."""
+    r = _counterpart_push(tmp_path, "1.0.1", "1.0.0")
+    _expect_bump_block(r, "Version not bumped")
+    assert "Local: 1.0.0  upstream/trunk: 1.0.1" in r.stdout
+    assert "Version bump OK" not in r.stdout
+
+
+def test_local_version_equal_to_the_remote_blocks(tmp_path: Path) -> None:
+    """Control: an equal version was already blocked."""
+    r = _counterpart_push(tmp_path, "1.0.0", "1.0.0")
+    _expect_bump_block(r, "Version not bumped")
+    assert "Local: 1.0.0  upstream/trunk: 1.0.0" in r.stdout
+
+
+def test_local_version_greater_than_the_remote_passes(tmp_path: Path) -> None:
+    """Control: a strictly greater version clears the bump check."""
+    r = _counterpart_push(tmp_path, "1.0.0", "1.1.0")
+    _expect_bump_pass(r)
+    assert "Version bump OK: 1.0.0 → 1.1.0 (via upstream/trunk)" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("remote_version", "local_version", "ok"),
+    [
+        ("5.9.9", "5.10.0", True),
+        ("5.10.0", "5.9.9", False),
+        ("1.0.0", "1.0.0-rc1", False),
+        ("1.0.0-rc1", "1.0.0", True),
+        ("1.0.0+build1", "1.0.0+build2", False),
+    ],
+)
+def test_versions_are_compared_as_semver_not_as_strings(
+    tmp_path: Path, remote_version: str, local_version: str, ok: bool
+) -> None:
+    """F5: numeric parts compare numerically, a release beats its pre-release, build metadata is ignored.
+
+    red before the fix: 5.10.0 -> 5.9.9, 1.0.0 -> 1.0.0-rc1 and a build-metadata-only change passed (string inequality).
+    """
+    r = _counterpart_push(tmp_path, remote_version, local_version)
+    if ok:
+        _expect_bump_pass(r)
+    else:
+        _expect_bump_block(r, "Version not bumped")
+
+
+def test_remote_tip_missing_from_this_clone_blocks_with_fetch_first(tmp_path: Path) -> None:
+    """F4, red before the fix: the old hook compared with a (stale) tracking ref and ignored the stdin remote sha."""
+    repo, _old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    _stub_validate(repo)
+    r = _bump_run(repo, tmp_path, *_publish_shape("trunk", new, "a" * 40, "v1.0.1"))
+    _expect_bump_block(r, "not in this clone")
+    assert "git fetch upstream" in r.stdout
+
+
+def test_remote_tip_that_is_not_a_full_object_id_blocks(tmp_path: Path) -> None:
+    """A malformed remote sha is never a basis for a bump comparison."""
+    repo, _old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    _stub_validate(repo)
+    r = _bump_run(repo, tmp_path, _line("HEAD", new, "refs/heads/trunk", "zzzz"))
+    _expect_bump_block(r, "not a full object id")
+
+
+def test_remote_branch_without_plugin_json_blocks(tmp_path: Path) -> None:
+    """F3, red before the fix: a remote branch lacking plugin.json counted as a "first push".
+
+    Blocks on purpose: CPV own repo always carries .claude-plugin/plugin.json, so a release branch without it is
+    not a first push.
+    """
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True)
+    new = _commit_plugin_json(repo, "1.0.0")
+    _stub_validate(repo)
+    r = _bump_run(repo, tmp_path, *_publish_shape("trunk", new, old, "v1.0.0"))
+    _expect_bump_block(r, "no readable .claude-plugin/plugin.json")
+
+
+def test_heads_ref_of_kind_other_is_compared_and_named_without_the_refs_heads_prefix(tmp_path: Path) -> None:
+    """A detached HEAD pushed to refs/heads/trunk is an "other" ref; it still gets the strict comparison."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.1")
+    new = _bump_commit(repo, "1.0.0")
+    _stub_validate(repo)
+    _git(repo, "checkout", "-q", "--detach")
+    r = _bump_run(repo, tmp_path, _line("HEAD", new, "refs/heads/trunk", old))
+    _expect_bump_block(r, "Version not bumped")
+    assert "Local: 1.0.0  upstream/trunk: 1.0.1" in r.stdout
+
+
+def _first_push(
+    tmp_path: Path,
+    local_version: str,
+    remote_tags: list[str],
+    *,
+    local_tags: tuple[str, ...] = (),
+    push_tag: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """First push of a NEW remote branch (zero remote sha) of the default branch `master`.
+
+    The base has no plugin.json, so a tracking-ref comparison finds nothing (the old fail-open). ``remote_tags``
+    exist ONLY in the bare remote; ``local_tags`` only in the clone.
+    """
+    repo, base = _make_repo(tmp_path, "upstream", "master", set_head=True)
+    for tag in remote_tags:
+        _remote_tag(tmp_path, tag, base)
+    new = _commit_plugin_json(repo, local_version)
+    for tag in local_tags:
+        _git(repo, "tag", tag, new)
+    _stub_validate(repo)
+    lines = [_line("HEAD", new, "refs/heads/master")]
+    if push_tag:
+        # publish.py creates the release tag locally before the atomic push
+        _git(repo, "tag", f"v{local_version}", new)
+        lines.append(_line(f"refs/tags/v{local_version}", new, f"refs/tags/v{local_version}"))
+    return _bump_run(repo, tmp_path, *lines), repo
+
+
+@pytest.mark.parametrize(("local_version", "ok"), [("5.22.2", True), ("5.22.1", False), ("5.22.0", False)])
+def test_first_push_on_a_line_with_a_release_tag_needs_a_strictly_greater_version(
+    tmp_path: Path, local_version: str, ok: bool
+) -> None:
+    """F3, red before the fix for 5.22.1 (equal to a tag) and 5.22.0 (lower); 5.22.2 is the control."""
+    r, _repo = _first_push(tmp_path, local_version, ["v5.22.1"])
+    if ok:
+        _expect_bump_pass(r)
+    else:
+        _expect_bump_block(r, "Version not bumped")
+        assert "v5.22.1" in r.stdout
+
+
+@pytest.mark.parametrize(
+    ("remote_tags", "local_version", "ok"),
+    [
+        (["v5.32.1", "v5.34.0-rc1"], "5.33.0", True),
+        (["v5.32.1"], "5.33.0", True),
+        (["v5.32.1"], "5.30.0", False),
+        (["v5.32.1", "v5.34.0-rc1"], "5.31.0", False),
+    ],
+)
+def test_first_push_on_a_new_minor_line_needs_more_than_the_highest_release_tag(
+    tmp_path: Path, remote_tags: list[str], local_version: str, ok: bool
+) -> None:
+    """A new MAJOR.MINOR line must beat the highest release tag overall; a pre-release tag does not count."""
+    r, _repo = _first_push(tmp_path, local_version, remote_tags)
+    if ok:
+        _expect_bump_pass(r)
+    else:
+        _expect_bump_block(r, "Version not bumped")
+
+
+def test_first_push_reads_release_tags_from_the_remote_not_this_clone(tmp_path: Path) -> None:
+    """Red before the fix. The clone has NO tags at all; only the remote knows v5.32.1, so 5.30.0 must block."""
+    r, repo = _first_push(tmp_path, "5.30.0", ["v5.32.1"])
+    assert _git(repo, "tag", "--list").stdout.strip() == ""
+    _expect_bump_block(r, "Version not bumped")
+    assert "v5.32.1" in r.stdout
+
+
+def test_first_push_ignores_a_tag_that_exists_only_in_this_clone(tmp_path: Path) -> None:
+    """A local-only tag (never pushed) is no release: 5.33.0 passes although the clone holds v5.40.0."""
+    r, _repo = _first_push(tmp_path, "5.33.0", ["v5.32.1"], local_tags=("v5.40.0",))
+    _expect_bump_pass(r)
+
+
+def test_first_push_excludes_the_tag_pushed_in_the_same_push(tmp_path: Path) -> None:
+    """Control: publish.py pushes the branch together with its own new release tag; that tag is not a prior release."""
+    r, _repo = _first_push(tmp_path, "5.22.2", ["v5.22.1"], push_tag=True)
+    _expect_bump_pass(r)
+    assert "Tag(s) match local version: v5.22.2" in r.stdout
+
+
+def test_first_push_with_no_release_tag_on_the_remote_is_a_first_release(tmp_path: Path) -> None:
+    r, _repo = _first_push(tmp_path, "1.0.0", [])
+    _expect_bump_pass(r)
+    assert "first release" in r.stdout
+
+
+def test_first_push_with_unreadable_remote_tags_blocks(tmp_path: Path) -> None:
+    """A failed ls-remote is never read as "no tags": it blocks."""
+    repo, _base = _make_repo(tmp_path, "upstream", "master", set_head=True)
+    new = _commit_plugin_json(repo, "1.0.0")
+    _stub_validate(repo)
+    gone = str(tmp_path / "gone.git")
+    _git(repo, "remote", "set-url", "upstream", gone)
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, publish_ancestor=True),
+        "upstream",
+        gone,
+        _line("HEAD", new, "refs/heads/master"),
+    )
+    _expect_bump_block(r, "cannot read the remote tags")
+
+
+SEMVER_ASCENDING = [
+    "0.0.1",
+    "1.0.0-alpha",
+    "1.0.0-alpha.1",
+    "1.0.0-alpha.beta",
+    "1.0.0-beta",
+    "1.0.0-beta.2",
+    "1.0.0-beta.11",
+    "1.0.0-rc.1",
+    "1.0.0",
+    "1.0.1",
+    "1.9.0",
+    "1.10.0",
+    "2.0.0",
+    "5.9.9",
+    "5.10.0",
+]
+
+
+def test_semver_key_orders_versions_per_semver_2_0_0() -> None:
+    semver_key = _load_hook_module()._semver_key
+    keys = [semver_key(v) for v in SEMVER_ASCENDING]
+    assert all(k is not None for k in keys)
+    assert all(a < b for a, b in zip(keys, keys[1:], strict=False))
+    assert semver_key("1.0.0+a") == semver_key("1.0.0+b") == semver_key("1.0.0")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "1.0", "1", "01.0.0", "1.0.0-", "1.0.0-01", "v1.0.0", " 1.0.0", "1.0.0\n", "1.0.0-a..b", "1.0.0+", "a.b.c"],
+)
+def test_semver_key_rejects_what_is_not_semver(bad: str) -> None:
+    assert _load_hook_module()._semver_key(bad) is None
