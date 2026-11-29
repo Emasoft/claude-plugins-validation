@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -1105,7 +1106,7 @@ def _counterpart_push(tmp_path: Path, remote_version: str, local_version: str) -
         (None, "missing or unreadable"),
         ("{not json", "missing or unreadable"),
         ('{"name": "demo"}', "missing or unreadable"),
-        ('{"name": "demo", "version": 5}', "not valid semver"),
+        ('{"name": "demo", "version": 5}', "missing or unreadable"),
         ('{"name": "demo", "version": "1.0"}', "not valid semver"),
     ],
     ids=["no-file", "bad-json", "no-version-key", "non-string-version", "not-semver"],
@@ -1398,3 +1399,191 @@ def test_first_push_on_an_older_line_compares_with_that_line_only(tmp_path: Path
         _expect_bump_pass(r)
     else:
         _expect_bump_block(r, "Version not bumped")
+
+
+# --- TRDD-1J20UUBT 5a: pushed commits must agree with the working-tree plugin identity ---------------------------
+
+IDENTITY = "does not match the working-tree plugin identity"
+
+
+def _plugin_json_text(version: str, name: str = "demo") -> str:
+    return json.dumps({"name": name, "version": version}) + "\n"
+
+
+def _identity_run(tmp_path: Path, repo: Path, *lines: str) -> subprocess.CompletedProcess[str]:
+    _stub_validate(repo)
+    return _run(
+        repo,
+        _stub_bin(tmp_path, publish_ancestor=True),
+        "upstream",
+        str(tmp_path / "upstream.git"),
+        *lines,
+    )
+
+
+def _expect_identity_block(r: subprocess.CompletedProcess[str], *needles: str) -> None:
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert IDENTITY in r.stdout, r.stdout + r.stderr
+    for needle in needles:
+        assert needle in r.stdout, f"{needle!r} missing: {r.stdout + r.stderr}"
+    # the identity check is what blocks, not the older bump or tag-name check
+    assert "Version not bumped" not in r.stdout
+    assert "Tag name does not match" not in r.stdout
+
+
+def test_uncommitted_version_bump_in_the_working_tree_does_not_clear_the_bump_check(tmp_path: Path) -> None:
+    """The pushed commit carries 1.0.0; only the working tree says 1.0.1. The old check read the working tree only.
+
+    regression: red on the hook before 5a (the unpushed working-tree bump cleared the bump check).
+    """
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    (repo / "extra.txt").write_text("late fix\n")
+    _git(repo, "add", "extra.txt")
+    _git(repo, "commit", "-qm", "late fix")
+    new = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / ".claude-plugin" / "plugin.json").write_text(_plugin_json_text("1.0.1"))
+    r = _identity_run(tmp_path, repo, _line("HEAD", new, "refs/heads/trunk", old))
+    _expect_identity_block(r, new[:12], "1.0.0", "1.0.1", "trunk")
+    assert "Version bump OK" not in r.stdout
+
+
+@pytest.mark.parametrize("annotated", [False, True], ids=["lightweight-tag", "annotated-tag"])
+def test_tag_on_an_older_commit_named_after_the_working_tree_version_is_blocked(
+    tmp_path: Path, annotated: bool
+) -> None:
+    """Branch bumped to 1.0.1 and committed; tag v1.0.1 sits on the OLD 1.0.0 commit. The stdin sha of an annotated
+    tag line is the TAG OBJECT, so the check must peel it to the commit.
+
+    regression: red on the hook before 5a (the tag-name check read only the working-tree version).
+    """
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    if annotated:
+        _git(repo, "-c", "tag.gpgSign=false", "tag", "-a", "-m", "x", "v1.0.1", old)
+    else:
+        _git(repo, "tag", "v1.0.1", old)
+    tag_sha = _git(repo, "rev-parse", "v1.0.1").stdout.strip()
+    assert (tag_sha != old) is annotated
+    r = _identity_run(
+        tmp_path,
+        repo,
+        _line("HEAD", new, "refs/heads/trunk", old),
+        _line("refs/tags/v1.0.1", tag_sha, "refs/tags/v1.0.1"),
+    )
+    _expect_identity_block(r, f"tag object or commit {tag_sha[:12]}", "refs/tags/v1.0.1", "1.0.0", "1.0.1")
+
+
+def test_annotated_tag_on_the_release_commit_clears_the_identity_check(tmp_path: Path) -> None:
+    """control: the tag object sha on stdin is peeled to the bumped commit, which agrees with the working tree."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    _git(repo, "-c", "tag.gpgSign=false", "tag", "-a", "-m", "x", "v1.0.1", new)
+    tag_sha = _git(repo, "rev-parse", "v1.0.1").stdout.strip()
+    assert tag_sha != new
+    r = _identity_run(
+        tmp_path,
+        repo,
+        _line("HEAD", new, "refs/heads/trunk", old),
+        _line("refs/tags/v1.0.1", tag_sha, "refs/tags/v1.0.1"),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert IDENTITY not in r.stdout
+    assert "Tag(s) match local version: v1.0.1" in r.stdout
+
+
+def test_pushed_commit_with_another_plugin_name_is_blocked_even_at_the_same_version(tmp_path: Path) -> None:
+    """red before 5a (the old code never compared names): the version agrees, the NAME of the pushed commit differs."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    (repo / ".claude-plugin" / "plugin.json").write_text(_plugin_json_text("1.0.1", "other"))
+    _git(repo, "add", ".claude-plugin/plugin.json")
+    _git(repo, "commit", "-qm", "bump with another name")
+    new = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / ".claude-plugin" / "plugin.json").write_text(_plugin_json_text("1.0.1"))
+    r = _identity_run(tmp_path, repo, *_publish_shape("trunk", new, old, "v1.0.1"))
+    _expect_identity_block(r, new[:12], "other", "demo")
+
+
+def test_refs_notes_ref_in_a_release_push_is_not_read_for_a_plugin_identity(tmp_path: Path) -> None:
+    """control: a refs/notes commit has no plugin.json and is not a release ref; the matching release still passes."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    empty_tree = _git(repo, "hash-object", "-t", "tree", "/dev/null").stdout.strip()
+    notes = _git(repo, "commit-tree", empty_tree, "-m", "notes").stdout.strip()
+    _git(repo, "branch", "notesb", notes)
+    r = _identity_run(
+        tmp_path,
+        repo,
+        *_publish_shape("trunk", new, old, "v1.0.1"),
+        _line("refs/notes/commits", notes, "refs/notes/commits"),
+    )
+    # the push passes fully (the notes ref is scanned by the local branch notesb): the identity message is absent
+    # because nothing blocked it, not because the secret scan blocked first; the scan is never stubbed or skipped
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert IDENTITY not in r.stdout, r.stdout + r.stderr
+    assert "Tag(s) match local version: v1.0.1" in r.stdout
+
+
+def test_pushed_commit_without_a_name_blocks_even_when_the_working_tree_has_none_either(tmp_path: Path) -> None:
+    """A missing string name (or version) in the pushed commit blocks; two missing fields are not "equal"."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    nameless = json.dumps({"version": "1.0.1"}) + "\n"
+    (repo / ".claude-plugin" / "plugin.json").write_text(nameless)
+    _git(repo, "add", ".claude-plugin/plugin.json")
+    _git(repo, "commit", "-qm", "bump without a name")
+    new = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    r = _identity_run(tmp_path, repo, _line("HEAD", new, "refs/heads/trunk", old))
+    _expect_identity_block(r, new[:12], "None", "1.0.1")
+
+
+def test_tag_that_points_at_a_tree_with_the_matching_plugin_json_is_not_a_pushed_commit(tmp_path: Path) -> None:
+    """`git show <tree>:<path>` would read the matching file from a tag on a TREE; `^{commit}` makes it a block.
+
+    (git itself peels an annotated tag for `<rev>:<path>`, so the peel is not what the tag-object tests pin: it is
+    what refuses a tag that points at a non-commit.)
+    """
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    tree = _git(repo, "rev-parse", f"{new}^{{tree}}").stdout.strip()
+    _git(repo, "tag", "v1.0.1", tree)
+    r = _identity_run(
+        tmp_path,
+        repo,
+        _line("HEAD", new, "refs/heads/trunk", old),
+        _line("refs/tags/v1.0.1", tree, "refs/tags/v1.0.1"),
+    )
+    _expect_identity_block(r, f"tag object or commit {tree[:12]}", "refs/tags/v1.0.1", "unreadable")
+
+
+@pytest.mark.parametrize(
+    ("func", "content", "expected"),
+    [
+        ("extract_version", b'["1.0.0"]', None),
+        ("extract_version", b'{"version": 5}', None),
+        ("extract_version", b'{"version": "1.0.0"}\xff\xfe', None),
+        ("extract_version", b'{"version": "1.0.0"}', "1.0.0"),
+        ("extract_name", b'["demo"]', None),
+        ("extract_name", b'{"name": 123}', None),
+        ("extract_name", b'{"name": ""}', None),
+        ("extract_name", b'{"name": "demo"}\xff\xfe', None),
+        ("extract_name", b'{"name": "demo"}', "demo"),
+    ],
+    ids=[
+        "version-array",
+        "version-not-a-string",
+        "version-invalid-utf8",
+        "version-valid",
+        "name-array",
+        "name-not-a-string",
+        "name-empty",
+        "name-invalid-utf8",
+        "name-valid",
+    ],
+)
+def test_working_tree_plugin_json_reads_accept_only_the_same_shape_as_the_pushed_commit_read(
+    tmp_path: Path, func: str, content: bytes, expected: str | None
+) -> None:
+    """TRDD-1J20UUBT 5a: both sides of the identity check must agree. A non-object JSON, a non-string or empty
+    value, or bytes that are not UTF-8 read as None on the working-tree side, never as a value or a traceback."""
+    plugin_json = tmp_path / "plugin.json"
+    plugin_json.write_bytes(content)
+    assert getattr(_load_hook_module(), func)(plugin_json) == expected

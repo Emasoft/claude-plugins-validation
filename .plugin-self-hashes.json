@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-29T20:00:10+00:00",
+  "computed_at": "2026-11-29T20:22:50+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -250,7 +250,7 @@
     "design/tasks/TRDD-20261120_004655+0100-ZO54IL46-two-false-positives-refuse-a-digit-first-plugin-name-and-a-m.md": "sha256:7f5801ae79a5a4f2eec4afda1a4b8604f1dace3c80aac386d5167dad0904cde9",
     "design/tasks/TRDD-20261120_020635+0100-8OI25ZJ4-gate-12-release-push-carries-no-release-candidate-anchor-so-.md": "sha256:421e982f8292734e758cd716670a4731157e5b018c799b59fb1fdb7d7483ba3d",
     "git-hooks/pre-commit": "sha256:47cf32b6b340cd973b6a15466d8b752993a68534429dca2e6df7159ba7240810",
-    "git-hooks/pre-push": "sha256:6fb51d7d757ba719f32adb5a8fb096b98601da37610ac1bcf037495638bf2236",
+    "git-hooks/pre-push": "sha256:fc8c9cdfa5c28184ccbc4c684b9c95e6f5adca3b57514c4a72e67338012db5be",
     "pyproject.toml": "sha256:f7a19231785c36d04559795224ee1b8cae332465c8786c7c7266550a608169e9",
     "pyrightconfig.json": "sha256:9c2157ea520857e9283146265d967eeb54802e5078d89a559199cfd134cb29de",
     "pytest.ini": "sha256:6789e18df35616f4b02fcdfd72f9c15f60076aeb80de95361450539e2793db5f",
@@ -1727,7 +1727,7 @@
     "tests/test_cpv_management_common.py": "sha256:4db6422079c3b2b18012371bf582d9a406450fdd622b6cea64a76a9006e9cbcc",
     "tests/test_cpv_marketplace_input.py": "sha256:d1db08abf1eaaa962169b14818ec8f840465af0fc0dac820924efdbe8b14af21",
     "tests/test_cpv_network_resilience.py": "sha256:b7ce416c1a48dff6849c1cb51d2fdb001e3f9855df26abead917ad16dec1c717",
-    "tests/test_cpv_own_prepush_remote_ref.py": "sha256:ab8fb82ec35a10bc954818bedb26de4693f4207fbee4f020d0b37f7963817752",
+    "tests/test_cpv_own_prepush_remote_ref.py": "sha256:eb50bf5221d647ef02536b14c9d6dc812095c23374c48e546f50e550f208c2b6",
     "tests/test_cpv_pack_components.py": "sha256:a3c2b4a395f0a5dcbbd0ee7fb79cf4d2fe9fd97749611b2f142693381464a747",
     "tests/test_cpv_parallel_runner.py": "sha256:9faef63da30c7e444181298911b06e0d34a6f62d42ebf69937ed7585dee8e991",
     "tests/test_cpv_platform_delivery.py": "sha256:717105a383227cb5451455b02220c6d44e7453f4455086a27f9f79dbe4439fbb",

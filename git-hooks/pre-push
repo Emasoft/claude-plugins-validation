@@ -231,12 +231,20 @@ def run_script(
 
 
 def extract_version(filepath: Path) -> str | None:
-    """Extract the ``version`` field from a JSON file, or return None."""
+    """Extract the ``version`` field from a JSON file, or return None.
+
+    WHY only a str from a JSON object (TRDD-1J20UUBT 5a): parity with _pushed_plugin_identity, which reads the same
+    field from the pushed commit and accepts only a str there; both sides of the identity check must agree.
+    ValueError covers JSONDecodeError and UnicodeDecodeError (a file that is not UTF-8).
+    """
     try:
         data = json.loads(filepath.read_text(encoding="utf-8"))
-        return data.get("version")
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+    version = data.get("version")
+    return version if isinstance(version, str) else None
 
 
 def extract_name(filepath: Path) -> str | None:
@@ -246,13 +254,18 @@ def extract_name(filepath: Path) -> str | None:
     tag guard. Returns None on any read/parse problem, in which case the guard
     simply falls back to allowing only ``v{version}`` — a failure to read the name
     must never widen what is accepted.
+
+    WHY only a non-empty str from a JSON object (TRDD-1J20UUBT 5a): parity with _pushed_plugin_identity, which
+    accepts only a str name from the pushed commit; a non-string name is no longer turned into a string here.
     """
     try:
         data = json.loads(filepath.read_text(encoding="utf-8"))
-        name = data.get("name")
-        return str(name) if name else None
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get("name")
+    return name if isinstance(name, str) and name else None
 
 
 # ---------------------------------------------------------------------------
@@ -623,18 +636,48 @@ def _is_prerelease(key: SemverKey) -> bool:
 
 
 def _git_run(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
-    """Run a local git command; None when it cannot be run or times out (the caller must fail closed)."""
+    """Run a local git command; None when it cannot be run or times out (the caller must fail closed).
+
+    WHY encoding="utf-8" and ValueError (TRDD-1J20UUBT 5a): the working-tree reads of plugin.json use utf-8, so the
+    pushed-commit read must decode the same way, not by the locale. A UnicodeDecodeError is a ValueError raised
+    inside subprocess.run; it must become None (fail closed), never a traceback out of the hook.
+    """
     try:
         return subprocess.run(
             ["git", *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             cwd=str(repo_root),
             stdin=subprocess.DEVNULL,
             timeout=10,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return None
+
+
+def _pushed_plugin_identity(repo_root: Path, sha: str) -> tuple[str | None, str | None] | None:
+    """(name, version) of .claude-plugin/plugin.json as committed at the pushed ``sha``; None when unreadable.
+
+    TRDD-1J20UUBT 5a. ``^{commit}`` peels an annotated tag: the sha on a tag line of the push is the TAG OBJECT.
+    No `--end-of-options` on `git show`, for the reason given in _bump_problem: sha is full lowercase hex (checked
+    here), so it is no option. None on a failed run, invalid JSON or non-object JSON; a name or version that is
+    missing or not a string comes back as None in its slot.
+    """
+    if not _HEX_SHA.fullmatch(sha):
+        return None
+    shown = _git_run(repo_root, ["show", f"{sha}^{{commit}}:.claude-plugin/plugin.json"])
+    if shown is None or shown.returncode != 0:
+        return None
+    try:
+        data = json.loads(shown.stdout)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get("name")
+    version = data.get("version")
+    return (name if isinstance(name, str) else None, version if isinstance(version, str) else None)
 
 
 def _remote_release_tags(repo_root: Path, remote: str) -> list[tuple[str, SemverKey]] | None:
@@ -763,7 +806,10 @@ def _first_push_problem(
     if tags is None:
         return (
             "cannot read the remote tags",
-            [f"git ls-remote --tags {remote} failed: fetch or retry, a new branch is never judged blind."],
+            [
+                f"git ls-remote --tags on the push URL of {remote} failed: "
+                "fetch or retry, a new branch is never judged blind."
+            ],
         )
     prior = tags
     for name, key in prior:
@@ -1091,6 +1137,47 @@ def main() -> int:
         cprint(f"{RED}========================================{NC}")
         return 1
 
+    # WHY (TRDD-1J20UUBT 5a): the version above, and the name read here, come from the WORKING-TREE plugin.json, but
+    # what is pushed is the COMMITS: an uncommitted bump would clear the bump check for commits that still carry
+    # the old version, and a tag on an older commit named after the working-tree version would clear the tag-name
+    # check. So every ref the checks below act on (each tag; each branch the bump loop compares) must hold, at its
+    # pushed commit, the same name and version as the working tree. Not read: deletions (nothing is pushed),
+    # feature refs (not in release_refs) and "other" refs outside refs/heads/ (refs/notes, refs/for). publish.py
+    # keeps the two equal (clean tree, it pushes HEAD); this holds the hook on its own. Tightening only.
+    plugin_name = extract_name(repo_root / ".claude-plugin" / "plugin.json")
+    for ref_kind, ref_local_sha, _ref_remote_sha, ref_name, _ref_local_branch in release_refs:
+        if ref_kind == "tag":
+            ref_label = f"refs/tags/{ref_name}"
+        elif ref_kind == "branch":
+            ref_label = f"refs/heads/{ref_name}"
+        elif ref_kind == "other" and ref_name.startswith("refs/heads/"):
+            ref_label = ref_name
+        else:
+            continue
+        pushed_identity = _pushed_plugin_identity(repo_root, ref_local_sha)
+        # the stdin sha of an annotated tag line is the TAG OBJECT, not the commit it points at
+        sha_what = "tag object or commit " if ref_kind == "tag" else ""
+        if (
+            pushed_identity is not None
+            and None not in pushed_identity
+            and pushed_identity == (plugin_name, local_version)
+        ):
+            continue
+        cprint(f"{RED}========================================{NC}")
+        cprint(
+            f"{RED}  BLOCKED: {ref_label} at {sha_what}{ref_local_sha[:12]} does not match the working-tree plugin identity{NC}"
+        )
+        if pushed_identity is None:
+            cprint(f"{RED}  The pushed commit has no readable .claude-plugin/plugin.json object.{NC}")
+            cprint(f"{RED}  Pushed:       unreadable{NC}")
+        else:
+            cprint(f"{RED}  Pushed:       name {pushed_identity[0]!r}  version {pushed_identity[1]!r}{NC}")
+        cprint(f"{RED}  Working tree: name {plugin_name!r}  version {local_version!r}{NC}")
+        cprint(f"{RED}  Commit the version bump and tag that commit before pushing.{NC}")
+        cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+        cprint(f"{RED}========================================{NC}")
+        return 1
+
     # WHY two independent `if`s (not if/else): publish.py real push is ONE
     # atomic `git push --atomic <remote> HEAD <tag>...`, i.e. a branch line AND
     # tag lines together. A push that carries tags must never skip the
@@ -1109,7 +1196,6 @@ def main() -> int:
         # is still blocked — this widens the allowlist, it does not disable it.
         expected_tag = f"v{local_version}"
         allowed = {expected_tag}
-        plugin_name = extract_name(repo_root / ".claude-plugin" / "plugin.json")
         if plugin_name:
             allowed.add(f"{plugin_name}--v{local_version}")
         mismatched = [t for t in tag_refs if t not in allowed]
