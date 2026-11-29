@@ -63,6 +63,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -146,6 +147,91 @@ def _normalize_github_url(spec: str) -> str:
     return f"https://{host}/{owner}/{repo}.git"
 
 
+def _safe_text(s: str, limit: int) -> str:
+    """Make attacker-controlled text safe to print: escape control characters, cap the length.
+
+    WHY (TRDD-TMCJWQGK): link names, link targets and exception texts come from the untrusted
+    target. Raw, they can carry ANSI/OSC escape sequences that rewrite the terminal, or text
+    aimed at the model reading the output. Every C0 control character, DEL and every C1 control
+    character becomes a ``\\xNN`` escape. Every format or line/paragraph-separator character
+    (Unicode category Cf, Zl, Zp: bidi overrides such as U+202E, zero-width characters, U+2028,
+    U+2029 - the Trojan-Source set) becomes a ``\\uXXXX`` escape. The result is cut to ``limit``
+    characters plus "...".
+    """
+    parts: list[str] = []
+    for c in s:
+        code = ord(c)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
+            parts.append(f"\\x{code:02x}")
+        elif unicodedata.category(c) in ("Cf", "Zl", "Zp"):
+            parts.append(f"\\u{code:04x}")
+        else:
+            parts.append(c)
+    out = "".join(parts)
+    return out if len(out) <= limit else out[:limit] + "..."
+
+
+def _escaping_symlinks(root: Path) -> list[tuple[str, str]]:
+    """Return ``(relative path, readlink text)`` for every link under ``root`` that must be refused.
+
+    WHY (TRDD-TMCJWQGK): a pre-install scan of untrusted code must not read files outside the
+    plugin, and a link that points outside is itself a finding. Links are never followed to read
+    content: ``os.walk(followlinks=False)`` does not descend into directory links and only
+    ``realpath``/``readlink`` are asked about them. Both roots are realpath'd (macOS ``/var`` is
+    ``/private/var``). A dangling link counts as escaping when its resolved target is outside
+    ``root`` (absolute target, or one that climbs above ``root``). A directory link whose target
+    is its own parent folder or an ancestor of it (``self -> .``, ``a/up -> ..``) is refused too:
+    any walker that follows directory links loops on it. Known limit: a MUTUAL directory cycle
+    (``a/x -> ../b`` plus ``b/y -> ../a``) is NOT detected; both links stay inside the plugin and
+    are copied as links, so downstream walkers must not follow directory links (see
+    TRDD-Y633WUHQ). File-link loops (``a -> b``, ``b -> a``) stay allowed: opening them fails with
+    ELOOP and nothing recurses. Windows junctions are treated like links (``os.path.isjunction``,
+    Python 3.12+, which this project requires).
+    """
+    root_real = os.path.realpath(root)
+    prefix = root_real.rstrip(os.sep) + os.sep
+    found: list[tuple[str, str]] = []
+
+    # WHY: os.walk skips a directory it cannot list unless onerror is given, and the links inside
+    # a skipped directory would never be checked. Fail closed (TRDD-TMCJWQGK).
+    def _raise(err: OSError) -> None:
+        raise err
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_raise):
+        for name in (*dirnames, *filenames):
+            link = os.path.join(dirpath, name)
+            if not (os.path.islink(link) or os.path.isjunction(link)):
+                continue
+            real = os.path.realpath(link)
+            # On a case-insensitive filesystem a differently-cased spelling of a path inside root
+            # can fail this prefix test: only ever a false positive, i.e. it fails closed.
+            outside = real != root_real and not real.startswith(prefix)
+            looping = False
+            if not outside and os.path.isdir(link):
+                parent_real = os.path.realpath(dirpath)
+                looping = parent_real == real or parent_real.startswith(real.rstrip(os.sep) + os.sep)
+            if outside or looping:
+                target = os.readlink(link) if os.path.islink(link) else real
+                found.append((os.path.relpath(link, root), target))
+    return sorted(found)
+
+
+def _refuse_escaping_symlinks(root: Path) -> None:
+    """Raise RuntimeError (main() -> exit 2) when a link under ``root`` leaves it or loops (TRDD-TMCJWQGK)."""
+    escaping = _escaping_symlinks(root)
+    if not escaping:
+        return
+    # Names and targets are attacker-controlled: print them through _safe_text.
+    lines = [f"  {_safe_text(rel, 200)} -> {_safe_text(target, 200)}" for rel, target in escaping[:20]]
+    more = f"\n  ... and {len(escaping) - 20} more" if len(escaping) > 20 else ""
+    raise RuntimeError(
+        "target contains symlink(s) that resolve outside the plugin copy or loop back into a parent folder; "
+        "refusing to scan (TRDD-TMCJWQGK): "
+        f"{len(escaping)} found (a local build artifact such as .venv or a linked node_modules "
+        "counts too: scan a clean clone or the git URL instead)\n" + "\n".join(lines) + more
+    )
+
+
 def _fetch_target(spec: str, sandbox: Path) -> tuple[Path, str]:
     """Download/extract the target into the sandbox; return (root, label).
 
@@ -159,7 +245,21 @@ def _fetch_target(spec: str, sandbox: Path) -> tuple[Path, str]:
     if src.exists():
         if src.is_dir():
             dest = sandbox / "target"
-            shutil.copytree(src, dest, symlinks=False)
+            # WHY (TRDD-TMCJWQGK): symlinks=False FOLLOWED every link, so a link to an outside file
+            # was copied as a regular file holding the outside content (measured with CPV 5.23.2:
+            # the scan summary equalled a control plugin with the same text as a regular file, the
+            # link left no trace), and a link to / or a link loop copied a huge tree or recursed.
+            # A pre-install scan of untrusted code must not read files outside the plugin, and the
+            # escaping link is itself the finding, so refuse (fail closed) BEFORE copying; in-plugin
+            # links are then copied as links (symlinks=True) and never followed at copy time.
+            _refuse_escaping_symlinks(src)
+            shutil.copytree(src, dest, symlinks=True)
+            # WHY: check the sandbox copy too. src can change between the check above and the copy,
+            # and an absolute link into the source folder still points outside the sandbox (and
+            # outside the plugin once installed), so it is refused as well (TRDD-TMCJWQGK).
+            # Out of scope: a folder swapped for a link DURING copytree needs a local process that
+            # is already running and able to write the source, so it is not defended here.
+            _refuse_escaping_symlinks(dest)
             return dest, str(src)
         if src.is_file() and src.suffix.lower() in (".gz", ".tgz", ".zip", ".tar", ".bz2"):
             return _extract_archive(src, sandbox), str(src)
@@ -214,6 +314,10 @@ def _git_clone(clone_url: str, sandbox: Path) -> Path:
     git_dir = dest / ".git"
     if git_dir.is_dir():
         shutil.rmtree(git_dir, ignore_errors=True)
+    # WHY (TRDD-TMCJWQGK): git checks symlinks out AS symlinks, so an escaping link (absolute
+    # target, or ../ climbing out) sits in the sandbox and a scanner that opens it would read
+    # outside content. Fail closed: the escaping link is itself the finding.
+    _refuse_escaping_symlinks(dest)
     return dest
 
 
@@ -269,9 +373,13 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
                 raise RuntimeError(f"archive contains unsafe entry: {exc}") from exc
     # If the archive contains a single top-level directory, descend into it.
     entries = list(dest.iterdir())
-    if len(entries) == 1 and entries[0].is_dir():
-        return entries[0]
-    return dest
+    root = entries[0] if len(entries) == 1 and entries[0].is_dir() else dest
+    # WHY (TRDD-TMCJWQGK): tarfile filter="data" checks a link against the extraction folder, not
+    # against the folder returned here, so a member pkg/up -> .. passes it yet points above the
+    # returned root (zip extractall never creates links, but the check is cheap). Checked after
+    # the single-top-level descent, on the root the scanner will actually walk.
+    _refuse_escaping_symlinks(root)
+    return root
 
 
 def _detect_target_kind(root: Path) -> str:
@@ -672,7 +780,25 @@ def main(argv: list[str] | None = None) -> int:
             # subclasses); tarfile.TarError / zipfile.BadZipFile are NOT, so they
             # are listed explicitly. Map all of them to the documented exit 2
             # instead of crashing with a traceback on untrusted input.
-            print(f"Error: {exc}", file=sys.stderr)
+            # WHY (TRDD-TMCJWQGK): the exception text can carry attacker-controlled link names or
+            # clone/curl stderr, so it goes through _safe_text before reaching the terminal. It is
+            # cut at "\n" first so the message keeps its own line layout (a "\n" inside a link name
+            # is already escaped by _refuse_escaping_symlinks); every other control character is
+            # escaped.
+            err_text = "\n".join(_safe_text(part, 2000) for part in str(exc).split("\n"))
+            print(f"Error: {err_text}", file=sys.stderr)
+            print("VERDICT: ERROR — the target was not scanned. DO NOT INSTALL.", file=sys.stderr)
+            if args.json:
+                # --json consumers read stdout only: give them one machine-readable verdict too.
+                error_doc = {
+                    "target": _safe_text(args.target, 2000),
+                    "kind": None,
+                    "result": None,
+                    "verdict": "ERROR",
+                    "error": _safe_text(str(exc), 2000),
+                    "advice": "DO NOT INSTALL",
+                }
+                print(json.dumps(error_doc, indent=2))
             return 2
 
         kind = _detect_target_kind(root)
