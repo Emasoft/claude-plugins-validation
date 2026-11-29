@@ -5995,7 +5995,14 @@ def gen_pre_push_hook(p: PluginParams) -> str:
       being pushed. The scan is trufflehog over just the new commit range (so
       inherited history / test fixtures are never re-flagged). If trufflehog is
       not installed the push FAILS CLOSED — an unscanned push is never silently
-      allowed.
+      allowed. This holds only when the pushed remote's default branch is known
+      (``refs/remotes/<remote>/HEAD``, else asked from the remote with
+      ``git ls-remote --symref``); when it is unknown the branch is gated as a
+      release, like any unknown ref (issue #311, TRDD-44AU5TPZ).
+      The remote is the one git passes to the hook (``$1``/``$2``), never origin.
+      The remote lookup has no portable timeout in POSIX sh, so a stalled network can
+      delay the push; ssh runs in batch mode and never prompts. A ref gated as a
+      release because the default is unknown is also secret-scanned first.
 
     Server-side branch rulesets still gate the default branch behind PR +
     required checks, so a shared feature branch can never reach the default
@@ -6007,8 +6014,10 @@ def gen_pre_push_hook(p: PluginParams) -> str:
 #   * default branch (main/master) or any tag -> full publish.py --gate
 #     (release gate: publish.py process ancestry + lint/validate/tests)
 #   * any other (feature) branch -> allowed, but ONLY after a passing
-#     secret scan of the pushed commits (trufflehog). trufflehog absent =>
-#     FAIL CLOSED (an unscanned push is never silently allowed).
+#     secret scan of the pushed commits (trufflehog), and ONLY when the pushed
+#     remote's default branch is known (local refs/remotes/<remote>/HEAD, else
+#     asked from the remote). Unknown default => gated as a release.
+#     trufflehog absent => FAIL CLOSED (an unscanned push is never silently allowed).
 # POSIX sh, fail-fast, single code path.
 #
 # Auto-generated from claude-plugins-validation's gen_pre_push_hook template.
@@ -6036,8 +6045,58 @@ cd "$REPO_ROOT" || exit 1
 
 ZERO=0000000000000000000000000000000000000000
 
-# Default branch name from origin/HEAD (e.g. "main"/"master"), or empty.
-default_branch="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+# The remote being pushed to. git passes the remote NAME as $1 and its URL as $2
+# (issue #311). The old code read refs/remotes/origin/HEAD, so a push to any other
+# remote (a fork, a mirror, a renamed remote) was classified against origin's
+# default branch, or against nothing when there is no origin, while publish.py
+# (issue #284) already publishes to its own chosen remote.
+push_remote="${1:-}"
+# `git push <url>` hands the hook the URL as $1, not a remote name. The only name
+# accepted for it is $CPV_PUBLISH_REMOTE (publish.py's remote), and ONLY when that
+# remote's configured URL is the very URL being pushed to: an env var naming some
+# other remote must never change which remote this decision is made against.
+if [ -n "$push_remote" ] && [ -z "$(git config --get "remote.$push_remote.url" 2>/dev/null)" ]; then
+	env_remote="${CPV_PUBLISH_REMOTE:-}"
+	if [ -n "$env_remote" ] && [ "$(git config --get "remote.$env_remote.url" 2>/dev/null)" = "${2:-$push_remote}" ]; then
+		push_remote="$env_remote"
+	fi
+fi
+
+# Default branch name of THAT remote (e.g. "main"/"master"), or empty when unknown.
+# 1) the local refs/remotes/<remote>/HEAD; 2) when that is unset (a freshly scaffolded
+# repo has none until the first fetch) ask the remote itself. Empty is never filled in
+# with another remote's answer.
+default_branch=""
+if [ -n "$push_remote" ]; then
+	head_ref="$(git symbolic-ref --quiet "refs/remotes/$push_remote/HEAD" 2>/dev/null || true)"
+	default_branch="${head_ref#refs/remotes/"$push_remote"/}"
+	[ "$default_branch" = "$head_ref" ] && default_branch=""
+fi
+if [ -z "$default_branch" ] && [ -n "$push_remote" ]; then
+	if [ -n "$(git config --get "remote.$push_remote.url" 2>/dev/null)" ]; then
+		ls_target="$push_remote"
+	else
+		ls_target="${2:-$push_remote}"
+	fi
+	# A target starting with '-' could be read as an option: treat it as unknown.
+	case "$ls_target" in
+	-*) ls_target="" ;;
+	esac
+	if [ -n "$ls_target" ]; then
+		# No prompt of any kind: a hook has no terminal, and this call runs BEFORE the
+		# `while read` loop, so it must not read the hook's stdin (the ref lines git
+		# feeds us) either, hence </dev/null. ssh runs in batch mode unless the user
+		# configured their own ssh command. Failure or empty output leaves it unknown.
+		if [ -z "${GIT_SSH_COMMAND:-}" ] && [ -z "$(git config --get core.sshCommand 2>/dev/null)" ]; then
+			ls_out="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes" git ls-remote --symref --end-of-options "$ls_target" HEAD </dev/null 2>/dev/null)"
+		else
+			ls_out="$(GIT_TERMINAL_PROMPT=0 git ls-remote --symref --end-of-options "$ls_target" HEAD </dev/null 2>/dev/null)"
+		fi
+		# First line is "ref: refs/heads/<branch><TAB>HEAD" for a populated remote.
+		ls_rest="${ls_out#*"ref: refs/heads/"}"
+		[ "$ls_rest" != "$ls_out" ] && default_branch="${ls_rest%%[[:space:]]*}"
+	fi
+fi
 
 # Full release gate: only publish.py may push the default branch / tags.
 run_release_gate() {
@@ -6067,7 +6126,7 @@ secret_scan_range() {
 	if [ "$2" != "$ZERO" ]; then
 		base="$2"
 	elif [ -n "$default_branch" ]; then
-		base="$(git rev-parse --verify --quiet "origin/$default_branch" 2>/dev/null || git rev-parse --verify --quiet "$default_branch" 2>/dev/null || true)"
+		base="$(git rev-parse --verify --quiet "$push_remote/$default_branch" 2>/dev/null || git rev-parse --verify --quiet "$default_branch" 2>/dev/null || true)"
 	fi
 	# Issue #213 — `$3` is the branch name on the REMOTE side, which need not
 	# exist locally: `git push origin HEAD:refs/heads/some-name` makes
@@ -6079,7 +6138,7 @@ secret_scan_range() {
 		echo "BLOCKED: cannot secret-scan this push — the pushed branch name '$3'" >&2
 		echo "         does not resolve to a local ref, so trufflehog would scan" >&2
 		echo "         0 bytes and exit 0 (an unscanned push, not a clean one)." >&2
-		echo "         Push a real local branch (git push origin <branch>), or" >&2
+		echo "         Push a real local branch (git push <remote> <branch>), or" >&2
 		echo "         push through scripts/publish.py." >&2
 		return 1
 	fi
@@ -6104,7 +6163,26 @@ while read -r localref localsha remoteref remotesha; do
 		;;
 	refs/heads/*)
 		short=${remoteref#refs/heads/}
-		if [ -n "$default_branch" ] && [ "$short" = "$default_branch" ]; then
+		if [ -z "$default_branch" ]; then
+			# Issue #311: the default branch of the pushed remote is unknown (no local
+			# refs/remotes/<remote>/HEAD and the remote did not answer). Such a ref is
+			# gated as a RELEASE, exactly like the unknown-ref-shape case below: a
+			# human feature push then fails closed (the release gate needs publish.py
+			# ancestry), while publish.py's own first push to a fresh remote whose
+			# default branch is not main/master is not refused. Another remote's
+			# answer (the old code used origin) is never borrowed.
+			echo "NOTE: the default branch of remote '${push_remote:-<none>}' is unknown, so '$short'" >&2
+			echo "      is gated as a RELEASE push (full publish.py gate). Run" >&2
+			echo "      'git remote set-head ${push_remote:-<remote>} --auto' (or fetch) so feature" >&2
+			echo "      branches can be shared." >&2
+			release_push=1
+			# The release gate does not secret-scan, and the release path below never
+			# reads scan_failed, so a failed scan here must stop the push right away.
+			secret_scan_range "$localsha" "$remotesha" "$short" || {
+				echo "BLOCKED: secret scan failed for '$short' (see above)." >&2
+				exit 1
+			}
+		elif [ "$short" = "$default_branch" ]; then
 			release_push=1
 		else
 			saw_feature=1
