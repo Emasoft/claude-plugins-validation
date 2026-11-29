@@ -1991,6 +1991,7 @@ def _entity_hidden_text_survives_render(content: str, line_idx: int, match: str,
     and non-markup fences print the entity literally, so those stay inert. Backslash-u
     spellings are not entities and never qualify here (TRDD-FMTALCP3). Only called after
     the dispatcher imported the markdown classifier, so this import cannot fail here.
+    Indented code blocks are reported too; the comment at the return says why.
     """
     if rule_id != "INVISIBLE_TEXT" or match.lower() not in _INVISIBLE_ENTITY_SPELLINGS:
         return False
@@ -2009,6 +2010,12 @@ def _entity_hidden_text_survives_render(content: str, line_idx: int, match: str,
     if _match_falls_inside_inline_code(lines[line_idx].lower(), match.lower()):
         return False
     fence = _build_fence_map(content)[line_idx]
+    # Why (main-agent decision 2026-11-29, under the owner's order not to suppress): an entity
+    # outside a non-markup fence and outside an inline code span is reported as the demoted NIT,
+    # Markdown indented code blocks included. An indented block cannot be told apart from a
+    # list-item, footnote or raw-HTML continuation, where a renderer may decode the entity,
+    # without a full CommonMark parser; the heuristic tried first suppressed the entity in seven
+    # measured shapes that must stay reported (recorded on TRDD-VCJKOD2Q). TRDD-P8ZK615R revisits this.
     return fence is None or fence[2] in _ENTITY_DECODING_FENCE_LANGS
 
 

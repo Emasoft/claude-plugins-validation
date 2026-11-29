@@ -118,10 +118,30 @@ def test_readme_mixed_case_entity_spellings_not_suppressed() -> None:
     assert _finding("README.md", lines)["suppressed"] is False
 
 
-def test_readme_indented_code_block_entity_pinned_verdict() -> None:
-    """TRDD-VCJKOD2Q: pinned current behaviour (known gap: indented code blocks are not treated as code)."""
-    lines = ["Text:", "", "    a&#8203;b"]
-    assert _dispatch("README.md", lines, DEC) == "demote"
+# Pinned decision (main-agent 2026-11-29, TRDD-VCJKOD2Q): every shape below reports the entity as the
+# demoted NIT, genuine top-level indented code blocks included. That is the decision, not CommonMark
+# behaviour, and TRDD-P8ZK615R is to change it. On the merge-base every shape was suppressed.
+_INDENTED_SHAPES = [
+    pytest.param("README.md", ["Text:", "", f"    a{DEC}b"], id="top-level-after-paragraph"),
+    pytest.param("README.md", ["# Title", "", f"    a{DEC}b"], id="after-heading"),
+    pytest.param("README.md", ["Text:", "", f"\ta{DEC}b"], id="tab-indented"),
+    pytest.param("README.md", ["Text:", f"    a{DEC}b"], id="lazy-paragraph-continuation"),
+    pytest.param("README.md", ["- item", "", "  second para", "", f"    a{DEC}b"], id="list-2-space-paragraph"),
+    pytest.param("README.md", ["1. item", "", "   second para", "", f"    a{DEC}b"], id="ordered-3-space-paragraph"),
+    pytest.param("README.md", ["- item", "lazy continuation", "", f"    a{DEC}b"], id="list-lazy-continuation"),
+    pytest.param("README.md", ["[^1]: note", "", f"    a{DEC}b"], id="footnote-continuation"),
+    pytest.param("README.md", ["<pre>", "", f"    a{DEC}b", "</pre>"], id="pre-block"),
+    pytest.param("README.md", ["<textarea>", "", f"    a{DEC}b", "</textarea>"], id="textarea-block"),
+    pytest.param("README.md", ["<!--", "", f"    a{DEC}b", "-->"], id="html-comment"),
+    pytest.param("docs/guide.md", ["Text:", "", f"    a{DEC}b"], id="docs-top-level"),
+]
+
+
+@pytest.mark.parametrize(("file_path", "lines"), _INDENTED_SHAPES)
+def test_indented_entity_reported_by_decision(file_path: str, lines: list[str]) -> None:
+    """TRDD-VCJKOD2Q: an entity on an indented line outside a fence is demoted, never suppressed (pinned decision, to be changed by TRDD-P8ZK615R, not CommonMark behaviour)."""
+    assert _dispatch(file_path, lines, DEC) == "demote"
+    assert _finding(file_path, lines)["suppressed"] is False
 
 
 _PLUGIN_JSON = '{{"name": "{name}", "version": "1.0.0", "description": "VCJKOD2Q entity-in-docs strict-gate control."}}'
