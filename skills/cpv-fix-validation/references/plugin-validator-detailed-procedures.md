@@ -198,7 +198,7 @@ jobs:
 
 ### Phase 2: Plugin Structure Validation
 ```
-□ 2.1 Run validator: uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
+□ 2.1 Run validator: uv run --isolated --no-project --no-config --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
 □ 2.2 Verify exit code 0 (or 3 for MINOR-only)
 □ 2.3 Check for CRITICAL issues (must fix)
 □ 2.4 Check for MAJOR issues (should fix)
@@ -266,7 +266,7 @@ jobs:
 **Issue: "Push blocked but I can't see why"**
 ```bash
 python3 .git/hooks/pre-push
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
+uv run --isolated --no-project --no-config --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
 ```
 
 **Issue: "Unfixable lint issues remain"**

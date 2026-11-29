@@ -1768,7 +1768,7 @@ END THE TURN.
   grep -rnE "os\.path\.|shell=True|\"/tmp/|os\.system|os\.geteuid" scripts/ --include="*.py" 2>/dev/null
   echo
   echo "=== Bash-only hook commands ==="
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook . --strict 2>&1 | grep -E "bash-only|POSIX-only" || echo "(none)"
+  uv run --isolated --no-project --no-config --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook . --strict 2>&1 | grep -E "bash-only|POSIX-only" || echo "(none)"
   ```
 - **post**: queue the §3.99 "do something else?" spec via `print_menu.py` and end the turn.
 

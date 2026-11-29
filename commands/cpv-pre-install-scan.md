@@ -66,7 +66,7 @@ downstream security agents triage these for verification.
 ## Execution
 
 ```bash
-uv run python "$CLAUDE_PLUGIN_ROOT/scripts/cpv_pre_install_scan.py" "$ARGUMENTS"
+uv run --isolated --no-project --no-config python "$CLAUDE_PLUGIN_ROOT/scripts/cpv_pre_install_scan.py" "$ARGUMENTS"
 ```
 
 On exit:

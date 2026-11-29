@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -63,6 +64,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -326,6 +328,41 @@ def _extract_json_object(stdout: str) -> str | None:
     return None
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    """True iff ``path`` is ``root`` or below it (samefile, so a case-insensitive filesystem cannot fool it)."""
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.samefile(root):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _python_environment_inside(root: Path) -> bool:
+    """True iff the running interpreter, its resolved target, sys.prefix, sys.base_prefix, sys.exec_prefix or $VIRTUAL_ENV is inside ``root``.
+
+    An unknown interpreter (empty sys.executable) or a path that cannot be resolved counts as
+    inside: the caller fails closed (TRDD-DH9JVMUC).
+    """
+    if not sys.executable:
+        return True
+    try:
+        candidates = [
+            Path(sys.executable),
+            Path(sys.executable).resolve(),
+            Path(sys.prefix),
+            Path(sys.base_prefix),
+            Path(sys.exec_prefix),
+        ]
+        venv = os.environ.get("VIRTUAL_ENV")
+        if venv:
+            candidates.append(Path(venv))
+        return any(_is_within(c, root) for c in candidates)
+    except (OSError, RuntimeError):
+        return True
+
+
 def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple[int, dict[str, Any]]:
     # WHY (#230): a bare `uv run python validate_plugin.py` builds its venv from
     # whatever pyproject.toml `uv` discovers by walking UP from the current working
@@ -345,9 +382,72 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     # `cpv-pre-install-scan` (a user-facing entry point invokable via a bare
     # `python3`). `--with pyyaml` makes the child self-contained regardless of cwd,
     # of `sys.executable`, or of whether a pyproject.toml exists anywhere nearby.
+    # WHY (TRDD-DH9JVMUC): `uv run` started from a cwd INSIDE the plugin under
+    # validation discovers that plugin's pyproject.toml / uv.toml, builds the project
+    # and imports its build backend BEFORE any CPV code starts, so untrusted plugin
+    # code would run inside a pre-install scan (measured with uv 0.13.9: the fixture
+    # backend wrote its marker; reports_dev/dh9jvmuc/20261129_155738+0100-measure.md,
+    # cases 1-2). Further measurements, same uv, VIRTUAL_ENV unset:
+    #   * a `.venv/` committed in the target, cwd inside it: `uv run --no-project
+    #     --no-config --with pyyaml python` RAN the `.pth` file in that venv's
+    #     site-packages (discovered by walking up from the cwd); adding `--isolated`
+    #     or `--python <interpreter outside the target>` did NOT run it.
+    #   * a cwd `uv.toml` with a dead `index-url` redirected `--with pyyaml` even with
+    #     `--no-project`; `--no-config` stopped that.
+    # So: `--no-project` stops project discovery, `--no-config` stops config
+    # discovery, `--isolated` + `--python` stop venv/interpreter discovery. The fixed
+    # cwd below keeps the child from starting inside the target at all; it is the
+    # system temp dir, else the home dir, and on Linux the temp dir (`/tmp`) is
+    # world-writable, so another local user could plant `/tmp/.venv` or
+    # `/tmp/uv.toml`: that is why the flags are needed on top of the cwd. If neither
+    # candidate cwd is usable (or the running interpreter is inside the target) the
+    # function FAILS CLOSED with exit 2 and starts no subprocess. `--with pyyaml`
+    # (#230 above) still carries the dependency the child needs. `root` is made
+    # absolute FIRST: the cwd changes, so a relative root would resolve against it.
+    # `--python` gets the UNRESOLVED sys.executable, so the child runs on the same
+    # interpreter (version-compatible by construction) but in a FRESH uv env holding only
+    # the `--with` packages: the packages of the venv CPV itself runs in are NOT visible
+    # to the child (measured, uv 0.13.9: `--isolated --no-project --no-config --python
+    # <CPV .venv python> --with pyyaml python -c "import pathspec"` -> ModuleNotFoundError).
+    # The flags also override an inherited VIRTUAL_ENV (measured, uv 0.13.9:
+    # a planted VIRTUAL_ENV holding a `.pth` ran it under `--no-project --no-config` alone
+    # and did not with `--isolated`, with `--python <abs>`, or with both).
+    # Measured cwd facts (uv 0.13.9): a `.python-version` in the cwd naming a planted
+    # interpreter RAN it with no flags, and did not under `--no-project --no-config`.
+    # Measured cwd facts (uv 0.13.9): a `.venv` (with a .pth) in the cwd ITSELF ran its .pth
+    # under `--no-project --no-config`, and did not under `--isolated --no-project --no-config`.
+    # NOTE: if CPV itself was started from an interpreter inside the target, that
+    # interpreter's `.pth` files already ran before this guard. The guard only stops the
+    # CHILD from running there; it cannot undo the parent's start (TRDD-DH9JVMUC A10 note).
+    root = root.resolve()
+    if _python_environment_inside(root):
+        return 2, {
+            "error": "the running Python interpreter or its environment is unknown or inside the scan target (TRDD-DH9JVMUC)",
+            "raw_stderr": "",
+        }
+    uv_cwd: Path | None = None
+    locators: tuple[Callable[[], str | Path], ...] = (tempfile.gettempdir, Path.home)
+    for locate in locators:
+        try:
+            cwd_candidate = Path(locate()).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not _is_within(cwd_candidate, root):
+            uv_cwd = cwd_candidate
+            break
+    if uv_cwd is None:
+        return 2, {
+            "error": "no working directory outside the scan target is available for uv (TRDD-DH9JVMUC)",
+            "raw_stderr": "",
+        }
     cmd = [
         "uv",
         "run",
+        "--isolated",
+        "--no-project",
+        "--no-config",
+        "--python",
+        sys.executable,
         "--with",
         "pyyaml",
         "python",
@@ -359,7 +459,7 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     ]
     if marketplace_only:
         cmd.append("--marketplace-only")
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False, cwd=uv_cwd)
 
     # validate_plugin.py has early-exit error paths (path-not-found, "this is a
     # marketplace not a plugin", SKILL.md-at-root, etc.) that print to stderr
