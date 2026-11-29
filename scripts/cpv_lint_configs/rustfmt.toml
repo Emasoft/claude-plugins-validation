@@ -1,0 +1,2 @@
+# CPV-owned rustfmt config (TRDD-Y633WUHQ): passed with `--config-path` so a rustfmt.toml shipped by the
+# plugin under validation is never read. Defaults only; the edition is passed on the command line.

@@ -1,0 +1,4 @@
+# CPV-owned yamllint config (TRDD-Y633WUHQ): passed with `-c` so a yamllint config shipped by the
+# plugin under validation (.yamllint*) is never discovered or applied. Same strictness as the
+# `-d relaxed` the lint engine used before this design.
+extends: relaxed
