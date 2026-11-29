@@ -4668,7 +4668,15 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     # capture_output MUST stay True (the default): the transient classifier
     # reads result.stderr, and with capture_output=False stderr is None, so
     # every failure classified as permanent and the release push could never
-    # retry a network blip. Echo the captured stderr so nothing is swallowed.
+    # retry a network blip. Capturing takes BOTH streams off the terminal, so
+    # both are echoed below, stdout first. The pre-push hook runs
+    # `publish.py --gate`, which prints its verdict ("BLOCKED: ...") on
+    # stdout, and git passes a hook's stdout through on its own stdout (measured
+    # on git 2.56.1; a git that routes it to stderr is covered by the echo too):
+    # echoing stderr alone left only "failed to push some refs" and lost the
+    # reason (TRDD-ZEC9BPZF). On the fallback git_with_retry nothing is
+    # captured, both attributes are None, and the hook's output has already
+    # reached the terminal.
     try:
         _push_res = git_with_retry(
             ["git", "push", "--atomic", publish_remote, *push_refs],
@@ -4681,9 +4689,13 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
             env={**os.environ, _PUBLISH_REMOTE_ENV: publish_remote},
         )
     except subprocess.CalledProcessError as _push_exc:
+        if _push_exc.output:
+            print(_push_exc.output, end="", flush=True)
         if _push_exc.stderr:
             print(_push_exc.stderr, file=sys.stderr, end="")
         raise
+    if _push_res.stdout:
+        print(_push_res.stdout, end="", flush=True)
     if _push_res.stderr:
         print(_push_res.stderr, file=sys.stderr, end="")
     _pushed = tag if dep_tag is None else f"{tag} + {dep_tag}"
