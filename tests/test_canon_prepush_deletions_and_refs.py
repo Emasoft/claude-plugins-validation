@@ -518,6 +518,39 @@ def test_control_known_remote_tip_is_the_scan_base(world: _World) -> None:
     assert "is not in this clone" not in r.stderr
 
 
+def _unpushed_default_commit(world: _World) -> str:
+    """Commit S on the LOCAL default branch (trunk, checked out) that was never pushed; return its sha."""
+    (world.repo / "unpushed.txt").write_text("s\n")
+    _git(world.repo, "add", "unpushed.txt")
+    _git(world.repo, "commit", "-qm", "unpushed default-branch commit")
+    return _git(world.repo, "rev-parse", "HEAD")
+
+
+def test_new_branch_base_never_uses_the_local_default_branch(world: _World) -> None:
+    """Fail-open guard: the remote-tracking default ref is gone, local trunk holds an unpushed S.
+
+    A new branch built on S used to take the local trunk tip (S) as --since-commit, so S sat
+    below the scan start and went to the remote unscanned. No tracking ref: whole-branch scan.
+    """
+    s = _unpushed_default_commit(world)
+    _git(world.repo, "update-ref", "-d", f"refs/remotes/origin/{DEFAULT}")
+    _git(world.repo, "branch", "newb", s)
+    r = world.push(_line("refs/heads/newb", s, "refs/heads/newb", ZERO))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [""], "the local default branch must never be the scan base"
+    assert world.scanned_branches() == ["newb"]
+
+
+def test_control_new_branch_base_is_the_remote_tracking_tip(world: _World) -> None:
+    """Control: tracking ref at T, local trunk ahead at S, new branch at S: the base is T, not S."""
+    t = world.head
+    s = _unpushed_default_commit(world)
+    _git(world.repo, "branch", "newb", s)
+    r = world.push(_line("refs/heads/newb", s, "refs/heads/newb", ZERO))
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [t]
+
+
 class TestShellAllowlist:
     """CANON_PREPUSH_TEST_SHELL may only pick one of the fixed shells; anything else is refused."""
 

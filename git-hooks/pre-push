@@ -405,12 +405,15 @@ def _secret_scan_base(repo_root: Path, remote_sha: str, default_branch: str | No
     """The commit to start the secret scan from — scan ONLY the new commits.
 
     For an existing remote branch that is the remote's current tip (remote_sha).
-    For a brand-new branch (remote side all-zeros) fall back to the default
-    branch tip so already-pushed history is not re-scanned. If neither resolves,
-    return None (scan the whole branch — a fresh repo has no inherited history to
-    false-positive on). A base is only ever a full hex sha (40 or 64 chars): it is
-    handed to trufflehog's `--since-commit`, so anything else is dropped (None =
-    scan the whole branch, never skip the scan).
+    For a brand-new branch (remote side all-zeros) start from the REMOTE-TRACKING
+    default branch tip (refs/remotes/<remote>/<default>) only, so already-pushed
+    history is not re-scanned; never the local default branch, whose unpushed
+    commits would sit below the scan start and go out unscanned. If that ref does
+    not resolve, return None (scan the whole branch: slower, and it may re-report
+    history already on the remote; never skips). A base is only ever a full hex
+    sha (40 or 64 chars): it is handed to trufflehog's `--since-commit`, so
+    anything else is
+    dropped (None = scan the whole branch, never skip the scan).
     """
     if remote_sha and not _is_zero_sha(remote_sha):
         # The remote tip may be a commit this clone never fetched (a force push over
@@ -436,22 +439,36 @@ def _secret_scan_base(repo_root: Path, remote_sha: str, default_branch: str | No
             f"scanning the whole branch (no --since-commit).{NC}"
         )
         return None
-    if default_branch:
-        for ref in (f"{remote}/{default_branch}", default_branch):
-            try:
-                r = subprocess.run(
-                    ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref],
-                    capture_output=True,
-                    text=True,
-                    cwd=str(repo_root),
-                    stdin=subprocess.DEVNULL,
-                    timeout=10,
-                )
-            except (OSError, subprocess.SubprocessError):
-                continue
-            tip = r.stdout.strip()
-            if r.returncode == 0 and _HEX_SHA.fullmatch(tip):
-                return tip
+    if default_branch and remote:
+        # WHY only the remote-tracking ref (full refs/remotes/ name): the LOCAL default
+        # branch may hold commits never pushed, and a base taken from it would put them
+        # below the scan start, so a new branch built on them went to the remote
+        # unscanned (fail-open). A bare "<remote>/<default>" also matched a LOCAL branch
+        # literally named that. Commits reachable from the tracking ref were on the
+        # remote at fetch time: the only safe exclusion, except right after a remote
+        # history rewrite, until the next fetch (see TRDD-S17CN875). Unresolved -> None
+        # -> whole scan.
+        try:
+            r = subprocess.run(
+                [
+                    "git",
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    f"refs/remotes/{remote}/{default_branch}^{{commit}}",
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(repo_root),
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        tip = r.stdout.strip()
+        if r.returncode == 0 and _HEX_SHA.fullmatch(tip):
+            return tip
     return None
 
 

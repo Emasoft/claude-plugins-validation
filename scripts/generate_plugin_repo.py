@@ -6185,9 +6185,11 @@ secret_scan_range() {
 		return 1
 	fi
 	# Scan from the commit already on the remote (nothing new before it). For a
-	# brand-new branch (remote side all-zeros) start from the default branch tip
-	# so inherited history is not re-scanned; if none resolves, scan the whole
-	# branch (a fresh repo has no inherited content to false-positive on).
+	# brand-new branch (remote side all-zeros) start from the REMOTE-TRACKING
+	# default branch tip only; never the local default branch, whose unpushed
+	# commits would sit below the scan start and go out unscanned. No tracking ref
+	# resolves: scan the whole branch (slower, and it may re-report history already
+	# on the remote; it never skips).
 	base=""
 	if ! is_zero_oid "$2"; then
 		# The remote tip is a usable base only when this clone HAS that commit: a force
@@ -6203,7 +6205,14 @@ secret_scan_range() {
 	elif [ -n "$default_branch" ]; then
 		# Full ref names (refs/...) can never be read as an option, so no
 		# --end-of-options is needed; an older git (2.25) rejects that flag here.
-		base="$(git rev-parse --verify --quiet "refs/remotes/$push_remote/$default_branch^{commit}" 2>/dev/null || git rev-parse --verify --quiet "refs/heads/$default_branch^{commit}" 2>/dev/null || true)"
+		# WHY only the remote-tracking ref: the LOCAL default branch may hold commits
+		# never pushed, and a base taken from it would put them below the scan start,
+		# so a new branch built on them went to the remote unscanned (fail-open). A
+		# commit reachable from refs/remotes/<remote>/... was on the remote at fetch
+		# time, the only safe exclusion (except right after a remote history rewrite,
+		# until the next fetch). No tracking ref -> base stays empty -> the
+		# whole branch is scanned.
+		base="$(git rev-parse --verify --quiet "refs/remotes/$push_remote/$default_branch^{commit}" 2>/dev/null || true)"
 	fi
 	# Choose the LOCAL branch trufflehog scans. The scan proves nothing about this
 	# push unless that branch's tip IS the pushed commit ($1): `git push <remote>

@@ -18,11 +18,14 @@ a local bare repo under tmp_path; nothing is pushed by the hook.
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -997,3 +1000,54 @@ def test_a_line_with_a_malformed_sha_is_unclassifiable_never_skipped_and_never_s
     assert r.returncode != 0, r.stdout + r.stderr
     assert DIRECT in r.stdout or "cannot secret-scan" in r.stdout
     assert not log.exists() or "--since-commit" not in log.read_text()
+
+
+def _load_hook_module() -> ModuleType:
+    """Import the hook file (no .py suffix) as a module so its helpers can be called directly."""
+    loader = importlib.machinery.SourceFileLoader("cpv_own_prepush_under_test", str(CPV_HOOK))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def _unpushed_main_commit(repo: Path) -> str:
+    """Commit S on the checked-out local default branch (main) without pushing it; return its sha."""
+    (repo / "unpushed.txt").write_text("s\n")
+    _git(repo, "add", "unpushed.txt")
+    _git(repo, "commit", "-qm", "unpushed default-branch commit")
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_scan_base_for_a_new_branch_never_comes_from_the_local_default_branch(tmp_path: Path) -> None:
+    """Fail-open guard: with no refs/remotes/origin/main the base is None (whole-branch scan).
+
+    The old code fell back to local main, whose unpushed commit S then sat below --since-commit
+    and went to the remote unscanned.
+    """
+    repo, _t = _make_repo(tmp_path, "origin", "main", set_head=True)
+    _unpushed_main_commit(repo)
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    assert _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin") is None
+
+
+def test_scan_base_for_a_new_branch_never_comes_from_a_local_branch_named_like_the_tracking_ref(
+    tmp_path: Path,
+) -> None:
+    """Fail-open guard: a LOCAL branch literally named origin/main must not stand in for refs/remotes/origin/main."""
+    repo, _t = _make_repo(tmp_path, "origin", "main", set_head=True)
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _unpushed_main_commit(repo)
+    _git(repo, "branch", "origin/main")
+    assert _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin") is None
+
+
+def test_control_scan_base_for_a_new_branch_is_the_remote_tracking_tip(tmp_path: Path) -> None:
+    """Control: refs/remotes/origin/main at T, local main ahead at S: the base is T."""
+    repo, t = _make_repo(tmp_path, "origin", "main", set_head=True)
+    _unpushed_main_commit(repo)
+    assert _git(repo, "rev-parse", "refs/remotes/origin/main").stdout.strip() == t
+    base = _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin")
+    # ubs:ignore -- reviewed: base and t are git commit ids, not secrets (the name _secret_scan_base trips the rule)
+    assert base == t
