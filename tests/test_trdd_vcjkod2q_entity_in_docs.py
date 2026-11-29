@@ -172,12 +172,22 @@ def _invisible_rows(data: dict) -> list[dict]:
 
 
 def test_readme_prose_entity_blocks_strict_gate_and_inline_code_does_not(tmp_path, monkeypatch, capsys) -> None:
-    """TRDD-VCJKOD2Q end to end: README prose entity is a blocking INVISIBLE_TEXT row under --strict; the inline-code control has none."""
+    """TRDD-VCJKOD2Q end to end: the README prose entity alone turns the --strict verdict; the inline-code control has no INVISIBLE_TEXT row."""
     bad = _build_plugin(tmp_path, "vcjk-gate-bad", f"Hello{DEC}world")
     code, data = _run_strict_gate(monkeypatch, capsys, bad)
     rows = _invisible_rows(data)
     assert rows, f"INVISIBLE_TEXT never reached the plugin gate; counts={data['counts']}"
-    assert code != 0, f"a prose entity in README must block --strict; got {code}"
     good = _build_plugin(tmp_path, "vcjk-gate-ctl", f"Use `{DEC}` here")
-    _, ctl = _run_strict_gate(monkeypatch, capsys, good)
+    ctl_code, ctl = _run_strict_gate(monkeypatch, capsys, good)
     assert _invisible_rows(ctl) == [], _invisible_rows(ctl)
+    # Discriminating: the two plugins differ only in the README line, so the
+    # control's verdict is the baseline. The entity must flip a passing
+    # baseline, or (if the minimal plugin already fails --strict for some
+    # other finding) add blocking rows that are exactly its INVISIBLE_TEXT rows.
+    if ctl_code == 0:
+        assert code != 0, f"a prose entity in README must turn --strict red; got {code}"
+    else:
+        blocking = ("CRITICAL", "MAJOR", "MINOR", "NIT")
+        bad_blocking = [r for r in data["results"] if r["level"] in blocking]
+        ctl_blocking = [r for r in ctl["results"] if r["level"] in blocking]
+        assert len(bad_blocking) - len(ctl_blocking) == len(rows) > 0, (len(bad_blocking), len(ctl_blocking), len(rows))
