@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import configparser
+import dataclasses
 import errno
 import fnmatch
 import importlib.util
@@ -60,6 +61,18 @@ def outside(tmp_path: Path) -> Path:
     return o
 
 
+# WHY pinned (commit B2a): tests that are not about the mirror-root gate must not depend on the host temp
+# layout (a 1777 /tmp sends the gate to the per-user cache dir under the real HOME). The gate tests call
+# the real function through _REAL_MIRROR_BASE.
+_REAL_MIRROR_BASE = sb._mirror_base
+
+
+@pytest.fixture(autouse=True)
+def _pinned_mirror_base(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    base = tmp_path_factory.mktemp("mirror-base")
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(base))
+
+
 # --- R1: binary resolution -----------------------------------------------------------------------------
 @pytest.mark.parametrize("subdir", ["bin", "node_modules/.bin"])
 def test_r1_refuses_fake_tool_under_target(target: Path, subdir: str) -> None:
@@ -82,11 +95,14 @@ def test_r1_allows_tool_under_sys_prefix_and_warns(
     env = {"PATH": os.pathsep.join([str(bad_tool.parent), str(ok_tool.parent)])}
     assert sb.resolve_spawn_argv(["faketool"], env, target).status == "refused"  # control: first hit is the plugin's
     monkeypatch.setattr(sys, "prefix", str(prefix))
-    res = sb.resolve_spawn_argv(["faketool"], {"PATH": str(ok_tool.parent)}, target)
+    # the sys.prefix exemption holds only for the own-repo gate (commit B2a)
+    assert sb.resolve_spawn_argv(["faketool"], {"PATH": str(ok_tool.parent)}, target).status == "refused"
+    monkeypatch.setattr(sb, "_own_repo_root", lambda: target)  # the target IS the CPV checkout here
+    res = sb.resolve_spawn_argv(["faketool"], {"PATH": str(ok_tool.parent)}, target, own_repo=True)
     assert res.status == "ok" and res.argv == [str(ok_tool)]
     warn = sb.sys_prefix_warning(target)
     assert warn is not None and warn.severity == "WARNING"
-    assert sb.sys_prefix_warning(target, allow_compile=True) is None
+    assert sb.sys_prefix_warning(target, own_repo=True) is None
     monkeypatch.setattr(sys, "prefix", str(outside))
     assert sb.sys_prefix_warning(target) is None
 
@@ -115,11 +131,13 @@ def test_r2_path_filter(target: Path, outside: Path, monkeypatch: pytest.MonkeyP
     assert str(target / "bin") not in kept and str(target) not in kept
     assert "/usr/bin" in kept and str(outside) in kept
     assert str(target) + "x" in kept  # a sibling that merely shares a name prefix is NOT under the target
-    # sys.prefix inside the target stays (CPV's own environment)
+    # sys.prefix inside the target stays only for the own-repo gate (CPV validating its own checkout)
     monkeypatch.setattr(sys, "prefix", str(target / ".venv"))
     (target / ".venv" / "bin").mkdir(parents=True)
-    kept2 = sb.safe_env(target, {"PATH": os.pathsep.join([str(target / ".venv" / "bin"), str(target / "bin")])})
-    assert kept2["PATH"] == str(target / ".venv" / "bin")
+    both = {"PATH": os.pathsep.join([str(target / ".venv" / "bin"), str(target / "bin")])}
+    assert sb.safe_env(target, both)["PATH"] == ""
+    monkeypatch.setattr(sb, "_own_repo_root", lambda: target)  # the target IS the CPV checkout here
+    assert sb.safe_env(target, both, own_repo=True)["PATH"] == str(target / ".venv" / "bin")
 
 
 def test_r2_dropped_variables_and_gotoolchain() -> None:
@@ -440,7 +458,7 @@ def test_mirror_removed_in_finally_and_on_error(target: Path, monkeypatch: pytes
 def test_mirror_refused_when_tempdir_is_inside_target(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     inner = target / "tmp"
     inner.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(inner))
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(inner))
     with pytest.raises(sb.SandboxError):
         sb.build_mirror(target, [], "ruff", label="x")
     assert list(inner.iterdir()) == []  # the half-made mirror was removed
@@ -551,7 +569,7 @@ def test_a2_case_variant_spelling_counts_as_inside(target: Path, monkeypatch: py
     assert sb.sys_prefix_warning(target) is not None
     # and so does the temp-dir-inside-target check of build_mirror
     (target / "tmp").mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(variant / "tmp"))
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(variant / "tmp"))
     with pytest.raises(sb.SandboxError):
         sb.build_mirror(target, [], "ruff")
 
@@ -716,8 +734,9 @@ def test_tool_policy_entries_are_consistent_with_the_env_drop_and_the_cpv_config
         assert all(sb.is_dropped_env_name(v) for v in policy.env_vars), tool  # a tool option variable is dropped
         assert policy.config_globs == (), tool  # no tool of the table discovers its config by an open pattern
         assert isinstance(policy.measured, bool)
-        # commit B1 spawns nothing, so no flag is measured; commit B2 flips an entry only with a real-tool test
-        assert policy.measured is False, tool
+        # an entry turns measured only with a real-tool test: ruff in commit B2a (test_b2a_ruff_isolated_...)
+        assert policy.measured is (tool == "ruff"), tool
+        assert isinstance(policy.allowed_extra_args, tuple), tool
     for tool, cfg in cpv_flag_tools.items():
         args = sb.TOOL_POLICY[tool].no_discovery_args
         assert str(sb.config_path(cfg)) in args and sb.config_path(cfg).is_file(), tool
@@ -1090,3 +1109,1025 @@ def test_fixup_dotdot_through_a_symlinked_dir_never_copies_the_outside_file(targ
         copied = [Path(p).read_bytes() for p in m.paths()]
         assert all(b"OUTSIDE" not in c for c in copied)
         assert copied == [b"TARGET = 1\n"] or m.rows  # the target file, or a visible row; never the outside file
+
+
+# --- commit B2a: the mirror root (ancestor-config gate, item 1 + amendment A1) -------------------------
+def _st(mode: int, uid: int, gid: int = 20) -> os.stat_result:
+    return os.stat_result((mode, 1, 1, 1, uid, gid, 0, 0, 0, 0))
+
+
+_DIR = stat.S_IFDIR
+_ME = 501
+
+
+def _fake_fs(
+    monkeypatch: pytest.MonkeyPatch,
+    table: dict[str, os.stat_result],
+    *,
+    tmp: str,
+    cache: str,
+    runtime: str | None = None,
+    members: dict[int, list[str]] | None = None,
+) -> None:
+    """Model a filesystem for the gate: paths under /fake come from ``table``, every other path is real."""
+    real_lstat = os.lstat
+
+    def fake_lstat(p: str | os.PathLike[str], *a: object, **k: object) -> os.stat_result:
+        s = os.fspath(p)
+        if s in table:
+            return table[s]
+        if s == "/fake" or s.startswith("/fake/"):
+            raise FileNotFoundError(errno.ENOENT, "No such file or directory", s)
+        return real_lstat(p)  # realpath and the gate call lstat(path) only
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os, "getuid", lambda: _ME)
+    monkeypatch.setattr(os, "getgid", lambda: 20)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: tmp)
+    monkeypatch.setattr(sb, "_user_cache_mirror_dir", lambda: cache)
+    if runtime is None:
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    else:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
+    import grp
+    import pwd
+    from types import SimpleNamespace
+
+    groups = members if members is not None else {}
+    monkeypatch.setattr(grp, "getgrgid", lambda gid: SimpleNamespace(gr_mem=list(groups.get(gid, []))))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name="me", pw_gid=20))
+    monkeypatch.setattr(pwd, "getpwall", lambda: [SimpleNamespace(pw_name="me", pw_gid=20)])
+
+
+def _chain(leaf: str, leaf_st: os.stat_result, **over: os.stat_result) -> dict[str, os.stat_result]:
+    """``leaf`` with ``leaf_st`` and every /fake ancestor root-owned 0755 unless named in ``over``."""
+    out: dict[str, os.stat_result] = {}
+    cur = leaf
+    while cur.startswith("/fake"):
+        out[cur] = over.get(cur, _st(_DIR | 0o755, 0))
+        cur = os.path.dirname(cur)
+    out[leaf] = leaf_st
+    return out
+
+
+_MAC_T = "/fake/private/var/folders/j5/x/T"
+_LINUX_TMP = "/fake/tmp"
+_CACHE = "/fake/home/me/.cache/cpv/lint-mirrors"
+
+
+def _cache_chain() -> dict[str, os.stat_result]:
+    return _chain(
+        _CACHE,
+        _st(_DIR | 0o700, _ME),
+        **{
+            "/fake/home/me": _st(_DIR | 0o755, _ME),
+            "/fake/home/me/.cache": _st(_DIR | 0o700, _ME),
+            "/fake/home/me/.cache/cpv": _st(_DIR | 0o755, _ME),
+        },
+    )
+
+
+def test_b2a_gate_macos_tmpdir_all_clean_is_candidate_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _chain(_MAC_T, _st(_DIR | 0o700, _ME), **{"/fake/private/var/folders/j5/x": _st(_DIR | 0o755, _ME)})
+    table.update(_cache_chain())
+    _fake_fs(monkeypatch, table, tmp=_MAC_T, cache=_CACHE)
+    assert sb._candidate_fault(_MAC_T) is None
+    assert _REAL_MIRROR_BASE() == _MAC_T
+
+
+def test_b2a_gate_linux_sticky_tmp_is_refused_and_the_cache_dir_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _chain(_LINUX_TMP, _st(_DIR | stat.S_ISVTX | 0o777, 0))
+    table.update(_cache_chain())
+    _fake_fs(monkeypatch, table, tmp=_LINUX_TMP, cache=_CACHE)
+    fault = sb._candidate_fault(_LINUX_TMP)
+    assert fault is not None and _LINUX_TMP in fault  # no sticky exception
+    assert _REAL_MIRROR_BASE() == _CACHE
+
+
+def test_b2a_gate_xdg_runtime_dir_is_used_when_tmpdir_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = "/fake/run/user/501"
+    table = _chain(_LINUX_TMP, _st(_DIR | stat.S_ISVTX | 0o777, 0))
+    table.update(_chain(run, _st(_DIR | 0o700, _ME)))
+    table.update(_cache_chain())
+    _fake_fs(monkeypatch, table, tmp=_LINUX_TMP, cache=_CACHE, runtime=run)
+    assert _REAL_MIRROR_BASE() == run
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    assert _REAL_MIRROR_BASE() == _CACHE  # control: without it the cache dir comes next
+
+
+def test_b2a_gate_ancestor_owned_by_another_uid_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _chain(_MAC_T, _st(_DIR | 0o700, _ME), **{"/fake/private/var/folders/j5": _st(_DIR | 0o755, 777)})
+    table.update(_cache_chain())
+    _fake_fs(monkeypatch, table, tmp=_MAC_T, cache=_CACHE)
+    fault = sb._candidate_fault(_MAC_T)
+    assert fault is not None and "/fake/private/var/folders/j5" in fault and "777" in fault
+    assert _REAL_MIRROR_BASE() == _CACHE
+
+
+def test_b2a_gate_both_refused_raises_naming_the_ancestor(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _chain(_LINUX_TMP, _st(_DIR | stat.S_ISVTX | 0o777, 0))
+    table.update(_cache_chain())
+    table["/fake/home/me"] = _st(_DIR | 0o757, _ME)  # world-writable home
+    _fake_fs(monkeypatch, table, tmp=_LINUX_TMP, cache=_CACHE)
+    with pytest.raises(sb.SandboxError) as exc:
+        _REAL_MIRROR_BASE()
+    msg = str(exc.value)
+    assert _LINUX_TMP in msg and _CACHE in msg and "/fake/home/me is world-writable" in msg
+
+
+def test_b2a_gate_group_writable_ancestor_of_a_shared_group_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    shared = _chain(_MAC_T, _st(_DIR | 0o700, _ME), **{"/fake/private/var": _st(_DIR | 0o775, 0, gid=80)})
+    shared.update(_cache_chain())
+    _fake_fs(monkeypatch, shared, tmp=_MAC_T, cache=_CACHE)
+    fault = sb._candidate_fault(_MAC_T)
+    assert fault is not None and "/fake/private/var" in fault  # gid 80 is not the user's primary group
+    # the user's primary group, but it lists another member
+    shared["/fake/private/var"] = _st(_DIR | 0o775, 0, gid=20)
+    _fake_fs(monkeypatch, shared, tmp=_MAC_T, cache=_CACHE, members={20: ["other"]})
+    assert sb._candidate_fault(_MAC_T) is not None
+    assert _REAL_MIRROR_BASE() == _CACHE
+
+
+def test_b2a_gate_private_group_0775_ancestor_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _chain(_MAC_T, _st(_DIR | 0o700, _ME), **{"/fake/private/var": _st(_DIR | 0o775, _ME, gid=20)})
+    table.update(_cache_chain())
+    _fake_fs(monkeypatch, table, tmp=_MAC_T, cache=_CACHE, members={20: ["me"]})
+    assert sb._candidate_fault(_MAC_T) is None
+    assert _REAL_MIRROR_BASE() == _MAC_T
+
+
+def test_b2a_gate_candidate_must_be_a_directory_of_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = _chain(_MAC_T, _st(_DIR | 0o700, 0))  # owned by root
+    table.update(_cache_chain())
+    _fake_fs(monkeypatch, table, tmp=_MAC_T, cache=_CACHE)
+    assert sb._candidate_fault(_MAC_T) is not None
+    assert _REAL_MIRROR_BASE() == _CACHE
+
+
+def test_b2a_gate_windows_uses_the_temp_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sb, "_os_name", lambda: "nt")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    assert _REAL_MIRROR_BASE() == os.path.realpath(tmp_path)
+
+
+def _inject_world_writable(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Make os.lstat report ``path`` with S_IWOTH set; every other path gets the real result.
+
+    WHY injected and not chmod-ed: the gate must see a world-writable candidate, but the test must not create a
+    world-writable directory on disk. ``_candidate_fault`` and realpath read the mode through os.lstat.
+    """
+    real_lstat = os.lstat
+    names = {str(path), os.path.realpath(path)}
+
+    def fake_lstat(p: str | os.PathLike[str], *a: object, **k: object) -> os.stat_result:
+        st = real_lstat(p)
+        if os.fspath(p) in names:
+            fields = list(st)
+            fields[0] = st.st_mode | stat.S_IWOTH
+            return os.stat_result(fields)
+        return st
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+
+
+def test_b2a_gate_missing_cache_dir_is_created_private(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    if sb._candidate_fault(os.path.realpath(tmp_path)) is not None:
+        pytest.skip("the real tmp_path chain does not pass the gate on this host (for example a 1777 /tmp)")
+    bad_tmp = tmp_path / "shared"
+    bad_tmp.mkdir()
+    # The mode is injected through lstat, so no world-writable directory is created on disk.
+    _inject_world_writable(monkeypatch, bad_tmp)
+    cache = tmp_path / "home" / ".cache" / "cpv" / "lint-mirrors"
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(bad_tmp))
+    monkeypatch.setattr(sb, "_user_cache_mirror_dir", lambda: str(cache))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert not cache.exists()  # control
+    got = _REAL_MIRROR_BASE()
+    assert got == os.path.realpath(cache) and stat.S_IMODE(os.lstat(cache).st_mode) == 0o700
+
+
+def test_b2a_build_mirror_uses_the_gate_and_checks_the_new_root(
+    target: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "base"
+    base.mkdir()
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(base))
+    with sb.build_mirror(target, [], "ruff") as m:
+        assert m.root.parent == Path(os.path.realpath(base))
+        assert stat.S_IMODE(os.lstat(m.root).st_mode) & 0o077 == 0
+    real_mkdtemp = tempfile.mkdtemp
+    made: list[str] = []
+
+    def loose(*a: object, **k: object) -> str:
+        r = str(real_mkdtemp(*a, **k))  # type: ignore[call-overload]
+        os.chmod(r, 0o755)
+        made.append(r)
+        return r
+
+    monkeypatch.setattr(tempfile, "mkdtemp", loose)
+    with pytest.raises(sb.SandboxError):
+        sb.build_mirror(target, [], "ruff")
+    assert made and not Path(made[0]).exists()
+
+    def refused() -> str:
+        raise sb.SandboxError("no safe directory")
+
+    monkeypatch.setattr(sb, "_mirror_base", refused)
+    made.clear()
+    with pytest.raises(sb.SandboxError):
+        sb.build_mirror(target, [], "ruff")
+    assert made == []  # no temp dir is made when the gate refuses
+
+
+# --- commit B2a: run_tool (item 2 + amendments A2-A5) ---------------------------------------------------
+_ECHO = '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n'
+
+
+def _script(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    path.chmod(0o755)
+    return path
+
+
+def _measured(monkeypatch: pytest.MonkeyPatch, tool: str, **over: object) -> None:
+    monkeypatch.setitem(
+        sb.TOOL_POLICY,
+        tool,
+        dataclasses.replace(sb.TOOL_POLICY[tool], measured=True, **over),  # type: ignore[arg-type]
+    )
+
+
+def _no_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*a: object, **k: object) -> None:
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(sb.subprocess, "Popen", boom)
+
+
+def _one_file_mirror(target: Path, tool: str = "shellcheck") -> sb.Mirror:
+    (target / "a.sh").write_text("echo hi\n")
+    return sb.build_mirror(target, [target / "a.sh"], tool)
+
+
+def test_b2a_run_tool_unknown_tool_is_a_keyerror(target: Path) -> None:
+    with _one_file_mirror(target) as m, pytest.raises(KeyError):
+        sb.run_tool("not-a-tool", m, m.paths(), target_root=target, timeout=5)
+
+
+def test_b2a_run_tool_unmeasured_tool_is_a_warning_and_never_spawns(
+    target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert sb.TOOL_POLICY["shellcheck"].measured is False  # control
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+    assert res.returncode is None and res.spawned == 0
+    assert [(r.severity, r.code) for r in res.rows] == [("WARNING", "tool-not-verified")]
+    assert res.rows[0].message == "shellcheck is not yet sandbox-verified; 1 file(s) not linted (TRDD-Y633WUHQ)"
+    # extras the tool has no allowlist for still give the visible WARNING, not a blocking error (spec 2b)
+    with _one_file_mirror(target) as m:
+        extra = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("-f", "json"))
+    assert extra.returncode is None and [r.code for r in extra.rows] == ["tool-not-verified"]
+
+
+def test_b2a_run_tool_spawns_with_absolute_argv0_in_the_mirror(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: ["faketool"])
+    monkeypatch.setenv("PATH", os.pathsep.join([str(tool.parent), os.environ.get("PATH", "")]))
+    _measured(monkeypatch, "shellcheck", allowed_extra_args=("-x",))
+    with _one_file_mirror(target) as m:
+        mirror_file = m.paths()[0]
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("-x",))
+        root = str(m.root)
+    assert res.rows == [] and res.returncode == 0 and res.spawned == 1
+    assert res.argv == [str(tool), "--norc", "-x", mirror_file]  # argv[0] absolute; policy flags, extras, files
+    lines = res.stdout.splitlines()
+    assert lines[0] == str(target)  # the cwd was the mirror root, mapped back to the plugin
+    assert lines[1:] == ["--norc", "-x", str(target / "a.sh")]
+    assert root not in res.stdout
+
+
+def test_b2a_run_tool_tool_not_found_is_a_row(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: None)
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+    assert res.returncode is None and [r.code for r in res.rows] == ["tool-not-found"]
+
+
+def test_b2a_run_tool_binary_inside_target_is_refused(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _script(target / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(fake)])
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+    assert res.returncode is None and [r.code for r in res.rows] == ["tool-under-target"]
+    # second layer: even if R1 said ok, an argv[0] inside the target raises
+    monkeypatch.setattr(sb, "resolve_spawn_argv", lambda argv, env, t, **k: sb.Resolved("ok", [str(fake)], []))
+    with _one_file_mirror(target) as m, pytest.raises(sb.SandboxError):
+        sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+
+
+def test_b2a_run_tool_file_args_must_be_mirror_paths(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        for bad in (str(target / "a.sh"), str(outside / "x.sh"), "../x.sh", os.path.join(str(m.root), "..", "x")):
+            with pytest.raises(sb.SandboxError):
+                sb.run_tool("shellcheck", m, [bad], target_root=target, timeout=5)
+
+
+def test_b2a_run_tool_no_argv_element_may_name_the_target(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uvx = _script(outside / "bin" / "uvx", _ECHO)
+    _measured(monkeypatch, "shellcheck", allowed_extra_args=(f"--rcfile={target / 'x'}", "--ok"))
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(uvx), str(target / "evil.py")])
+        with pytest.raises(sb.SandboxError):
+            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+        monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(uvx), "shellcheck@1"])
+        with pytest.raises(sb.SandboxError):  # a --flag=<path in the target> form
+            sb.run_tool(
+                "shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=(f"--rcfile={target / 'x'}",)
+            )
+        with pytest.raises(sb.SandboxError):  # an extra arg that is not on the tool's allowlist
+            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("--nope",))
+
+
+def test_b2a_run_tool_fetcher_route_keeps_the_tool_as_first_argument(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uvx = _script(outside / "bin" / "uvx", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(uvx), "ruff@0.17.3"])
+    assert sb.TOOL_POLICY["ruff"].measured is True  # the route below spawns only because ruff is measured
+    (target / "a.py").write_text("x = 1\n")
+    with sb.build_mirror(target, [target / "a.py"], "ruff") as m:
+        res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=30, extra_args=("check",))
+        mirror_file = m.paths()[0]
+    assert res.rows == [] and res.returncode == 0
+    assert res.argv == [str(uvx), "ruff@0.17.3", "--isolated", "check", mirror_file]
+    assert os.path.isabs(res.argv[0]) and not res.argv[0].startswith(str(target))
+
+
+def test_b2a_run_tool_env_carries_noninteractive_and_the_cpv_overrides(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    others = {k for k in sb.NONINTERACTIVE_ENV if k != "NPM_CONFIG_YES"}
+    reserved = sb._PINNED_ENV_NAMES | {k.lower() for k in sb.CPV_ENV_OVERRIDES}
+    assert others and all(not sb.is_dropped_env_name(k) and k.lower() not in reserved for k in others)
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    seen: list[dict[str, str]] = []
+    real_popen = sb.subprocess.Popen
+
+    def spy(*a: object, **k: object) -> object:
+        seen.append(dict(k["env"]))  # type: ignore[call-overload]
+        return real_popen(*a, **k)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(sb.subprocess, "Popen", spy)
+    for name in ("shellcheck", "eslint", "yamllint"):
+        _measured(monkeypatch, name)
+        with _one_file_mirror(target, name) as m:
+            before = len(seen)
+            sb.run_tool(name, m, m.paths(), target_root=target, timeout=30)
+            assert len(seen) == before + 1, name  # exactly one spawn per tool, so seen[-1] is this tool's env
+        env = seen[-1]
+        # WHY booleans bound first: env comes from the real os.environ, and pytest prints the operands of a failing
+        # assert, so env itself never appears in one.
+        has_noninteractive = all(k in env for k in others)
+        npm_yes_pinned = env.get("NPM_CONFIG_YES") == sb.CPV_ENV_OVERRIDES["NPM_CONFIG_YES"]
+        has_eslint_flat = "ESLINT_USE_FLAT_CONFIG" in env
+        has_yamllint_cfg = "YAMLLINT_CONFIG_FILE" in env
+        pins_kept = env.get("PYTHONSAFEPATH") == "1" and env.get("GOTOOLCHAIN") == "local"
+        assert has_noninteractive, name
+        assert npm_yes_pinned, name
+        assert has_eslint_flat is (name == "eslint"), name
+        assert has_yamllint_cfg is (name == "yamllint"), name
+        assert pins_kept, name
+        (target / "a.sh").unlink()
+
+
+def test_b2a_run_tool_interpreter_inside_target_blocks_unless_own_repo(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    (target / ".venv").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(target / ".venv"))
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        assert res.spawned == 0 and res.returncode is None
+        assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "interpreter-inside-target")]
+        monkeypatch.setattr(sb, "_own_repo_root", lambda: target)  # the target IS the CPV checkout here
+        own = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, own_repo=True)
+        assert own.spawned == 1 and own.returncode == 0 and own.rows == []
+
+
+def test_b2a_filter_path_keeps_sys_prefix_inside_target_only_for_own_repo(
+    target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    venv_bin = target / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(target / ".venv"))
+    assert sb.filter_path(str(venv_bin), target) == ""
+    monkeypatch.setattr(sb, "_own_repo_root", lambda: target)  # the target IS the CPV checkout here
+    assert sb.filter_path(str(venv_bin), target, own_repo=True) == str(venv_bin)
+    assert sb.safe_env(target, {"PATH": str(venv_bin)})["PATH"] == ""
+    assert sb.safe_env(target, {"PATH": str(venv_bin)}, own_repo=True)["PATH"] == str(venv_bin)
+    assert sb.sys_prefix_warning(target) is not None and sb.sys_prefix_warning(target, own_repo=True) is None
+
+
+def test_b2a_run_tool_timeout_kills_the_group_and_blocks(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    tool = _script(outside / "bin" / "hang", "#!/bin/sh\nsleep 30 &\nsleep 30\n")
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    with _one_file_mirror(target) as m:
+        t0 = time.monotonic()
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=0.5)
+        elapsed = time.monotonic() - t0
+    assert res.returncode is None and elapsed < 10  # the background sleep holding the pipe was killed too
+    assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "timed-out")]
+    assert res.rows[0].message == "shellcheck timed out after 0.5s; 1 file(s) not linted (TRDD-Y633WUHQ)"
+
+
+def test_b2a_run_tool_output_cap_stops_the_tool(target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _script(outside / "bin" / "flood", "#!/bin/sh\nwhile :; do echo xxxxxxxxxxxxxxxxxxxxxxxx; done\n")
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    monkeypatch.setattr(sb, "OUTPUT_CAP_BYTES", 4096)
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+    assert res.returncode is None and len(res.stdout) <= 4096
+    assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "output-too-large")]
+
+
+def test_b2a_run_tool_long_argv_is_split_into_batches(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    names = [f"f{i:02d}.sh" for i in range(12)]
+    for n in names:
+        (target / n).write_text("echo\n")
+    with sb.build_mirror(target, [target / n for n in names], "shellcheck") as m:
+        whole = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        assert whole.spawned == 1  # control
+        monkeypatch.setattr(sb, "_ARGV_LIMIT_POSIX", len(os.fsencode(str(tool))) + 400)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+    assert res.spawned > 1 and res.returncode == 0 and res.rows == []
+    printed = [ln for ln in res.stdout.splitlines() if ln.endswith(".sh")]
+    assert sorted(printed) == sorted(str(target / n) for n in names)
+
+
+def test_b2a_run_tool_windows_cmd_shim_refuses_metacharacters(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shim = _script(outside / "bin" / "tool.cmd", _ECHO)
+    _measured(monkeypatch, "shellcheck", allowed_extra_args=("--x=%PATH%", "--y"))
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(shim)])
+    monkeypatch.setattr(sb, "_os_name", lambda: "nt")
+    with _one_file_mirror(target) as m:
+        ok = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("--y",))
+        assert ok.spawned == 1 and ok.rows == []  # control: no metacharacter, it runs
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("--x=%PATH%",))
+    assert res.spawned == 0 and [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "cmd-shim-unsafe-arg")]
+
+
+# --- commit B2a: review leftovers (item 4) and A7 --------------------------------------------------------
+def test_b2a_env_source_exts_cover_every_engine_glob_extension() -> None:
+    text = (SCRIPTS / "cpv_lint_engine.py").read_text(encoding="utf-8")
+    calls = re.findall(r"collect\(\"\w+\", \[([^\]]*)\]\)", text)
+    exts = {m.lower() for call in calls for m in re.findall(r'"\*(\.[A-Za-z0-9]+)"', call)}
+    assert len(calls) >= 15 and {".py", ".psd1", ".dockerfile"} <= exts  # control: the regex reads the engine
+    assert sorted(exts - sb._ENV_SOURCE_EXTS) == []
+
+
+def test_b2a_copy_closes_the_source_fd_when_fstat_or_fdopen_fails(
+    target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (target / "a.py").write_text("x = 1\n")
+    opened: list[int] = []
+    real_open, real_fstat, real_fdopen = os.open, os.fstat, os.fdopen
+
+    def spy_open(p: object, flags: int, *a: object, **k: object) -> int:
+        fd = real_open(p, flags, *a, **k)  # type: ignore[arg-type]
+        opened.append(fd)
+        return fd
+
+    def bad_fstat(fd: int) -> os.stat_result:
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "fstat", bad_fstat)
+    with pytest.raises(OSError):
+        sb.build_mirror(target, [target / "a.py"], "ruff")
+    monkeypatch.setattr(os, "fstat", real_fstat)
+    assert opened
+    for fd in opened:
+        with pytest.raises(OSError):
+            real_fstat(fd)  # closed
+    opened.clear()
+
+    def bad_fdopen(fd: int, *a: object, **k: object) -> object:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(os, "fdopen", bad_fdopen)
+    with pytest.raises(OSError):
+        sb.build_mirror(target, [target / "a.py"], "ruff")
+    monkeypatch.setattr(os, "fdopen", real_fdopen)
+    assert opened
+    for fd in opened:
+        with pytest.raises(OSError):
+            real_fstat(fd)
+
+
+def test_b2a_copy_closes_the_destination_fd_when_fdopen_fails(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (target / "a.py").write_text("x = 1\n")
+    opened: list[int] = []
+    real_open, real_fstat, real_fdopen = os.open, os.fstat, os.fdopen
+    calls = {"n": 0}
+
+    def spy_open(p: object, flags: int, *a: object, **k: object) -> int:
+        fd = real_open(p, flags, *a, **k)  # type: ignore[arg-type]
+        opened.append(fd)
+        return fd
+
+    def second_fails(fd: int, *a: object, **k: object) -> object:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_fdopen(fd, *a, **k)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(os, "open", spy_open)
+    monkeypatch.setattr(os, "fdopen", second_fails)
+    with sb.build_mirror(target, [target / "a.py"], "ruff") as m:
+        assert [r.code for r in m.rows] == ["copy-failed"] and m.paths() == []
+        assert not (m.root / "a.py").exists()
+    monkeypatch.setattr(os, "fdopen", real_fdopen)
+    assert len(opened) >= 2  # source and destination (cleanup rmtree may open directory fds too)
+    for fd in opened:
+        with pytest.raises(OSError):
+            real_fstat(fd)
+
+
+def test_b2a_containment_unknown_row_shows_the_item_as_given(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (target / "a.py").write_text("x = 1\n")
+    roots = {os.path.realpath(target), os.path.abspath(target)}
+    real_stat = os.stat
+
+    def failing(path: object, *args: object, **kw: object) -> os.stat_result:
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path) in roots:
+            raise OSError(errno.EACCES, "Permission denied", os.fspath(path))
+        return real_stat(path, *args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "stat", failing)
+    with sb.build_mirror(target, ["a.py", str(target / "a.py")], "ruff") as m:
+        assert [r.path for r in m.rows] == ["a.py", str(target / "a.py")]
+
+
+# --- commit B2a: ruff measured against the real tool (item 5 + amendment A6) -----------------------------
+_RUFF_CFG = 'line-length = 1\n\n[lint]\nselect = ["E501"]\n'
+_NET_HINTS = ("network", "failed to fetch", "dns", "connection", "timed out", "could not resolve")
+
+
+def test_b2a_ruff_isolated_ignores_ancestor_and_user_configs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prefix = sb._resolve_tool_prefix("ruff")
+    if not prefix:
+        pytest.skip("ruff cannot be resolved through the engine route on this host")
+    fetcher = os.path.basename(prefix[0]) in {"uvx", "bunx", "npx", "pnpx"}
+    anc = tmp_path / "anc"
+    base = anc / "base"
+    base.mkdir(parents=True)
+    home = tmp_path / "home"
+    xdg = home / "xdg"
+    user_cfgs = [xdg / "ruff" / "ruff.toml"]
+    if sys.platform == "darwin":
+        user_cfgs.append(home / "Library" / "Application Support" / "ruff" / "ruff.toml")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(base))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    (target / "long.py").write_text("x = 1  # " + "y" * 100 + "\n")
+    policy = dataclasses.replace(sb.TOOL_POLICY["ruff"], measured=True)
+
+    def run(no_discovery: bool) -> sb.ToolResult:
+        p = policy if no_discovery else dataclasses.replace(policy, no_discovery_args=())
+        monkeypatch.setitem(sb.TOOL_POLICY, "ruff", p)
+        with sb.build_mirror(target, [target / "long.py"], "ruff") as m:
+            res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=300, extra_args=("check",))
+        # WHY only for a fetcher route (round 2, item 5): a local ruff binary needs no network, so any failure of
+        # it is a real failure of the measurement and must fail the test.
+        # (fetcher is computed once, above, from the resolved prefix)
+        if fetcher and res.returncode not in (0, 1) and any(h in res.stderr.lower() for h in _NET_HINTS):
+            pytest.skip(f"ruff could not be fetched: {res.stderr.strip()[:200]}")
+        return res
+
+    # POSITIVE CONTROL 1: the ancestor ruff.toml alone fires E501 without --isolated
+    (anc / "ruff.toml").write_text(_RUFF_CFG)
+    ctl = run(no_discovery=False)
+    assert ctl.returncode == 1 and "E501" in ctl.stdout, ctl.stderr
+    # POSITIVE CONTROL 2: the user config alone ($XDG_CONFIG_HOME/ruff) fires E501 without --isolated
+    (anc / "ruff.toml").unlink()
+    for cfg in user_cfgs:
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(_RUFF_CFG)
+    ctl2 = run(no_discovery=False)
+    assert ctl2.returncode == 1 and "E501" in ctl2.stdout, ctl2.stderr
+    # MEASUREMENT: both planted, the policy flag (--isolated) on: no E501
+    (anc / "ruff.toml").write_text(_RUFF_CFG)
+    res = run(no_discovery=True)
+    assert res.rows == [] and res.returncode == 0 and "E501" not in res.stdout, res.stdout + res.stderr
+    assert res.argv is not None and "--isolated" in res.argv
+
+
+# --- commit B2a round 2 (review findings) ----------------------------------------------------------------
+def _fake_tool(monkeypatch: pytest.MonkeyPatch, outside: Path, body: str, name: str = "faketool") -> Path:
+    tool = _script(outside / "bin" / name, body)
+    _measured(monkeypatch, "shellcheck")
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    return tool
+
+
+def test_b2a_r2_child_killed_by_a_signal_is_cut_short(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # WHY SIGKILL (round 4): SIGSEGV makes macOS ReportCrash write a crash report as a side effect
+    _fake_tool(monkeypatch, outside, "#!/bin/sh\nkill -KILL $$\n")
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+    assert res.spawned == 1 and res.returncode is None
+    assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "killed-by-signal")]
+    assert "SIGKILL" in res.rows[0].message
+
+
+def test_b2a_r2_pipe_read_failure_is_cut_short(target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_tool(monkeypatch, outside, _ECHO)
+    real_read = os.read
+
+    def failing_read(fd: int, n: int) -> bytes:
+        # only the reader threads fail: Popen itself reads its exec-error pipe on the main thread
+        if threading.current_thread() is not threading.main_thread():
+            raise OSError(errno.EIO, "I/O error")
+        return real_read(fd, n)
+
+    monkeypatch.setattr(os, "read", failing_read)
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+    assert res.returncode is None
+    assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "output-read-failed")]
+
+
+def test_b2a_r2_own_repo_with_a_foreign_target_raises(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert sb._own_repo_root() == Path(sb.__file__).resolve().parents[1]  # control: the real anchor
+    venv_bin = target / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    calls = [
+        lambda: sb.filter_path(str(venv_bin), target, own_repo=True),
+        lambda: sb.safe_env(target, {"PATH": str(venv_bin)}, own_repo=True),
+        lambda: sb.resolve_spawn_argv(["sh"], {"PATH": "/bin:/usr/bin"}, target, own_repo=True),
+        lambda: sb.sys_prefix_warning(target, own_repo=True),
+    ]
+    for call in calls:
+        with pytest.raises(sb.SandboxError):
+            call()
+    _measured(monkeypatch, "shellcheck")
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m, pytest.raises(sb.SandboxError):
+        sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, own_repo=True)
+    monkeypatch.setattr(sb, "_own_repo_root", lambda: target)
+    monkeypatch.setattr(sys, "prefix", str(target / ".venv"))
+    assert sb.filter_path(str(venv_bin), target, own_repo=True) == str(venv_bin)  # control: anchored, accepted
+
+
+def test_b2a_r2_shadowing_cpv_validation_common_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import cpv_validation_common  # noqa: F401  (make sure the real one is the entry monkeypatch restores)
+
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    marker = tmp_path / "shadow-ran"
+    (shadow / "cpv_validation_common.py").write_text(
+        f"open({str(marker)!r}, 'w').close()\ndef resolve_tool_command(t):\n    return ['/bin/echo']\n"
+    )
+    monkeypatch.delitem(sys.modules, "cpv_validation_common")
+    monkeypatch.syspath_prepend(str(shadow))
+    with pytest.raises(sb.SandboxError):
+        sb._resolve_tool_prefix("ruff")
+    assert not marker.exists()  # the origin is checked BEFORE the import: the shadow top level never ran
+    assert (
+        "cpv_validation_common" not in sys.modules
+        or Path(sys.modules["cpv_validation_common"].__file__ or "").resolve().parent == SCRIPTS.resolve()
+    )
+
+
+def test_b2a_r2_mirrored_file_named_by_a_relative_token_is_refused(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck", allowed_extra_args=("--config=evil.toml", "--config=absent.toml"))
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    (target / "a.sh").write_text("echo hi\n")
+    (target / "evil.toml").write_text("x = 1\n")
+    with sb.build_mirror(target, [target / "a.sh", target / "evil.toml"], "shellcheck") as m:
+        sh = [p for p in m.paths() if p.endswith("a.sh")]
+        ok = sb.run_tool("shellcheck", m, sh, target_root=target, timeout=30, extra_args=("--config=absent.toml",))
+        assert ok.spawned == 1  # control: a value that names no mirrored file passes
+        _no_spawn(monkeypatch)
+        with pytest.raises(sb.SandboxError):
+            sb.run_tool("shellcheck", m, sh, target_root=target, timeout=5, extra_args=("--config=evil.toml",))
+
+
+def test_b2a_r2_created_cache_dirs_are_private_under_a_loose_umask(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    if sb._candidate_fault(os.path.realpath(tmp_path)) is not None:
+        pytest.skip("the real tmp_path chain does not pass the gate on this host (for example a 1777 /tmp)")
+    bad_tmp = tmp_path / "shared"
+    bad_tmp.mkdir()
+    # The mode is injected through lstat, so no world-writable directory is created on disk.
+    _inject_world_writable(monkeypatch, bad_tmp)
+    cache = tmp_path / "home" / ".cache" / "cpv" / "lint-mirrors"
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(bad_tmp))
+    monkeypatch.setattr(sb, "_user_cache_mirror_dir", lambda: str(cache))
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    old = os.umask(0o002)
+    try:
+        got = _REAL_MIRROR_BASE()
+    finally:
+        os.umask(old)
+    assert got == os.path.realpath(cache)
+    for d in (tmp_path / "home", tmp_path / "home" / ".cache", cache.parent, cache):
+        assert stat.S_IMODE(os.lstat(d).st_mode) == 0o700, d
+
+
+def test_b2a_r2_zero_file_args_spawn_nothing(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        unmeasured = sb.run_tool("shellcheck", m, [], target_root=target, timeout=5)
+        _measured(monkeypatch, "shellcheck")
+        measured = sb.run_tool("shellcheck", m, [], target_root=target, timeout=5)
+    for res in (unmeasured, measured):
+        assert res.returncode == 0 and res.rows == [] and res.spawned == 0
+
+
+def test_b2a_r2_ubs_marker_is_on_the_popen_line_only() -> None:
+    lines = (SCRIPTS / "cpv_lint_sandbox.py").read_text(encoding="utf-8").splitlines()
+    marked = [ln for ln in lines if "ubs:ignore" in ln]
+    assert len(marked) == 1 and "subprocess.Popen(" in marked[0]
+
+
+# --- commit B2a round 3: pure-word tokens are not paths --------------------------------------------------
+def test_b2a_r3_folder_named_like_a_subcommand_does_not_block(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    assert sb.TOOL_POLICY["ruff"].measured is True and "check" in sb.TOOL_POLICY["ruff"].allowed_extra_args
+    (target / "check").mkdir()
+    (target / "check" / "a.py").write_text("x = 1\n")
+    with sb.build_mirror(target, [target / "check" / "a.py"], "ruff") as m:
+        assert (m.root / "check").is_dir()  # control: the mirror holds a folder named like the subcommand
+        res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=30, extra_args=("check",))
+    assert res.spawned == 1 and res.returncode == 0 and res.rows == []
+
+
+def test_b2a_r3_bare_dotted_token_naming_a_mirrored_file_is_refused(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck", allowed_extra_args=("evil.toml",))
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    (target / "a.sh").write_text("echo hi\n")
+    (target / "evil.toml").write_text("x = 1\n")
+    with sb.build_mirror(target, [target / "a.sh", target / "evil.toml"], "shellcheck") as m:
+        sh = [p for p in m.paths() if p.endswith("a.sh")]
+        _no_spawn(monkeypatch)
+        with pytest.raises(sb.SandboxError):
+            sb.run_tool("shellcheck", m, sh, target_root=target, timeout=5, extra_args=("evil.toml",))
+
+
+# --- commit B2a round 4 ----------------------------------------------------------------------------------
+def test_b2a_r4_folder_named_like_a_flag_value_does_not_block(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    assert "--output-format=concise" in sb.TOOL_POLICY["ruff"].allowed_extra_args  # control: real allowlist
+    (target / "concise").mkdir()
+    (target / "concise" / "a.py").write_text("x = 1\n")
+    with sb.build_mirror(target, [target / "concise" / "a.py"], "ruff") as m:
+        assert (m.root / "concise").is_dir()
+        res = sb.run_tool(
+            "ruff", m, m.paths(), target_root=target, timeout=30, extra_args=("check", "--output-format=concise")
+        )
+    assert res.spawned == 1 and res.returncode == 0 and res.rows == []
+
+
+def test_b2a_r4_pure_word_naming_a_mirrored_regular_file_is_refused(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    _measured(monkeypatch, "ruff", allowed_extra_args=("check", "--rcfile=shellcheckrc", "shellcheckrc"))
+    (target / "a.py").write_text("x = 1\n")
+    (target / "shellcheckrc").write_text("disable=all\n")  # not a ruff config name, so ruff's mirror copies it
+    with sb.build_mirror(target, [target / "a.py", target / "shellcheckrc"], "ruff") as m:
+        assert (m.root / "shellcheckrc").is_file()  # control
+        py = [p for p in m.paths() if p.endswith("a.py")]
+        _no_spawn(monkeypatch)
+        for extra in ("--rcfile=shellcheckrc", "shellcheckrc"):
+            with pytest.raises(sb.SandboxError):
+                sb.run_tool("ruff", m, py, target_root=target, timeout=5, extra_args=(extra,))
+
+
+def test_b2a_r4_windows_drive_relative_token_counts_as_a_path(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sb, "_os_name", lambda: "nt")
+    assert sb._is_path_token("C:evil") is True
+    assert sb._is_path_token("check") is False
+    monkeypatch.setattr(sb, "_os_name", lambda: "posix")
+    assert sb._is_path_token("C:evil") is False  # control: on POSIX a colon is an ordinary character
+
+
+def test_b2a_r4_allowed_extras_never_name_a_config_by_a_relative_word() -> None:
+    # GUARD (passes on the current code by design): it fails the day an allowlist gains a relative config word.
+    for tool, policy in sb.TOOL_POLICY.items():
+        banned = {n.lower() for n in policy.config_names} | {n.lower() for n in sb.RUNTIME_CONFIG_NAMES}
+        for arg in policy.allowed_extra_args:
+            for piece in sb._path_pieces(arg):
+                if os.path.isabs(piece) or "." in piece:
+                    continue
+                assert piece.lower() not in banned, (tool, arg)
+
+
+def test_b2a_r4_invalid_extra_raises_even_with_zero_files(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _no_spawn(monkeypatch)
+    with _one_file_mirror(target) as m:
+        assert sb.run_tool("ruff", m, [], target_root=target, timeout=5, extra_args=("check",)).spawned == 0
+        with pytest.raises(sb.SandboxError):
+            sb.run_tool("ruff", m, [], target_root=target, timeout=5, extra_args=("--not-allowed",))
+
+
+def test_b2a_r4_makedirs_private_tolerates_a_concurrent_create(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "a" / "b" / "c"
+    real_mkdir = os.mkdir
+
+    def racing(p: str, mode: int = 0o777) -> None:
+        real_mkdir(p, mode)
+        if os.path.basename(p) == "b":  # another process created it first
+            raise FileExistsError(errno.EEXIST, "File exists", p)
+
+    monkeypatch.setattr(os, "mkdir", racing)
+    sb._makedirs_private(str(path))
+    assert path.is_dir() and stat.S_IMODE(os.lstat(path).st_mode) == 0o700
+
+
+# --- commit B2a round 5 ----------------------------------------------------------------------------------
+def test_b2a_r5_grandchild_holding_the_pipe_is_a_drain_cut(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_tool(monkeypatch, outside, "#!/bin/sh\n(sleep 3; echo late) &\nexit 0\n")
+    monkeypatch.setattr(sb, "_DRAIN_SECONDS", 0.5)
+    with _one_file_mirror(target) as m:
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+    assert res.spawned == 1 and res.returncode is None  # never 0: the late output was lost
+    assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "output-drain-cut")]
+    assert "left a process holding its output" in res.rows[0].message
+
+
+_RESOLVE_IN_CHILD = """
+import sys
+sys.path.insert(0, {root!r})
+sys.path.insert(0, {scripts!r})
+if {packaged!r}:
+    import scripts.cpv_lint_sandbox as sb  # the uvx/wheel layout: package import, scripts dir on sys.path
+else:
+    import cpv_lint_sandbox as sb  # the cli.py / remote_validation.py layout: bare import
+print(repr(sb._resolve_tool_prefix("ruff")))
+"""
+
+
+@pytest.mark.parametrize("packaged", [False, True])
+def test_b2a_r5_real_layouts_resolve_without_a_sandbox_error(tmp_path: Path, packaged: bool) -> None:
+    import subprocess
+
+    code = _RESOLVE_IN_CHILD.format(root=str(SCRIPTS.parent), scripts=str(SCRIPTS), packaged=packaged)
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", code], cwd=tmp_path, capture_output=True, text=True, timeout=120, check=False
+    )
+    assert proc.returncode == 0 and "SandboxError" not in proc.stderr, proc.stderr[-2000:]
+    out = proc.stdout.strip().splitlines()[-1]
+    assert out == "None" or out.startswith("[")
+
+
+def test_b2a_r5_shadowing_smart_exec_is_refused_before_import(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # GUARD (passes on the round-4 code by design): it fails the day the pre-import origin check is lost.
+    import cpv_validation_common  # noqa: F401
+    import smart_exec  # noqa: F401  (the real one is the entry monkeypatch restores)
+
+    shadow = tmp_path / "shadow"
+    shadow.mkdir()
+    marker = tmp_path / "smart-exec-shadow-ran"
+    (shadow / "smart_exec.py").write_text(f"open({str(marker)!r}, 'w').close()\n")
+    monkeypatch.delitem(sys.modules, "smart_exec")
+    monkeypatch.syspath_prepend(str(shadow))
+    with pytest.raises(sb.SandboxError):
+        sb._resolve_tool_prefix("ruff")
+    assert not marker.exists()
+
+
+def test_b2a_r5_find_spec_none_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    # GUARD (passes on the round-4 code by design): it fails the day a missing spec stops being refused.
+    import importlib.util
+
+    import cpv_validation_common  # noqa: F401
+
+    monkeypatch.delitem(sys.modules, "cpv_validation_common")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda *a, **k: None)
+    with pytest.raises(sb.SandboxError):
+        sb._resolve_tool_prefix("ruff")
+
+
+def test_b2a_r5_windows_drive_relative_flag_value_is_refused(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    _measured(monkeypatch, "shellcheck", allowed_extra_args=("--x=C:evil",))
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    with _one_file_mirror(target) as m:
+        monkeypatch.setattr(sb, "_os_name", lambda: "nt")
+        _no_spawn(monkeypatch)
+        with pytest.raises(sb.SandboxError):
+            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("--x=C:evil",))
+
+
+# Flags that take a folder or module path: an allowed extra must never hand them a word (round 5, item 4).
+_FOLDER_FLAGS = frozenset(
+    {
+        "--resolve-plugins-relative-to",
+        "--cache-dir",
+        "--cache-location",
+        "--config-dir",
+        "--rulesdir",
+        "--rules-dir",
+        "--plugin",
+        "--plugins",
+        "--module-dir",
+        "--python-executable",
+        "--extend",
+    }
+)
+
+
+def test_b2a_r5_guard_no_allowed_extra_feeds_a_folder_flag() -> None:
+    # GUARD (passes on the current code by design): it fails the day an allowlist gains such a flag.
+    for tool, policy in sb.TOOL_POLICY.items():
+        for arg in policy.allowed_extra_args:
+            flag = arg.split("=", 1)[0].lower()
+            assert flag not in _FOLDER_FLAGS, (tool, arg)  # --flag=value and the bare flag of a two-item form
+
+
+# --- commit B2a round 6: only the nt drive-relative shape is refused --------------------------------------
+def _drive_error(target: Path, outside: Path, arg: str) -> str | None:
+    """The SandboxError message _check_argv gives for ``arg`` under nt, or None when it passes."""
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    with _one_file_mirror(target) as m:
+        try:
+            sb._check_argv([str(tool), arg, *m.paths()], m, str(target), m.paths(), False)
+        except sb.SandboxError as exc:
+            return str(exc)
+    return None
+
+
+@pytest.mark.parametrize("arg", ["C:evil", "--x=C:evil"])
+def test_b2a_r6_nt_drive_relative_shapes_are_refused(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch, arg: str
+) -> None:
+    monkeypatch.setattr(sb, "_os_name", lambda: "nt")
+    msg = _drive_error(target, outside, arg)
+    assert msg is not None and "drive-relative" in msg
+
+
+@pytest.mark.parametrize("arg", ["--config=C:\\cpv\\ruff.toml", "--per-file-ignores=a.py:E501"])
+def test_b2a_r6_nt_absolute_paths_and_colon_values_are_not_drive_relative(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch, arg: str
+) -> None:
+    monkeypatch.setattr(sb, "_os_name", lambda: "nt")
+    msg = _drive_error(target, outside, arg)
+    assert msg is None or "drive-relative" not in msg  # another rule may still refuse it, never this one
