@@ -414,7 +414,99 @@ def _ref_is_release(push: Push, default_branch: str | None) -> bool:
     return default_branch is None or name == default_branch
 
 
-def _secret_scan_base(repo_root: Path, remote_sha: str, default_branch: str | None, remote: str) -> str | None:
+def _ls_remote_ref(repo_root: Path, target: str, ref: str) -> str | None:
+    """The object id the push target reports for exactly ``ref``, or None (TRDD-S17CN875).
+
+    None covers every failure and "no such ref": a target that looks like an option, a failing or timed-out
+    `git ls-remote`, output with no line naming exactly ``ref`` (a ls-remote pattern can tail-match other
+    refs, so only the exact name counts). The id is returned as the remote printed it: the caller checks it.
+
+    Same non-interactive policy as _remote_release_tags (stdin /dev/null, no terminal prompt, ssh BatchMode
+    unless the user configured their own ssh command, detached session) plus a low-speed cutoff for http(s),
+    bounded to 30 s. The target is the PUSH url and may carry credentials: it is never printed.
+    """
+    if not target or target == "<unknown>" or target.startswith("-"):
+        return None
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
+        cfg = _git_run(repo_root, ["config", "--get", "core.sshCommand"])
+        if cfg is None:
+            return None
+        if not cfg.stdout.strip():
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=5"
+    try:
+        r = subprocess.run(
+            [
+                "git",
+                "-c",
+                "http.lowSpeedLimit=1000",
+                "-c",
+                "http.lowSpeedTime=10",
+                "ls-remote",
+                "--end-of-options",
+                target,
+                ref,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if r.returncode != 0:
+        return None
+    found: str | None = None
+    for line in r.stdout.splitlines():
+        remote_id, _tab, name = line.partition("\t")
+        if name == ref:
+            found = remote_id
+    return found
+
+
+def _tracking_tip_ask(repo_root: Path, target: str, ref: str, tip: str) -> bool:
+    """True only when the push target, asked now, confirms the tracking tip ``tip`` (TRDD-S17CN875).
+
+    Confirmed: the id R the target reports for exactly ``ref`` is full hex, and R == tip, or this clone has R as
+    a commit and ``tip`` is an ancestor of R (the remote only moved ahead). Anything else is not confirmed:
+    no answer, no exact line, a malformed id, R unknown to this clone, a rewritten history (not an ancestor).
+    Both ids are full hex when they reach git, so neither can be read as an option.
+    """
+    if not _HEX_SHA.fullmatch(tip):
+        return False
+    remote_id = _ls_remote_ref(repo_root, target, ref)
+    if remote_id is None or not _HEX_SHA.fullmatch(remote_id):
+        return False
+    if remote_id == tip:
+        return True
+    have = _git_run(repo_root, ["cat-file", "-e", "--end-of-options", f"{remote_id}^{{commit}}"])
+    if have is None or have.returncode != 0:
+        return False
+    ancestor = _git_run(repo_root, ["merge-base", "--is-ancestor", tip, remote_id])
+    return ancestor is not None and ancestor.returncode == 0
+
+
+# (target, ref, tip) -> the answer of _tracking_tip_ask: the remote is asked ONCE per hook run, whatever the
+# answer, however many new branches the push carries.
+_TIP_CONFIRMATIONS: dict[tuple[str, str, str], bool] = {}
+
+
+def _tracking_tip_confirmed(repo_root: Path, target: str, ref: str, tip: str) -> bool:
+    """_tracking_tip_ask, answered from the per-run cache after the first ask for this (target, ref, tip)."""
+    key = (target, ref, tip)
+    if key not in _TIP_CONFIRMATIONS:
+        _TIP_CONFIRMATIONS[key] = _tracking_tip_ask(repo_root, target, ref, tip)
+    return _TIP_CONFIRMATIONS[key]
+
+
+def _secret_scan_base(
+    repo_root: Path, remote_sha: str, default_branch: str | None, remote: str, url: str
+) -> str | None:
     """The commit to start the secret scan from — scan ONLY the new commits.
 
     For an existing remote branch that is the remote's current tip (remote_sha).
@@ -426,7 +518,8 @@ def _secret_scan_base(repo_root: Path, remote_sha: str, default_branch: str | No
     history already on the remote; never skips). A base is only ever a full hex
     sha (40 or 64 chars): it is handed to trufflehog's `--since-commit`, so
     anything else is
-    dropped (None = scan the whole branch, never skip the scan).
+    dropped (None = scan the whole branch, never skip the scan). The tracking tip is kept only
+    while the push target (``url``, else the remote name) confirms it (TRDD-S17CN875).
     """
     if remote_sha and not _is_zero_sha(remote_sha):
         # The remote tip may be a commit this clone never fetched (a force push over
@@ -457,10 +550,14 @@ def _secret_scan_base(repo_root: Path, remote_sha: str, default_branch: str | No
         # branch may hold commits never pushed, and a base taken from it would put them
         # below the scan start, so a new branch built on them went to the remote
         # unscanned (fail-open). A bare "<remote>/<default>" also matched a LOCAL branch
-        # literally named that. Commits reachable from the tracking ref were on the
-        # remote at fetch time: the only safe exclusion, except right after a remote
-        # history rewrite, until the next fetch (see TRDD-S17CN875). Unresolved -> None
-        # -> whole scan.
+        # literally named that. A commit reachable from the tracking ref was on the remote at
+        # fetch time; after a remote history rewrite it may not be, which the confirmation
+        # below handles (TRDD-S17CN875). Unresolved -> None -> whole scan.
+        # TRDD-S17CN875: after the owner purges a committed secret by rewriting the remote history,
+        # a clone that has not fetched still holds the OLD tip, and a base taken from it sits above
+        # the purged commit, so a new branch built on old history would re-upload it unscanned. The
+        # tip is therefore kept only while the push target, asked now, confirms it
+        # (_tracking_tip_confirmed); an unconfirmed tip -> None -> whole scan.
         try:
             r = subprocess.run(
                 [
@@ -481,7 +578,18 @@ def _secret_scan_base(repo_root: Path, remote_sha: str, default_branch: str | No
             return None
         tip = r.stdout.strip()
         if r.returncode == 0 and _HEX_SHA.fullmatch(tip):
-            return tip
+            # A push by URL hands the hook the URL as $2 (the PUSH url, which may differ from the fetch url);
+            # fall back to the remote name only when git gave none.
+            target = url if url and url != "<unknown>" else remote
+            if _tracking_tip_confirmed(repo_root, target, f"refs/heads/{default_branch}", tip):
+                return tip
+            # Never print the push url: it can carry credentials. The tracking ref and the remote NAME only.
+            cprint(
+                f"{YELLOW}NOTE: refs/remotes/{remote}/{default_branch} is not confirmed on the push target "
+                f"(history rewritten, not fetched, or unreachable): scanning the whole branch.{NC}"
+            )
+            cprint(f"{YELLOW}      Run git fetch {remote}, then push again, to scan only the new commits.{NC}")
+            return None
     return None
 
 
@@ -849,6 +957,7 @@ def _run_feature_secret_gate(
     feature_refs: list[Push],
     default_branch: str | None,
     remote: str,
+    url: str,
     feature: bool = True,
 ) -> int:
     """Secret-scan the commits being pushed (feature branches, or release-gated unclassified refs).
@@ -874,7 +983,7 @@ def _run_feature_secret_gate(
         cprint(f"{RED}========================================{NC}")
         return 1
     for _kind, local_sha, remote_sha, name, local_name in feature_refs:
-        base = _secret_scan_base(repo_root, remote_sha, default_branch, remote)
+        base = _secret_scan_base(repo_root, remote_sha, default_branch, remote, url)
         # FAIL CLOSED on an unscannable ref (issue #213: trufflehog given a ref that
         # does not resolve scans 0 bytes and exits 0, i.e. "clean"). trufflehog is
         # always handed a BRANCH NAME (SHA-as---branch is unpinned behaviour), so
@@ -1039,7 +1148,7 @@ def main() -> int:
     # (see _run_feature_secret_gate), never a bare SHA.
     scan_only_refs = unknown_default_refs + [pp for pp in pushes if pp[0] == "other"]
     if scan_only_refs:
-        scan_exit = _run_feature_secret_gate(repo_root, scan_only_refs, default_branch, remote, feature=False)
+        scan_exit = _run_feature_secret_gate(repo_root, scan_only_refs, default_branch, remote, url, feature=False)
         if scan_exit != 0:
             return scan_exit
     release_refs = [pp for pp in pushes if _ref_is_release(pp, default_branch)]
@@ -1050,7 +1159,7 @@ def main() -> int:
     # first, or the feature commits would ride the release gate unscanned. A failed
     # scan blocks. (Release-gated "other"/unknown-default refs were scanned above.)
     if feature_refs and release_refs:
-        mixed_exit = _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, feature=False)
+        mixed_exit = _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, url, feature=False)
         if mixed_exit != 0:
             return mixed_exit
 
@@ -1060,7 +1169,7 @@ def main() -> int:
     #    (default branch or tag) — or an empty/unparseable push — falls through
     #    to the full release gate below.
     if feature_refs and not release_refs:
-        return _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote)
+        return _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, url)
 
     # ── Release path: default branch and/or tags (or nothing parsed). ──
     # Pipeline enforcement: only publish.py may push. Uses PROCESS ANCESTRY,

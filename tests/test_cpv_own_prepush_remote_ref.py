@@ -1034,7 +1034,7 @@ def test_scan_base_for_a_new_branch_never_comes_from_the_local_default_branch(tm
     repo, _t = _make_repo(tmp_path, "origin", "main", set_head=True)
     _unpushed_main_commit(repo)
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
-    assert _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin") is None
+    assert _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin", str(tmp_path / "origin.git")) is None
 
 
 def test_scan_base_for_a_new_branch_never_comes_from_a_local_branch_named_like_the_tracking_ref(
@@ -1045,7 +1045,7 @@ def test_scan_base_for_a_new_branch_never_comes_from_a_local_branch_named_like_t
     _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
     _unpushed_main_commit(repo)
     _git(repo, "branch", "origin/main")
-    assert _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin") is None
+    assert _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin", str(tmp_path / "origin.git")) is None
 
 
 def test_control_scan_base_for_a_new_branch_is_the_remote_tracking_tip(tmp_path: Path) -> None:
@@ -1053,7 +1053,10 @@ def test_control_scan_base_for_a_new_branch_is_the_remote_tracking_tip(tmp_path:
     repo, t = _make_repo(tmp_path, "origin", "main", set_head=True)
     _unpushed_main_commit(repo)
     assert _git(repo, "rev-parse", "refs/remotes/origin/main").stdout.strip() == t
-    base = _load_hook_module()._secret_scan_base(repo, ZERO, "main", "origin")
+    url = str(tmp_path / "origin.git")  # the push target holds T itself: the guard runs and CONFIRMS it
+    hook = _load_hook_module()
+    base = hook._secret_scan_base(repo, ZERO, "main", "origin", url)
+    assert hook._TIP_CONFIRMATIONS == {(url, "refs/heads/main", t): True}, "the remote was not asked, or refused T"
     # ubs:ignore -- reviewed: base and t are git commit ids, not secrets (the name _secret_scan_base trips the rule)
     assert base == t
 
@@ -1587,3 +1590,220 @@ def test_working_tree_plugin_json_reads_accept_only_the_same_shape_as_the_pushed
     plugin_json = tmp_path / "plugin.json"
     plugin_json.write_bytes(content)
     assert getattr(_load_hook_module(), func)(plugin_json) == expected
+
+
+# --- TRDD-S17CN875: the tracking tip is a scan base only while the push target confirms it ---------
+# After a secret-purge history rewrite of the remote, a clone that has not fetched still holds the OLD
+# tip; as the --since-commit base of a NEW branch it put the purged commit below the scan start.
+NOTE_TIP = "refs/remotes/origin/master is not confirmed on the push target"
+
+
+def _rewrite_default(bare: Path, default: str = "master") -> str:
+    """Force-move the bare remote's default branch to a parentless commit (what a purge rewrite leaves)."""
+    tree = _git(bare, "rev-parse", f"{default}^{{tree}}").stdout.strip()
+    new = _git(
+        bare, "-c", "user.name=t", "-c", "user.email=t@t.t", "commit-tree", tree, "-m", "rewritten"
+    ).stdout.strip()
+    _git(bare, "update-ref", f"refs/heads/{default}", new)
+    return new
+
+
+def _since_commit(log: Path) -> str | None:
+    """The --since-commit value the stub trufflehog was given, or None when it ran without one."""
+    words = log.read_text().split()
+    return words[words.index("--since-commit") + 1] if "--since-commit" in words else None
+
+
+def _new_branch_scan(
+    tmp_path: Path, repo: Path, url: str, tip: str
+) -> tuple[subprocess.CompletedProcess[str], str | None]:
+    """Push a brand-new `feat` (remote side all-zeros) by `url`; return the hook result and its scan base."""
+    log = tmp_path / "th.log"
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, trufflehog_log=log),
+        "origin",
+        url,
+        _line("refs/heads/feat", tip, "refs/heads/feat"),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r, _since_commit(log)
+
+
+def test_rewritten_remote_default_is_not_confirmed_and_the_new_branch_is_scanned_whole(tmp_path: Path) -> None:
+    """Red on the unchanged hook: the stale tracking tip T became the --since-commit base and no NOTE was printed."""
+    repo, t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    bare = tmp_path / "origin.git"
+    _rewrite_default(bare)  # the clone has not fetched: refs/remotes/origin/master still names T
+    assert _git(repo, "rev-parse", "refs/remotes/origin/master").stdout.strip() == t
+    r, base = _new_branch_scan(tmp_path, repo, str(bare), tip)
+    assert base is None, f"stale tracking tip used as the scan base: {base}"
+    assert NOTE_TIP in r.stdout
+    assert "git fetch origin" in r.stdout
+    assert str(bare) not in r.stdout + r.stderr, "the push url (it can carry credentials) must never be printed"
+
+
+def test_control_remote_default_equal_to_the_tracking_tip_keeps_it_as_the_base(tmp_path: Path) -> None:
+    """Control: the remote, asked now, names T itself: base T, no NOTE (passes before and after)."""
+    repo, t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    r, base = _new_branch_scan(tmp_path, repo, str(tmp_path / "origin.git"), tip)
+    assert base == t
+    assert NOTE_TIP not in r.stdout
+
+
+def test_control_remote_default_that_descends_from_the_tracking_tip_keeps_it_as_the_base(tmp_path: Path) -> None:
+    """Control: the remote moved ahead (R descends from T) and this clone has R via another ref: base T, no NOTE."""
+    repo, t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    bare = tmp_path / "origin.git"
+    _git(repo, "checkout", "-q", "-b", "other")
+    (repo / "r.txt").write_text("r\n")
+    _git(repo, "add", "r.txt")
+    _git(repo, "commit", "-qm", "ahead")
+    _git(repo, "push", "-q", str(bare), "other:master")
+    _git(repo, "update-ref", "refs/remotes/origin/master", t)  # as if never fetched since
+    tip = _feat_commit(repo)
+    r, base = _new_branch_scan(tmp_path, repo, str(bare), tip)
+    assert base == t
+    assert NOTE_TIP not in r.stdout
+
+
+def test_remote_default_that_this_clone_has_but_that_does_not_descend_from_the_tracking_tip_is_not_confirmed(
+    tmp_path: Path,
+) -> None:
+    """R is a commit of this clone (cat-file succeeds) but T is not its ancestor: the ancestor check alone refuses."""
+    repo, t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    bare = tmp_path / "origin.git"
+    tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+    side = _git(repo, "commit-tree", tree, "-m", "side").stdout.strip()
+    _git(repo, "branch", "side", side)
+    _git(repo, "push", "-q", "--force", str(bare), "side:master")
+    _git(repo, "update-ref", "refs/remotes/origin/master", t)
+    tip = _feat_commit(repo)
+    r, base = _new_branch_scan(tmp_path, repo, str(bare), tip)
+    assert base is None
+    assert NOTE_TIP in r.stdout
+
+
+def test_unreachable_push_url_is_not_confirmed_and_the_new_branch_is_scanned_whole(tmp_path: Path) -> None:
+    """Red on the unchanged hook: the tracking tip was used without asking anyone."""
+    repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    gone = tmp_path / "gone.git"
+    r, base = _new_branch_scan(tmp_path, repo, str(gone), tip)
+    assert base is None
+    assert NOTE_TIP in r.stdout
+    assert "git fetch origin" in r.stdout
+    assert str(gone) not in r.stdout + r.stderr
+
+
+def test_the_tip_is_confirmed_on_the_push_url_not_on_the_fetch_url(tmp_path: Path) -> None:
+    """Red on the unchanged hook: remote.origin.url still holds T, but the push goes to a pushurl whose default
+    branch was rewritten; git hands the hook that pushurl as $2 and it is the one to ask."""
+    repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    push_target = tmp_path / "pushtarget.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(tmp_path / "origin.git"), str(push_target))
+    _rewrite_default(push_target)
+    _git(repo, "config", "remote.origin.pushurl", str(push_target))
+    r, base = _new_branch_scan(tmp_path, repo, str(push_target), tip)
+    assert base is None
+    assert NOTE_TIP in r.stdout
+    assert str(push_target) not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("rewritten", [False, True], ids=["confirmed", "unconfirmed"])
+def test_two_new_branches_in_one_push_ask_the_remote_once(tmp_path: Path, rewritten: bool) -> None:
+    """Red on the unchanged hook (it never asked): one ls-remote per hook run, whatever the answer."""
+    repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    _git(repo, "branch", "feat2", tip)
+    if rewritten:
+        _rewrite_default(tmp_path / "origin.git")
+    calls = tmp_path / "ls-remote.log"
+    binp = _stub_bin(tmp_path)
+    (binp / "git").unlink()
+    git_real = shutil.which("git")
+    assert git_real
+    wrapper = binp / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        "cat >/dev/null\n"
+        f'for a in "$@"; do [ "$a" = ls-remote ] && echo ls-remote >> "{calls}"; done\n'
+        f'exec "{git_real}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    r = _run(
+        repo,
+        binp,
+        "origin",
+        str(tmp_path / "origin.git"),
+        _line("refs/heads/feat", tip, "refs/heads/feat"),
+        _line("refs/heads/feat2", tip, "refs/heads/feat2"),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("Scanning '") == 2
+    asked = len(calls.read_text().splitlines()) if calls.exists() else 0
+    assert asked == 1, f"the remote was asked {asked} times"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["ab" * 20, "not-a-hex-id", "ABCDEF" + "0" * 34, "", "ab" * 19],
+    ids=["unknown-to-this-clone", "not-hex", "uppercase-hex", "empty", "too-short"],
+)
+def test_remote_answer_that_is_unknown_to_this_clone_or_malformed_is_not_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    """Only the ls-remote call is replaced (the seam _ls_remote_ref); the confirmation logic itself runs for real.
+
+    Red on the unchanged hook (the tracking tip was returned without asking). A remote id that is not full
+    lowercase hex, or a commit this clone lacks, never confirms the tip.
+    """
+    repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    hook = _load_hook_module()
+    asked: list[tuple[str, str]] = []
+
+    def fake(_repo: Path, target: str, ref: str) -> str:
+        asked.append((target, ref))
+        return answer
+
+    monkeypatch.setattr(hook, "_ls_remote_ref", fake)
+    url = str(tmp_path / "origin.git")
+    assert hook._secret_scan_base(repo, ZERO, "master", "origin", url) is None
+    assert asked == [(url, "refs/heads/master")], "the remote must be asked exactly once, for the default branch"
+
+
+def test_remote_answer_naming_the_tracking_tip_through_the_seam_is_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the seam tests: the same stubbed call answering T confirms it (base T)."""
+    repo, t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    hook = _load_hook_module()
+    asked: list[tuple[str, str]] = []
+
+    def fake(_repo: Path, target: str, ref: str) -> str:
+        asked.append((target, ref))
+        return t
+
+    monkeypatch.setattr(hook, "_ls_remote_ref", fake)
+    url = str(tmp_path / "origin.git")
+    # ubs:ignore -- reviewed: the base and t are git commit ids, not secrets (the name _secret_scan_base trips the rule)
+    assert hook._secret_scan_base(repo, ZERO, "master", "origin", url) == t
+    assert asked == [(url, "refs/heads/master")]
+
+
+def test_push_url_with_credentials_is_asked_but_never_printed(tmp_path: Path) -> None:
+    """The push url (here with fake credentials, unreachable) is the target of the confirmation and must never
+    reach stdout or stderr: the NOTE names only the tracking ref and the remote NAME."""
+    repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    url = "https://fake-token-for-tests@example.invalid/owner/repo.git"
+    r, base = _new_branch_scan(tmp_path, repo, url, tip)
+    assert base is None
+    assert NOTE_TIP in r.stdout
+    out = r.stdout + r.stderr
+    assert "fake-token-for-tests" not in out
+    assert "example.invalid" not in out
+    assert url not in out
