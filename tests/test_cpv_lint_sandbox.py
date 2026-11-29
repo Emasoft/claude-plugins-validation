@@ -1295,8 +1295,12 @@ def test_b2a_gate_missing_cache_dir_is_created_private(monkeypatch: pytest.Monke
         pytest.skip("the real tmp_path chain does not pass the gate on this host (for example a 1777 /tmp)")
     bad_tmp = tmp_path / "shared"
     bad_tmp.mkdir()
+    bad_tmp.chmod(0o700)
+    assert sb._candidate_fault(os.path.realpath(bad_tmp)) is None  # control: bad_tmp passes the gate on its own
     # The mode is injected through lstat, so no world-writable directory is created on disk.
     _inject_world_writable(monkeypatch, bad_tmp)
+    fault = sb._candidate_fault(os.path.realpath(bad_tmp))
+    assert fault is not None and "is world-writable" in fault  # refused for S_IWOTH, by the lstat route
     cache = tmp_path / "home" / ".cache" / "cpv" / "lint-mirrors"
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(bad_tmp))
     monkeypatch.setattr(sb, "_user_cache_mirror_dir", lambda: str(cache))
@@ -1861,8 +1865,12 @@ def test_b2a_r2_created_cache_dirs_are_private_under_a_loose_umask(
         pytest.skip("the real tmp_path chain does not pass the gate on this host (for example a 1777 /tmp)")
     bad_tmp = tmp_path / "shared"
     bad_tmp.mkdir()
+    bad_tmp.chmod(0o700)
+    assert sb._candidate_fault(os.path.realpath(bad_tmp)) is None  # control: bad_tmp passes the gate on its own
     # The mode is injected through lstat, so no world-writable directory is created on disk.
     _inject_world_writable(monkeypatch, bad_tmp)
+    fault = sb._candidate_fault(os.path.realpath(bad_tmp))
+    assert fault is not None and "is world-writable" in fault  # refused for S_IWOTH, by the lstat route
     cache = tmp_path / "home" / ".cache" / "cpv" / "lint-mirrors"
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(bad_tmp))
     monkeypatch.setattr(sb, "_user_cache_mirror_dir", lambda: str(cache))

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-29T17:37:25+00:00",
+  "computed_at": "2026-11-29T17:45:14+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -1729,7 +1729,7 @@
     "tests/test_cpv_install_scanners.py": "sha256:c993705532aa469c9a584189261c0e92084e5a62471a47accb9824b7161668aa",
     "tests/test_cpv_lint_engine.py": "sha256:f0ef0e8667e2ebe3fc8c9428fa93bfe17e9be5f41d83731da701a0d6af07477f",
     "tests/test_cpv_lint_engine_parallelism.py": "sha256:4da2cf2a4250e422d4ce800225e920f53590d87a30f01fe5f6c37bb75750686e",
-    "tests/test_cpv_lint_sandbox.py": "sha256:ce14a25911fb7f52bfc10567d5cbffafda93e511c8eb5d91f3bafc61751dd2e6",
+    "tests/test_cpv_lint_sandbox.py": "sha256:41fddf3894564995a77b5c7c28d9686bf97e4229a23249e48bdda41060ca7c0a",
     "tests/test_cpv_main_menu_specs.py": "sha256:f61c55054ee9c75c9e5b206629fcd4ae4699698d9d11a1d8578680cb71e94136",
     "tests/test_cpv_management_common.py": "sha256:4db6422079c3b2b18012371bf582d9a406450fdd622b6cea64a76a9006e9cbcc",
     "tests/test_cpv_marketplace_input.py": "sha256:d1db08abf1eaaa962169b14818ec8f840465af0fc0dac820924efdbe8b14af21",
