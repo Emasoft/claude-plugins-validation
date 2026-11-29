@@ -741,6 +741,7 @@ def _bump_problem(
 def _first_push_problem(
     repo_root: Path,
     remote: str,
+    url: str,
     branch: str,
     local_version: str,
     local_key: SemverKey,
@@ -754,9 +755,11 @@ def _first_push_problem(
     WHY no tag of THIS push is excluded: ls-remote reads the remote BEFORE the push lands, so a new release tag of
     this push is not in the list. A tag that IS in the list is already on the remote: that version is released,
     and excluding a re-sent (forced) copy of it would let the released version through.
+    WHY the push URL: git hands the hook the URL it pushes to ($2). ls-remote of the remote NAME reads
+    remote.<name>.url, which can differ from remote.<name>.pushurl; the tags must come from the push target.
     """
     ref = f"{remote}/{branch}"
-    tags = _remote_release_tags(repo_root, remote)
+    tags = _remote_release_tags(repo_root, url or remote)
     if tags is None:
         return (
             "cannot read the remote tags",
@@ -1131,7 +1134,7 @@ def main() -> int:
         else:
             continue
         problem = (
-            _first_push_problem(repo_root, remote, branch_name, local_version, local_key)
+            _first_push_problem(repo_root, remote, url, branch_name, local_version, local_key)
             if _is_zero_sha(ref_remote_sha)
             else _bump_problem(repo_root, remote, branch_name, ref_remote_sha, local_version, local_key)
         )

@@ -1364,3 +1364,37 @@ def test_semver_key_orders_versions_per_semver_2_0_0() -> None:
 )
 def test_semver_key_rejects_what_is_not_semver(bad: str) -> None:
     assert _load_hook_module()._semver_key(bad) is None
+
+
+def test_first_push_reads_release_tags_from_the_push_url_not_the_fetch_url(tmp_path: Path) -> None:
+    """Red before the fix: ls-remote of the remote NAME reads remote.<name>.url (the fetch URL).
+
+    When remote.<name>.pushurl differs, the tags must come from the repository the push goes to (git hands the
+    hook that URL as $2), or a new branch is judged against another repository.
+    """
+    repo, base = _make_repo(tmp_path, "upstream", "master", set_head=True)
+    push_target = tmp_path / "pushtarget.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(tmp_path / "upstream.git"), str(push_target))
+    _git(push_target, "tag", "v5.32.1", base)
+    _git(repo, "config", "remote.upstream.pushurl", str(push_target))
+    new = _commit_plugin_json(repo, "5.30.0")
+    _stub_validate(repo)
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, publish_ancestor=True),
+        "upstream",
+        str(push_target),
+        _line("HEAD", new, "refs/heads/master"),
+    )
+    _expect_bump_block(r, "Version not bumped")
+    assert "v5.32.1" in r.stdout
+
+
+@pytest.mark.parametrize(("local_version", "ok"), [("5.22.2", True), ("5.22.1", False), ("5.22.0", False)])
+def test_first_push_on_an_older_line_compares_with_that_line_only(tmp_path: Path, local_version: str, ok: bool) -> None:
+    """Pins the same-line rule: with v5.22.1 and v5.33.0 on the remote, a 5.22.x hotfix is judged against v5.22.1."""
+    r, _repo = _first_push(tmp_path, local_version, ["v5.22.1", "v5.33.0"])
+    if ok:
+        _expect_bump_pass(r)
+    else:
+        _expect_bump_block(r, "Version not bumped")
