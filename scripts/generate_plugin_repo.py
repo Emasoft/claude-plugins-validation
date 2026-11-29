@@ -6120,6 +6120,27 @@ if [ -n "$push_remote" ] && [ -z "$(git config --get "remote.$push_remote.url" 2
 	fi
 fi
 
+# What may be printed for the push target (TRDD-XFDWU3M6). The push url ($2, and $1 on a push by
+# URL) can carry credentials in its userinfo (a token, or a user name and password),
+# and this hook's output reaches the terminal and any captured log. So no url is printed and none
+# is rendered or parsed: the label is "$push_remote" only when `git config --get remote.<name>.url`
+# succeeds AND the name holds no ":" and no "@" and no control character; else the fixed text
+# "<url hidden>". A remote defined only by pushurl or a legacy .git/remotes file shows "<url hidden>"
+# too (safe, merely less informative). Computed once, after push_remote is final.
+target_label="<url hidden>"
+if [ -z "$push_remote" ]; then
+	target_label="<none>"
+else
+	case "$push_remote" in
+	*:* | *@* | *[[:cntrl:]]*) : ;;
+	*)
+		if git config --get "remote.$push_remote.url" >/dev/null 2>&1; then
+			target_label="$push_remote"
+		fi
+		;;
+	esac
+fi
+
 # Default branch name of THAT remote (e.g. "main"/"master"), or empty when unknown.
 # 1) the local refs/remotes/<remote>/HEAD; 2) when that is unset (a freshly scaffolded
 # repo has none until the first fetch) ask the remote itself. Empty is never filled in
@@ -6193,7 +6214,9 @@ run_release_gate() {
 # The push url is never printed: it can carry credentials.
 tracking_tip_ask() {
 	ct_tip="$1"
-	ct_target="${push_url:-$push_remote}"
+	# TRDD-S17CN875 / TRDD-XFDWU3M6: ask the PUSH url only. With none (empty $2) nobody is asked: `git ls-remote <name>`
+	# reads remote.<name>.url, the FETCH url, and a stale fetch mirror could confirm an old tip. Unconfirmed -> whole scan.
+	ct_target="$push_url"
 	# A target starting with '-' could be read as an option: never ask it.
 	case "$ct_target" in
 	"" | -*) return 1 ;;
@@ -6291,8 +6314,8 @@ secret_scan_range() {
 		# the remote does not confirm -> base stays empty -> the whole branch is scanned.
 		base="$(git rev-parse --verify --quiet "refs/remotes/$push_remote/$default_branch^{commit}" 2>/dev/null || true)"
 		if [ -n "$base" ] && ! tracking_tip_confirmed "$base"; then
-			echo "NOTE: refs/remotes/$push_remote/$default_branch is not confirmed on the push target (history rewritten, not fetched, or unreachable): scanning the whole branch." >&2
-			echo "      Run git fetch $push_remote, then push again, to scan only the new commits." >&2
+			echo "NOTE: refs/remotes/$target_label/$default_branch is not confirmed on the push target (history rewritten, not fetched, unreachable, or no push url given): scanning the whole branch." >&2
+			echo "      Run git fetch $target_label, then push again, to scan only the new commits." >&2
 			base=""
 		fi
 	fi
@@ -6393,9 +6416,9 @@ while read -r localref localsha remoteref remotesha; do
 			# ancestry), while publish.py's own first push to a fresh remote whose
 			# default branch is not main/master is not refused. Another remote's
 			# answer (the old code used origin) is never borrowed.
-			echo "NOTE: the default branch of remote '${push_remote:-<none>}' is unknown, so '$short'" >&2
+			echo "NOTE: the default branch of remote '$target_label' is unknown, so '$short'" >&2
 			echo "      is gated as a RELEASE push (full publish.py gate). Run" >&2
-			echo "      'git remote set-head ${push_remote:-<remote>} --auto' (or fetch) so feature" >&2
+			echo "      'git remote set-head $target_label --auto' (or fetch) so feature" >&2
 			echo "      branches can be shared." >&2
 			release_push=1
 			# The release gate does not secret-scan, so a failed scan here must stop

@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -86,6 +87,46 @@ def get_repo_root() -> Path:
         check=True,
     )
     return Path(result.stdout.strip())
+
+
+# TRDD-XFDWU3M6: the push url ($2, and $1 on a push by URL) can carry credentials in its userinfo
+# (a token, or a user name and password), and this hook's output reaches the terminal and any
+# captured log. So no url is ever printed, and no url is rendered either: a parser that drops parts of a url
+# can be fooled by a shape it did not expect. The only thing printed for the target is a remote NAME that
+# passes the test below, else this fixed text.
+_URL_HIDDEN = "<url hidden>"
+_DISPLAY_TARGET_CACHE: dict[str, str] = {}
+
+
+def _display_target(remote: str) -> str:
+    """The text that may be printed for the push target ``remote`` ($1): its name, or "<url hidden>".
+
+    The name is returned only when ALL hold: `git config --get remote.<remote>.url` succeeds (it is a configured
+    remote, not a url or a path that was handed in as $1); it has no ":" and no "@" (a name shaped like a url or
+    an scp address is hidden); and it has no control or format character (unicodedata categories Cc and Cf: no
+    terminal escape, no bidi override). Anything else, and any failure at all, is "<url hidden>" (fails safe).
+    A remote defined only by pushurl, or by a legacy .git/remotes file, has no remote.<name>.url and so shows
+    "<url hidden>" too: safe, merely less informative. Computed once per hook run per name.
+    """
+    if remote in _DISPLAY_TARGET_CACHE:
+        return _DISPLAY_TARGET_CACHE[remote]
+    shown = _URL_HIDDEN
+    try:
+        if remote and ":" not in remote and "@" not in remote:
+            if not any(unicodedata.category(ch) in ("Cc", "Cf") for ch in remote):
+                configured = subprocess.run(
+                    ["git", "config", "--get", f"remote.{remote}.url"],
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                if configured.returncode == 0:
+                    shown = remote
+    except Exception:
+        shown = _URL_HIDDEN
+    _DISPLAY_TARGET_CACHE[remote] = shown
+    return shown
 
 
 def _get_process_ancestry(max_depth: int = 30) -> list[tuple[int, str]]:
@@ -519,7 +560,8 @@ def _secret_scan_base(
     sha (40 or 64 chars): it is handed to trufflehog's `--since-commit`, so
     anything else is
     dropped (None = scan the whole branch, never skip the scan). The tracking tip is kept only
-    while the push target (``url``, else the remote name) confirms it (TRDD-S17CN875).
+    while the push target (``url``, the push url; with none, nobody is asked and the tip is unconfirmed) confirms
+    it (TRDD-S17CN875).
     """
     if remote_sha and not _is_zero_sha(remote_sha):
         # The remote tip may be a commit this clone never fetched (a force push over
@@ -578,17 +620,28 @@ def _secret_scan_base(
             return None
         tip = r.stdout.strip()
         if r.returncode == 0 and _HEX_SHA.fullmatch(tip):
-            # A push by URL hands the hook the URL as $2 (the PUSH url, which may differ from the fetch url);
-            # fall back to the remote name only when git gave none.
-            target = url if url and url != "<unknown>" else remote
-            if _tracking_tip_confirmed(repo_root, target, f"refs/heads/{default_branch}", tip):
-                return tip
-            # Never print the push url: it can carry credentials. The tracking ref and the remote NAME only.
-            cprint(
-                f"{YELLOW}NOTE: refs/remotes/{remote}/{default_branch} is not confirmed on the push target "
-                f"(history rewritten, not fetched, or unreachable): scanning the whole branch.{NC}"
+            # A push by URL hands the hook the URL as $2 (the PUSH url, which may differ from the fetch url).
+            # TRDD-S17CN875: with no push url (empty, or "<unknown>" when argv[2] is absent) the remote is NOT asked at all:
+            # `git ls-remote <name>` asks remote.<name>.url, the FETCH url, and a stale fetch mirror could confirm an old
+            # tip that the real push target no longer holds. The tip is then unconfirmed: whole scan, never skipped.
+            # (a stale remote-name query is gone on purpose)
+            confirmed = (
+                bool(url)
+                and url != "<unknown>"
+                and _tracking_tip_confirmed(repo_root, url, f"refs/heads/{default_branch}", tip)
             )
-            cprint(f"{YELLOW}      Run git fetch {remote}, then push again, to scan only the new commits.{NC}")
+            if confirmed:
+                return tip
+            # Never print the push url: it can carry credentials (TRDD-XFDWU3M6). The tracking ref and the remote NAME
+            # only; a remote that is itself a url (push by URL) shows as "<url hidden>". The cause list names "no push
+            # url given" because that case asks nobody (see above).
+            cprint(
+                f"{YELLOW}NOTE: refs/remotes/{_display_target(remote)}/{default_branch} is not confirmed on the push target "
+                f"(history rewritten, not fetched, unreachable, or no push url given): scanning the whole branch.{NC}"
+            )
+            cprint(
+                f"{YELLOW}      Run git fetch {_display_target(remote)}, then push again, to scan only the new commits.{NC}"
+            )
             return None
     return None
 
@@ -1006,7 +1059,8 @@ def _run_feature_secret_gate(
         if base:
             cmd += ["--since-commit", base]
         cmd += ["--no-update", "--fail"]
-        cprint(f"{BLUE}Scanning '{label}' -> {remote}/{name}...{NC}")
+        # TRDD-XFDWU3M6: {remote} may be a url on a push by URL; print the name or "<url hidden>" only.
+        cprint(f"{BLUE}Scanning '{label}' -> {_display_target(remote)}/{name}...{NC}")
         try:
             # WHY safe (UBS taint warning on this call). Validations actually in place:
             # (1) argv is a LIST, no shell; (2) every sha read from stdin, local and remote,
@@ -1137,10 +1191,11 @@ def main() -> int:
         # WHY conservative: with the remote's default branch unknown, any branch
         # could be the one that is released, so every branch push is release-gated.
         cprint(
-            f"{YELLOW}Default branch of '{remote}' is unknown (no refs/remotes/{remote}/HEAD and the "
+            # TRDD-XFDWU3M6: the remote may be a url (push by URL): print _display_target, never the url.
+            f"{YELLOW}Default branch of '{_display_target(remote)}' is unknown (no refs/remotes/{_display_target(remote)}/HEAD and the "
             f"remote is unreachable): gating this branch push as a RELEASE push.{NC}"
         )
-        cprint(f"{YELLOW}Run: git remote set-head {remote} --auto{NC}")
+        cprint(f"{YELLOW}Run: git remote set-head {_display_target(remote)} --auto{NC}")
     # The release path below does not secret-scan, so scan here every ref that is
     # release-gated only because its class is unknown (unknown default branch, or
     # an unclassifiable "other" ref): such a push must not skip the scan a feature
@@ -1195,7 +1250,8 @@ def main() -> int:
     if not remote_configured:
         cprint(f"{RED}========================================{NC}")
         cprint(f"{RED}  BLOCKED: release push to a URL that matches no configured remote{NC}")
-        cprint(f"{RED}  ({url}).{NC}")
+        # TRDD-XFDWU3M6: the url ($1/$2) can carry credentials: it is never printed, not even rendered.
+        cprint(f"{RED}  (target: {_display_target(remote)}).{NC}")
         cprint(f"{RED}  Push by remote NAME (git push <remote> ...), where <remote> has{NC}")
         cprint(f"{RED}  remote.<remote>.url or remote.<remote>.pushurl equal to that URL.{NC}")
         cprint(f"{RED}========================================{NC}")
@@ -1206,7 +1262,8 @@ def main() -> int:
     cprint(f"{BLUE}========================================{NC}")
     cprint("")
 
-    cprint(f"{BLUE}Pushing to:{NC} {remote} ({url})")
+    # TRDD-XFDWU3M6: name only; the push url ($2) can carry credentials and is never printed.
+    cprint(f"{BLUE}Pushing to:{NC} {_display_target(remote)}")
     cprint("")
 
     # Names of the refs on the release path, for the version-bump section below.

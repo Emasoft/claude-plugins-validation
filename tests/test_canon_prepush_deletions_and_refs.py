@@ -175,7 +175,7 @@ class _World:
         _git(self.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
         _git(self.repo, "remote", "set-url", "origin", str(self.tmp_path / "missing.git"))
 
-    def push(self, stdin: str, url: str | None = None) -> subprocess.CompletedProcess[str]:
+    def push(self, stdin: str, url: str | None = None, remote: str = "origin") -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["PATH"] = f"{self.binp}:/usr/bin:/bin"
         env.pop("CPV_PUBLISH_REMOTE", None)
@@ -186,7 +186,7 @@ class _World:
         # environment value only picks among them and anything else stops collection.
         # ubs:ignore -- reviewed: no outside value can choose the executable
         return subprocess.run(
-            [SH, str(self.repo / "hook.sh"), "origin", url],
+            [SH, str(self.repo / "hook.sh"), remote, url],
             cwd=str(self.repo),
             input=stdin,
             env=env,
@@ -673,6 +673,90 @@ def test_two_new_branches_in_one_push_are_both_scanned_and_the_remote_is_asked_o
     assert world.scanned_branches() == ["newb", "newb2"], "the guard swallowed the second ref line"
     assert world.since_commits() == [world.head, world.head]
     assert ls_log.read_text().splitlines() == ["x"], "the remote must be asked once per push"
+
+
+# --- TRDD-XFDWU3M6: the push url ($2, and $1 on a push by URL) can carry credentials and is never printed --------
+# The fake token is the url USER NAME only. 127.0.0.1:9 refuses at once, so ls-remote on it fails fast.
+# LEAK_MARKER: the string whose absence from the hook output proves no url leaked (not a credential).
+LEAK_MARKER = "fake-token-for-tests"
+LEAK_MARKER_URL = f"https://{LEAK_MARKER}@127.0.0.1:9/owner/repo.git"
+URL_HIDDEN = "<url hidden>"
+
+
+def _assert_no_url_leak(r: subprocess.CompletedProcess[str]) -> None:
+    out = r.stdout + r.stderr
+    assert LEAK_MARKER not in out, out
+    assert "127.0.0.1" not in out, out
+    assert "owner/repo.git" not in out, out
+
+
+def test_token_url_as_dollar_two_is_never_printed_and_the_note_names_no_url(world: _World) -> None:
+    """Red on the unchanged hook only for the note text; the url was already kept out of the NOTE."""
+    tip = _new_branch_on_tip(world)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url=LEAK_MARKER_URL)
+    assert r.returncode == 0, r.stderr
+    assert world.since_commits() == [""]
+    assert f"refs/remotes/origin/{DEFAULT}" in r.stderr  # presence: the NOTE was printed, so the absence is not vacuous
+    assert "unreachable, or no push url given" in r.stderr
+    _assert_no_url_leak(r)
+
+
+def test_push_by_url_dollar_one_is_never_printed(world: _World) -> None:
+    """$1 and $2 are the credentialed url (a push by URL). Red on the unchanged hook (by assertion): the unknown
+    default branch NOTE and the set-head hint printed $1."""
+    tip = _new_branch_on_tip(world)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url=LEAK_MARKER_URL, remote=LEAK_MARKER_URL)
+    assert r.returncode == GATE_EXIT, r.stderr  # unknown default: gated as a release, the stub gate exits 7
+    assert f"the default branch of remote '{URL_HIDDEN}' is unknown" in r.stderr
+    assert f"'git remote set-head {URL_HIDDEN} --auto'" in r.stderr
+    _assert_no_url_leak(r)
+
+
+@pytest.mark.parametrize("name", ["we@ird", "we:ird"], ids=["at-sign", "colon"])
+def test_configured_remote_name_with_a_colon_or_an_at_sign_is_hidden(world: _World, name: str) -> None:
+    """A configured remote named like a url or an scp address is never printed. Red on the unchanged hook."""
+    gone = str(world.tmp_path / "missing.git")
+    _git(world.repo, "config", f"remote.{name}.url", gone)
+    assert _git(world.repo, "config", "--get", f"remote.{name}.url") == gone
+    ssh = world.binp / "ssh"  # `we:ird` reads as an ssh address: a failing stub keeps the test off the network
+    ssh.write_text("#!/bin/sh\nexit 255\n")
+    ssh.chmod(0o755)
+    r = world.push(world.feature(), url=gone, remote=name)
+    assert f"the default branch of remote '{URL_HIDDEN}' is unknown" in r.stderr, r.stderr
+    assert name not in r.stderr + r.stdout
+
+
+def test_control_configured_remote_name_is_printed_as_is(world: _World) -> None:
+    """Control (passes before and after): a plain configured name stays readable."""
+    world.unknown_default()
+    r = world.push(world.feature())
+    assert "the default branch of remote 'origin' is unknown" in r.stderr, r.stderr
+    assert "'git remote set-head origin --auto'" in r.stderr
+    assert URL_HIDDEN not in r.stderr
+
+
+def test_no_push_url_asks_nobody_and_scans_the_whole_branch(world: _World) -> None:
+    """TRDD-S17CN875 NEXT ACTION 1. Red on the unchanged hook (by assertion): with no $2 it asked the remote NAME
+    (the fetch url), which confirmed T, so the base stayed T and no NOTE was printed."""
+    tip = _new_branch_on_tip(world)
+    ls_log = world.tmp_path / "ls_remote.log"
+    git_real = shutil.which("git")
+    assert git_real
+    wrapper = world.binp / "git"
+    wrapper.unlink()
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        f"  [ \"$a\" = ls-remote ] && {{ echo x >> '{ls_log}'; cat >/dev/null; }}\n"
+        "done\n"
+        f"exec '{git_real}' \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+    r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url="")
+    assert r.returncode == 0, r.stderr
+    assert not ls_log.exists(), "with no push url the remote must not be asked at all"
+    assert world.since_commits() == [""]
+    assert "no push url given" in r.stderr
 
 
 class TestShellAllowlist:

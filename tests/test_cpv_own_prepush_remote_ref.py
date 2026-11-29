@@ -293,7 +293,9 @@ def test_unknown_default_branch_gates_non_main_master_as_release_and_names_the_f
         _line("refs/heads/feat", head, "refs/heads/feat"),
     )
     assert r.returncode != 0, r.stdout + r.stderr
-    assert "git remote set-head ghost --auto" in r.stdout
+    # TRDD-XFDWU3M6: `ghost` is not a configured remote (it may be a url or a path), so it is never printed
+    assert "git remote set-head <url hidden> --auto" in r.stdout
+    assert "ghost" not in r.stdout + r.stderr
     assert DIRECT in r.stdout
 
 
@@ -918,7 +920,7 @@ def test_default_branch_name_failing_check_ref_format_is_treated_as_unknown(tmp_
     )
     assert r.returncode != 0, r.stdout + r.stderr
     assert DIRECT in r.stdout
-    assert "git remote set-head ghost --auto" in r.stdout
+    assert "git remote set-head <url hidden> --auto" in r.stdout  # TRDD-XFDWU3M6: never the remote
 
 
 def test_default_branch_name_from_ls_remote_that_is_valid_is_still_used(tmp_path: Path) -> None:
@@ -953,7 +955,7 @@ def test_default_branch_at_previous_branch_shorthand_is_not_expanded_into_a_real
     )
     assert r.returncode != 0, r.stdout + r.stderr
     assert DIRECT in r.stdout
-    assert "git remote set-head ghost --auto" in r.stdout
+    assert "git remote set-head <url hidden> --auto" in r.stdout  # TRDD-XFDWU3M6: never the remote
 
 
 def test_a_brand_new_branch_scan_starts_from_the_default_branch_tip_as_a_hex_sha(tmp_path: Path) -> None:
@@ -1807,3 +1809,192 @@ def test_push_url_with_credentials_is_asked_but_never_printed(tmp_path: Path) ->
     assert "fake-token-for-tests" not in out
     assert "example.invalid" not in out
     assert url not in out
+
+
+# --- TRDD-XFDWU3M6: the push url ($2, and $1 on a push by URL) can carry credentials and is never printed ---------
+# Fixtures carry the fake token as the url USER NAME only (never a user:password pair). 127.0.0.1:9 refuses at once,
+# so an ls-remote on it fails fast and the hook sees an unreachable remote.
+# LEAK_MARKER: the string whose absence from the hook output proves no url leaked (not a credential).
+LEAK_MARKER = "fake-token-for-tests"
+LEAK_MARKER_URL = f"https://{LEAK_MARKER}@127.0.0.1:9/owner/repo.git"
+URL_HIDDEN = "<url hidden>"
+
+
+def _assert_no_url_leak(r: subprocess.CompletedProcess[str]) -> None:
+    out = r.stdout + r.stderr
+    assert LEAK_MARKER not in out, out
+    assert "127.0.0.1" not in out, out
+    assert "owner/repo.git" not in out, out
+
+
+def test_release_push_never_prints_the_push_url_and_prints_the_remote_name(tmp_path: Path) -> None:
+    """Red on the unchanged hook (by assertion): "Pushing to: upstream (<url>)" printed the url on every release push."""
+    repo, old = _make_repo(tmp_path, "upstream", "trunk", set_head=True, version="1.0.0")
+    new = _bump_commit(repo, "1.0.1")
+    _stub_validate(repo)
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, publish_ancestor=True),
+        "upstream",
+        LEAK_MARKER_URL,
+        *_publish_shape("trunk", new, old, "v1.0.1"),
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Pushing to: upstream\n" in r.stdout  # presence: the line exists, so the absence below is not vacuous
+    _assert_no_url_leak(r)
+
+
+def test_feature_push_by_url_never_prints_the_url_and_hides_it(tmp_path: Path) -> None:
+    """$1 and $2 are the credentialed url. Red on the unchanged hook (by assertion): the scan line, the "Default
+    branch of <remote>" line and "git remote set-head <remote>" printed $1."""
+    repo, head = _make_repo(tmp_path, "upstream", "trunk", set_head=True)
+    r = _run(
+        repo, _stub_bin(tmp_path), LEAK_MARKER_URL, LEAK_MARKER_URL, _line("refs/heads/feat", head, "refs/heads/feat")
+    )
+    assert r.returncode != 0, r.stdout + r.stderr  # default branch unknown: gated as a release, no publish.py
+    assert f"Scanning 'feat' -> {URL_HIDDEN}/feat" in r.stdout
+    assert f"git remote set-head {URL_HIDDEN} --auto" in r.stdout
+    _assert_no_url_leak(r)
+
+
+def test_release_push_by_url_matching_no_remote_is_blocked_without_the_url(tmp_path: Path) -> None:
+    """Red on the unchanged hook (by assertion): the BLOCKED box printed "({url})." """
+    repo, head = _make_repo(tmp_path, "upstream", "trunk", set_head=True)
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, publish_ancestor=True),
+        LEAK_MARKER_URL,
+        LEAK_MARKER_URL,
+        _line("refs/tags/v1", head, "refs/tags/v1"),
+    )
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "matches no configured remote" in r.stdout
+    assert URL_HIDDEN in r.stdout
+    _assert_no_url_leak(r)
+
+
+def test_unreachable_token_url_as_dollar_two_on_a_new_branch_never_reaches_the_output(tmp_path: Path) -> None:
+    """The remote is asked for the tracking tip, fails, and the NOTE is printed: no url in any output."""
+    repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    tip = _feat_commit(repo)
+    r, base = _new_branch_scan(tmp_path, repo, LEAK_MARKER_URL, tip)
+    assert base is None
+    assert NOTE_TIP in r.stdout
+    _assert_no_url_leak(r)
+
+
+@pytest.mark.parametrize("name", ["we@ird", "we:ird"], ids=["at-sign", "colon"])
+def test_configured_remote_whose_name_has_a_colon_or_an_at_sign_is_hidden(tmp_path: Path, name: str) -> None:
+    """A configured name shaped like a url or an scp address is never printed, even though it is configured."""
+    repo, head = _make_repo(tmp_path, "upstream", "trunk", set_head=False)
+    gone = str(tmp_path / "gone.git")
+    _git(repo, "config", f"remote.{name}.url", gone)
+    assert _git(repo, "config", "--get", f"remote.{name}.url").stdout.strip() == gone
+    r = _run(
+        repo,
+        _stub_bin(tmp_path, ssh_log=tmp_path / "ssh.log"),
+        name,
+        gone,
+        _line("refs/heads/feat", head, "refs/heads/feat"),
+    )
+    assert f"Scanning 'feat' -> {URL_HIDDEN}/feat" in r.stdout, r.stdout + r.stderr
+    assert name not in r.stdout + r.stderr
+
+
+def test_configured_remote_name_is_printed_as_is_on_the_scan_and_unknown_default_lines(tmp_path: Path) -> None:
+    """Control: a plain configured name stays readable, so the url-hiding is not a blanket blackout."""
+    repo, head = _make_repo(tmp_path, "upstream", "trunk", set_head=False)
+    _git(repo, "remote", "set-url", "upstream", str(tmp_path / "gone.git"))
+    # a recent git creates refs/remotes/<remote>/HEAD on fetch: drop it so the default branch is really unknown
+    subprocess.run(
+        ["git", "symbolic-ref", "--delete", "refs/remotes/upstream/HEAD"], cwd=str(repo), capture_output=True
+    )
+    r = _run(
+        repo,
+        _stub_bin(tmp_path),
+        "upstream",
+        str(tmp_path / "gone.git"),
+        _line("refs/heads/feat", head, "refs/heads/feat"),
+    )
+    assert "Default branch of 'upstream' is unknown" in r.stdout, r.stdout + r.stderr
+    assert "git remote set-head upstream --auto" in r.stdout
+    assert "Scanning 'feat' -> upstream/feat" in r.stdout
+    assert URL_HIDDEN not in r.stdout
+
+
+def _stub_run(returncode: int) -> object:
+    def fake(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=[], returncode=returncode, stdout="x\n", stderr="")
+
+    return fake
+
+
+@pytest.mark.parametrize(
+    ("remote", "git_knows_it", "expected"),
+    [
+        ("origin", True, "origin"),
+        ("origin", False, URL_HIDDEN),
+        ("we@ird", True, URL_HIDDEN),
+        ("we:ird", True, URL_HIDDEN),
+        (LEAK_MARKER_URL, True, URL_HIDDEN),
+        ("up\x1b[31mstream", True, URL_HIDDEN),  # Cc: a terminal escape
+        ("up\N{RIGHT-TO-LEFT OVERRIDE}stream", True, URL_HIDDEN),  # Cf: a bidi override
+        ("", True, URL_HIDDEN),
+        ("<unknown>", False, URL_HIDDEN),
+    ],
+    ids=["configured", "not-configured", "at-sign", "colon", "url", "escape", "bidi", "empty", "unknown"],
+)
+def test_display_target_prints_only_a_configured_plain_name(
+    monkeypatch: pytest.MonkeyPatch, remote: str, git_knows_it: bool, expected: str
+) -> None:
+    """The git answer is stubbed, so each rule (name shape, character class) is tested apart from git itself."""
+    hook = _load_hook_module()
+    monkeypatch.setattr(hook.subprocess, "run", _stub_run(0 if git_knows_it else 1))
+    assert hook._display_target(remote) == expected
+
+
+def test_display_target_fails_safe_on_any_error_and_asks_git_once_per_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = _load_hook_module()
+    calls: list[object] = []
+
+    def boom(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(1)
+        raise OSError("no git")
+
+    monkeypatch.setattr(hook.subprocess, "run", boom)
+    assert hook._display_target("origin") == URL_HIDDEN
+    assert hook._display_target("origin") == URL_HIDDEN
+    assert len(calls) == 1, "the answer is computed once per hook run"
+
+
+def test_display_target_asks_the_real_git_for_the_url_key_of_that_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _head = _make_repo(tmp_path, "upstream", "trunk", set_head=False)
+    monkeypatch.chdir(repo)
+    hook = _load_hook_module()
+    assert hook._display_target("upstream") == "upstream"
+    assert hook._display_target("ghost") == URL_HIDDEN
+
+
+@pytest.mark.parametrize("url", ["", "<unknown>"], ids=["empty", "unknown"])
+def test_no_push_url_asks_nobody_and_the_tracking_tip_is_unconfirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], url: str
+) -> None:
+    """TRDD-S17CN875 NEXT ACTION 1 and 3. Red on the unchanged hook: it fell back to asking the remote NAME (which
+    reads the FETCH url) and returned the tracking tip T when that answered T."""
+    repo, t = _make_repo(tmp_path, "origin", "master", set_head=True)
+    hook = _load_hook_module()
+    asked: list[tuple[str, str]] = []
+
+    def fake(_repo: Path, target: str, ref: str) -> str:
+        asked.append((target, ref))
+        return t  # a stale fetch mirror that "confirms" the old tip
+
+    monkeypatch.setattr(hook, "_ls_remote_ref", fake)
+    assert hook._secret_scan_base(repo, ZERO, "master", "origin", url) is None
+    assert asked == [], "with no push url the remote is not asked at all"
+    out = capsys.readouterr().out
+    assert "no push url given" in out
