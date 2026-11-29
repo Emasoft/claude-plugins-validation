@@ -6003,6 +6003,20 @@ def gen_pre_push_hook(p: PluginParams) -> str:
       The remote lookup has no portable timeout in POSIX sh, so a stalled network can
       delay the push; ssh runs in batch mode and never prompts. A ref gated as a
       release because the default is unknown is also secret-scanned first.
+    * A mixed push (release ref + feature ref) scans the feature refs first and
+      a failed scan exits 1 before the release gate (TRDD-M9FGGOHU).
+    * A ref DELETION of a tag, main/master or the resolved default branch (any
+      branch when the default is unknown) takes the release path; another
+      branch deletion adds nothing (TRDD-5R51F14P). Every object id from stdin
+      must be 40/64 lowercase hex and a remote default-branch name must pass
+      ``git check-ref-format refs/heads/<name>`` with no leading "-"; otherwise
+      the line is release-gated and scanned (fails closed), or the default is
+      unknown.
+    * The scan covers the pushed commit itself: trufflehog gets the local
+      branch named like the remote branch only when its tip is the pushed sha,
+      else a local branch whose tip is that sha, else the push is blocked
+      (``git push origin dirty:feat`` used to scan the clean local feat). A ref
+      shape that is neither a tag nor a branch is scanned, then release-gated.
 
     Server-side branch rulesets still gate the default branch behind PR +
     required checks, so a shared feature branch can never reach the default
@@ -6018,6 +6032,12 @@ def gen_pre_push_hook(p: PluginParams) -> str:
 #     remote's default branch is known (local refs/remotes/<remote>/HEAD, else
 #     asked from the remote). Unknown default => gated as a release.
 #     trufflehog absent => FAIL CLOSED (an unscanned push is never silently allowed).
+#   * a failed feature scan blocks the whole push, release refs included.
+#   * deleting a tag, main/master or the default branch (any branch when the
+#     default is unknown) -> full publish.py --gate.
+#   * a malformed object id on a ref line -> release-gated and scanned (blocks).
+#   * any other ref shape (refs/notes/*, refs/for/*) -> scanned, then release gate.
+#   * a scan runs on a local branch whose tip IS the pushed commit, else it blocks.
 # POSIX sh, fail-fast, single code path.
 #
 # Auto-generated from claude-plugins-validation's gen_pre_push_hook template.
@@ -6043,7 +6063,35 @@ esac
 REPO_ROOT="$(git rev-parse --show-toplevel)" || exit 1
 cd "$REPO_ROOT" || exit 1
 
-ZERO=0000000000000000000000000000000000000000
+# An object id read from the hook's stdin is trusted only as full lowercase hex of
+# SHA-1 (40) or SHA-256 (64) length. `case` patterns and ${#} keep this POSIX sh.
+# The hex digits are LISTED, not given as a range: a range such as a-f follows the
+# locale's collation, which in some shells and locales also matches A-F.
+is_hex_oid() {
+	case "$1" in
+	"" | *[!0123456789abcdef]*) return 1 ;;
+	esac
+	[ "${#1}" -eq 40 ] || [ "${#1}" -eq 64 ]
+}
+
+# The all-zeros id of either length: the local side of a ref deletion.
+is_zero_oid() {
+	is_hex_oid "$1" || return 1
+	case "$1" in
+	*[!0]*) return 1 ;;
+	esac
+	return 0
+}
+
+# A default-branch name is used only when it cannot be read as an option and git
+# accepts the FULL ref refs/heads/<name> (`check-ref-format --branch` would expand
+# shorthands such as @{-1} into some other branch).
+valid_branch_name() {
+	case "$1" in
+	"" | -*) return 1 ;;
+	esac
+	git check-ref-format "refs/heads/$1" >/dev/null 2>&1
+}
 
 # The remote being pushed to. git passes the remote NAME as $1 and its URL as $2
 # (issue #311). The old code read refs/remotes/origin/HEAD, so a push to any other
@@ -6067,12 +6115,22 @@ fi
 # repo has none until the first fetch) ask the remote itself. Empty is never filled in
 # with another remote's answer.
 default_branch=""
+# Both sources below are text a remote or a fetch can shape, so a name is kept only
+# when valid_branch_name accepts it; otherwise the default stays unknown (the
+# conservative path). An invalid local name is not replaced by asking the remote.
+local_head_seen=0
 if [ -n "$push_remote" ]; then
+	# A full ref name (refs/...): never read as an option, and no --end-of-options,
+	# which an older git (2.25) rejects on symbolic-ref.
 	head_ref="$(git symbolic-ref --quiet "refs/remotes/$push_remote/HEAD" 2>/dev/null || true)"
 	default_branch="${head_ref#refs/remotes/"$push_remote"/}"
 	[ "$default_branch" = "$head_ref" ] && default_branch=""
+	if [ -n "$default_branch" ]; then
+		local_head_seen=1
+		valid_branch_name "$default_branch" || default_branch=""
+	fi
 fi
-if [ -z "$default_branch" ] && [ -n "$push_remote" ]; then
+if [ -z "$default_branch" ] && [ "$local_head_seen" -eq 0 ] && [ -n "$push_remote" ]; then
 	if [ -n "$(git config --get "remote.$push_remote.url" 2>/dev/null)" ]; then
 		ls_target="$push_remote"
 	else
@@ -6095,6 +6153,9 @@ if [ -z "$default_branch" ] && [ -n "$push_remote" ]; then
 		# First line is "ref: refs/heads/<branch><TAB>HEAD" for a populated remote.
 		ls_rest="${ls_out#*"ref: refs/heads/"}"
 		[ "$ls_rest" != "$ls_out" ] && default_branch="${ls_rest%%[[:space:]]*}"
+		if [ -n "$default_branch" ] && ! valid_branch_name "$default_branch"; then
+			default_branch=""
+		fi
 	fi
 fi
 
@@ -6107,8 +6168,8 @@ run_release_gate() {
 	fi
 }
 
-# Secret-scan ONLY the new commits of a feature-branch push.
-#   $1 local sha   $2 remote sha   $3 short branch name
+# Secret-scan ONLY the new commits of a pushed ref.
+#   $1 local sha   $2 remote sha   $3 pushed ref name (short branch name, or the full ref)
 # Returns 0 (clean -> allow) or non-zero (secret found / cannot scan -> block).
 secret_scan_range() {
 	if ! command -v trufflehog >/dev/null 2>&1; then
@@ -6118,34 +6179,71 @@ secret_scan_range() {
 		echo "         or push through scripts/publish.py." >&2
 		return 1
 	fi
+	# Fail closed on a malformed id: it cannot name the pushed commit or bound the scan.
+	if ! is_hex_oid "$1" || ! is_hex_oid "$2"; then
+		echo "BLOCKED: cannot secret-scan '$3': the pushed object id is not a full hex id." >&2
+		return 1
+	fi
 	# Scan from the commit already on the remote (nothing new before it). For a
 	# brand-new branch (remote side all-zeros) start from the default branch tip
 	# so inherited history is not re-scanned; if none resolves, scan the whole
 	# branch (a fresh repo has no inherited content to false-positive on).
 	base=""
-	if [ "$2" != "$ZERO" ]; then
-		base="$2"
+	if ! is_zero_oid "$2"; then
+		# The remote tip is a usable base only when this clone HAS that commit: a force
+		# push over never-fetched remote commits would hand trufflehog an unknown
+		# --since-commit (the issue #213 shape: a scan that may not look). $2 is
+		# hex-validated above, so it cannot be read as an option. Missing -> scan the
+		# whole branch, never skip.
+		if git cat-file -e "$2^{commit}" 2>/dev/null; then
+			base="$2"
+		else
+			echo "NOTE: remote tip $(printf '%.12s' "$2") is not in this clone: scanning the whole branch." >&2
+		fi
 	elif [ -n "$default_branch" ]; then
-		base="$(git rev-parse --verify --quiet "$push_remote/$default_branch" 2>/dev/null || git rev-parse --verify --quiet "$default_branch" 2>/dev/null || true)"
+		# Full ref names (refs/...) can never be read as an option, so no
+		# --end-of-options is needed; an older git (2.25) rejects that flag here.
+		base="$(git rev-parse --verify --quiet "refs/remotes/$push_remote/$default_branch^{commit}" 2>/dev/null || git rev-parse --verify --quiet "refs/heads/$default_branch^{commit}" 2>/dev/null || true)"
 	fi
-	# Issue #213 — `$3` is the branch name on the REMOTE side, which need not
-	# exist locally: `git push origin HEAD:refs/heads/some-name` makes
-	# trufflehog log "unable to resolve ref", scan 0 chunks / 0 bytes, and exit
-	# 0. `--fail` only fires on a secret FOUND, so a scan that never looked was
-	# indistinguishable from a clean one and the push was allowed. Resolve the
-	# ref ourselves first and fail closed, which is what the header promises.
-	if ! git rev-parse --verify --quiet "$3" >/dev/null 2>&1; then
-		echo "BLOCKED: cannot secret-scan this push — the pushed branch name '$3'" >&2
-		echo "         does not resolve to a local ref, so trufflehog would scan" >&2
-		echo "         0 bytes and exit 0 (an unscanned push, not a clean one)." >&2
-		echo "         Push a real local branch (git push <remote> <branch>), or" >&2
-		echo "         push through scripts/publish.py." >&2
+	# Choose the LOCAL branch trufflehog scans. The scan proves nothing about this
+	# push unless that branch's tip IS the pushed commit ($1): `git push <remote>
+	# dirty:feat` names the remote branch feat while sending dirty's commits, so a
+	# scan of the local feat would pass them unscanned. Issue #213: a name that does
+	# not resolve makes trufflehog scan 0 bytes and exit 0, so it is never passed.
+	#   (a) refs/heads/$3, only when its tip is exactly $1;
+	#   (b) else the first local branch whose tip is $1 ($1 is hex-validated above);
+	#   (c) else block: no local branch stands for the pushed commit.
+	# A name starting with "-" is never used (git or trufflehog could read an option).
+	scan_branch=""
+	case "$3" in
+	"" | -*) : ;;
+	*)
+		if [ "$(git rev-parse --verify --quiet "refs/heads/$3^{commit}" 2>/dev/null)" = "$1" ]; then
+			scan_branch="$3"
+		fi
+		;;
+	esac
+	if [ -z "$scan_branch" ]; then
+		at_sha="$(git for-each-ref --count=1 --points-at "$1" --format='%(refname)' refs/heads 2>/dev/null)"
+		case "$at_sha" in
+		refs/heads/?*) scan_branch="${at_sha#refs/heads/}" ;;
+		esac
+	fi
+	case "$scan_branch" in
+	"" | -*)
+		echo "BLOCKED: cannot secret-scan '$3': no local branch points at the pushed" >&2
+		echo "         commit $1 (the pushed name does not resolve to a local ref at that" >&2
+		echo "         commit), so no scan can cover it. Push a local branch whose tip is" >&2
+		echo "         the pushed commit, or push through scripts/publish.py." >&2
 		return 1
-	fi
+		;;
+	esac
+	# </dev/null: this runs inside the `while read` loop, whose stdin is git's list
+	# of ref lines; a scanner reading stdin would swallow the lines still to come.
 	if [ -n "$base" ]; then
-		trufflehog git "file://$REPO_ROOT" --since-commit "$base" --branch "$3" --no-update --fail
+		trufflehog git "file://$REPO_ROOT" --since-commit "$base" --branch "$scan_branch" --no-update --fail </dev/null
 	else
-		trufflehog git "file://$REPO_ROOT" --branch "$3" --no-update --fail
+		trufflehog git "file://$REPO_ROOT" --branch "$scan_branch" --no-update --fail </dev/null
 	fi
 }
 
@@ -6156,7 +6254,40 @@ scan_failed=0
 # git feeds "<local ref> <local sha> <remote ref> <remote sha>" lines on stdin.
 while read -r localref localsha remoteref remotesha; do
 	[ -z "$localref" ] && continue
-	[ "$localsha" = "$ZERO" ] && continue # ref deletion — nothing to gate/scan
+	# Every object id read from stdin is validated before ANY use (comparisons, git
+	# calls, the scanner): git only sends full lowercase hex ids. A line with any
+	# other id is unclassifiable and is NEVER skipped: it is gated as a release and
+	# secret-scanned first, and the scan refuses a malformed id (fails closed).
+	if ! is_hex_oid "$localsha" || ! is_hex_oid "$remotesha"; then
+		echo "NOTE: the ref line for '$remoteref' carries an unrecognised object id;" >&2
+		echo "      it is gated as a RELEASE push and secret-scanned first." >&2
+		release_push=1
+		secret_scan_range "$localsha" "$remotesha" "${remoteref#refs/heads/}" || {
+			echo "BLOCKED: secret scan failed for '$remoteref' (see above)." >&2
+			exit 1
+		}
+		continue
+	fi
+	# Ref deletion (local side all zeros): there is no commit to scan, but deleting a
+	# RELEASE ref is a release operation, so `git push <remote> feat :master` must
+	# not pass as a feature-only push. A deletion of a tag, of main/master or of the
+	# remote's default branch takes the release path; with the default branch
+	# unknown, any branch could be the released one, so every branch deletion does.
+	# A deletion of any other branch adds nothing (a deletion-only push still takes
+	# the release gate below, as any push with no parsed ref does).
+	if is_zero_oid "$localsha"; then
+		case "$remoteref" in
+		refs/tags/* | refs/heads/main | refs/heads/master)
+			release_push=1
+			;;
+		refs/heads/*)
+			if [ -z "$default_branch" ] || [ "${remoteref#refs/heads/}" = "$default_branch" ]; then
+				release_push=1
+			fi
+			;;
+		esac
+		continue
+	fi
 	case "$remoteref" in
 	refs/tags/* | refs/heads/main | refs/heads/master)
 		release_push=1
@@ -6176,8 +6307,8 @@ while read -r localref localsha remoteref remotesha; do
 			echo "      'git remote set-head ${push_remote:-<remote>} --auto' (or fetch) so feature" >&2
 			echo "      branches can be shared." >&2
 			release_push=1
-			# The release gate does not secret-scan, and the release path below never
-			# reads scan_failed, so a failed scan here must stop the push right away.
+			# The release gate does not secret-scan, so a failed scan here must stop
+			# the push right away.
 			secret_scan_range "$localsha" "$remotesha" "$short" || {
 				echo "BLOCKED: secret scan failed for '$short' (see above)." >&2
 				exit 1
@@ -6190,10 +6321,28 @@ while read -r localref localsha remoteref remotesha; do
 		fi
 		;;
 	*)
-		release_push=1 # unknown ref shape — gate conservatively
+		# A ref shape that is neither a tag nor a branch (refs/notes/*, refs/for/*, a
+		# sha) cannot be shown to be a feature push, so it is gated as a release. The
+		# release gate does not secret-scan, so it is scanned first (same branch choice
+		# as any push: a local branch whose tip is the pushed commit, else blocked) and
+		# a failed or impossible scan stops the push right away.
+		release_push=1
+		secret_scan_range "$localsha" "$remotesha" "$remoteref" || {
+			echo "BLOCKED: secret scan failed for '$remoteref' (see above)." >&2
+			exit 1
+		}
 		;;
 	esac
 done
+
+# A failed feature-branch scan blocks the WHOLE push, before the release gate: a
+# push mixing a release ref with a feature ref (`git push <remote> master feat`)
+# takes the release gate, which does not secret-scan, so the feature commits must
+# never ride it over a failed scan.
+if [ "$scan_failed" -eq 1 ]; then
+	echo "BLOCKED: secret scan failed for a feature-branch push (see above)." >&2
+	exit 1
+fi
 
 # A release ref is present, or nothing parsed -> enforce the full release gate.
 if [ "$release_push" -eq 1 ] || [ "$saw_feature" -eq 0 ]; then
@@ -6201,11 +6350,7 @@ if [ "$release_push" -eq 1 ] || [ "$saw_feature" -eq 0 ]; then
 	exit $?
 fi
 
-# Feature-branch-only push: allowed iff every secret scan passed.
-if [ "$scan_failed" -eq 1 ]; then
-	echo "BLOCKED: secret scan failed for a feature-branch push (see above)." >&2
-	exit 1
-fi
+# Feature-branch-only push, every secret scan passed.
 exit 0
 """
 

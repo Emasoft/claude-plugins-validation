@@ -225,21 +225,70 @@ class TestGeneratedHook:
         assert not (repo / "GATE_CALLED").exists(), "release gate must NOT run for a feature push"
 
     def test_feature_branch_blocked_when_remote_name_has_no_local_ref(self, tmp_path: Path) -> None:
-        """Issue #213 — `git push origin HEAD:refs/heads/new-name` must BLOCK.
+        """Issue #213 — `git push origin <commit>:refs/heads/new-name` must BLOCK when nothing can scan it.
 
         Negative control for the test above: the stub trufflehog exits 0 here
         too, so nothing about the scanner's verdict differs. What differs is
-        that the pushed remote branch name resolves to no local ref, which made
-        the real trufflehog log 'unable to resolve ref', scan 0 bytes and exit
-        0 — a push allowed on a scan that never looked.
+        that the pushed remote branch name resolves to no local ref AND no local
+        branch points at the pushed commit, so no branch can stand for the push.
+        Handing trufflehog an unresolvable name made the real one log 'unable to
+        resolve ref', scan 0 bytes and exit 0 — a push allowed on a scan that
+        never looked. (A pushed commit that IS some local branch tip is now
+        scanned via that branch, so the commit here is one no branch points at.)
         """
         repo, head = _init_repo(tmp_path)
         binp = _stub_bin(tmp_path, trufflehog_exit=0)
+        # Overwrite the stub with one that records each call, to prove nothing was scanned.
+        scan_log = tmp_path / "th.log"
+        stub = binp / "trufflehog"
+        stub.write_text(f"#!/bin/sh\necho scan >> '{scan_log}'\nexit 0\n")
+        stub.chmod(0o755)
         _write_generated_hook(repo)
-        r = _run_generated(repo, binp, _stdin("refs/heads/no-such-branch", head))
+        tree = _git(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
+        orphan = _git(repo, "commit-tree", tree, "-p", head, "-m", "on no branch").stdout.strip()
+        r = _run_generated(repo, binp, _stdin("refs/heads/no-such-branch", orphan))
         assert r.returncode != 0, "an unscannable push must fail closed, not pass"
+        assert "no local branch points at the pushed" in r.stderr
         assert "does not resolve to a local ref" in r.stderr
+        assert not scan_log.exists(), "nothing can stand for the pushed commit, so nothing may be scanned"
         assert not (repo / "GATE_CALLED").exists(), "release gate must NOT run for a feature push"
+
+    def test_feature_push_is_not_scanned_through_a_same_named_branch_at_another_commit(self, tmp_path: Path) -> None:
+        """`git push origin dirty:feat`: the remote name feat resolves to a LOCAL feat at a different
+        commit, so scanning `--branch feat` would cover the wrong commits. The scan must run on a
+        branch whose tip IS the pushed commit (dirty), never on feat."""
+        repo, head = _init_repo(tmp_path)
+        binp = _stub_bin(tmp_path, trufflehog_exit=0)
+        branch_log = tmp_path / "branch.log"
+        stub = binp / "trufflehog"
+        stub.write_text(
+            "#!/bin/sh\n"
+            'prev=""\n'
+            'for a in "$@"; do\n'
+            f'  [ "$prev" = "--branch" ] && echo "$a" >> "{branch_log}"\n'
+            '  prev="$a"\n'
+            "done\n"
+            "exit 0\n"
+        )
+        stub.chmod(0o755)
+        _write_generated_hook(repo)
+        # A commit on a NEW branch feat-dirty; the local feat stays at `head`.
+        _git(repo, "checkout", "-q", "-b", "feat-dirty")
+        (repo / "dirty.txt").write_text("different content\n")
+        _git(repo, "add", "dirty.txt")
+        _git(repo, "commit", "-qm", "dirty work")
+        dirty = _git(repo, "rev-parse", "HEAD").stdout.strip()
+        _git(repo, "checkout", "-q", "master")
+        assert dirty != head
+        assert _git(repo, "rev-parse", "refs/heads/feat").stdout.strip() == head
+        line = f"refs/heads/feat-dirty {dirty} refs/heads/feat {ZERO}\n"
+        r = _run_generated(repo, binp, line)
+        scanned = branch_log.read_text().splitlines() if branch_log.exists() else []
+        assert "feat" not in scanned, "the same-named local feat sits at another commit and must not be scanned"
+        assert scanned, "the pushed commit must still be scanned through a branch at that commit"
+        for name in scanned:
+            assert _git(repo, "rev-parse", f"refs/heads/{name}").stdout.strip() == dirty
+        assert r.returncode == 0, r.stderr
 
     def test_feature_branch_blocked_when_scan_finds_secret(self, tmp_path: Path) -> None:
         """Feature push + secret found -> blocked (non-zero), gate NOT run.

@@ -303,8 +303,15 @@ class TestEmittedHookHonesty:
     )
 
     def test_unresolvable_ref_fails_closed(self) -> None:
+        # The scan branch is refs/heads/$3 only when its tip IS the pushed sha ($1)...
+        assert (
+            'if [ "$(git rev-parse --verify --quiet "refs/heads/$3^{commit}" 2>/dev/null)" = "$1" ]; then' in self.HOOK
+        )
+        # ...else a local branch at that sha; else the push is refused, never handed to
+        # trufflehog as a name that resolves to nothing (a 0-byte "clean" scan, #213).
+        assert 'git for-each-ref --count=1 --points-at "$1"' in self.HOOK
+        assert "no local branch points at the pushed" in self.HOOK
         assert "does not resolve to a local ref" in self.HOOK
-        assert 'git rev-parse --verify --quiet "$3"' in self.HOOK
 
     def test_header_names_the_real_writer(self) -> None:
         """#214 — the header claimed publish.py rewrites it; cpv-standardize does."""
