@@ -4803,10 +4803,29 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                         return cached_out
                     return [{"_skillaudit_sentinel": "scanned", "file": rel}]
 
+            # TRDD-9ODUPW1A: a scanner crash is NOT a clean verdict. Report it as a blocking finding
+            # and never cache it: a cached empty verdict would be served as clean on every later run.
+            binary_scan_crashed = False
             try:
                 bin_findings = _binary_scan_binary(file_path, _compiled_rules())  # type: ignore[misc]
-            except Exception:  # pragma: no cover — defensive
-                bin_findings = []
+            except Exception as exc:
+                binary_scan_crashed = True
+                bin_findings = [
+                    {
+                        "ruleId": "SKILLAUDIT_BINARY_SCAN_CRASHED",
+                        "severity": "critical",
+                        "category": "scanner_error",
+                        "name": f"Binary scan crashed ({type(exc).__name__}) on {rel}",
+                        "description": (
+                            f"The binary scanner raised {type(exc).__name__} on {rel}; "
+                            "the file was NOT scanned and must not be treated as clean."
+                        ),
+                        "line": 0,
+                        "lineContent": "",
+                        "match": type(exc).__name__,
+                        "suppressed": False,
+                    }
+                ]
             findings_bin: list[dict[str, Any]] = []
             for f in bin_findings or []:
                 if isinstance(f, dict):
@@ -4814,7 +4833,7 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                     f["file"] = rel
                     findings_bin.append(f)
 
-            if bin_key is not None and _scan_cache_put is not None:
+            if bin_key is not None and _scan_cache_put is not None and not binary_scan_crashed:
                 try:
                     _scan_cache_put(
                         bin_key,
