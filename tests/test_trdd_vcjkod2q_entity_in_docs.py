@@ -171,23 +171,36 @@ def _invisible_rows(data: dict) -> list[dict]:
     ]
 
 
+def _add_ci_canon_files(root: Path) -> None:
+    """Give an e2e fixture the pre-push hook and CI workflow the plugin gate asks for, so the control can pass --strict."""
+    hook = root / ".githooks" / "pre-push"
+    hook.parent.mkdir(parents=True)
+    hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    hook.chmod(0o755)
+    workflow = root / ".github" / "workflows" / "ci.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        "name: ci\non: [push]\npermissions: {}\njobs:\n  noop:\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n    steps:\n      - run: echo ok\n",
+        encoding="utf-8",
+    )
+
+
 def test_readme_prose_entity_blocks_strict_gate_and_inline_code_does_not(tmp_path, monkeypatch, capsys) -> None:
-    """TRDD-VCJKOD2Q end to end: the README prose entity alone turns the --strict verdict; the inline-code control has no INVISIBLE_TEXT row."""
-    bad = _build_plugin(tmp_path, "vcjk-gate-bad", f"Hello{DEC}world")
+    """TRDD-VCJKOD2Q end to end: the inline-code control passes --strict; the same plugin with the entity in README prose fails it, and every blocking row it has is an INVISIBLE_TEXT row."""
+    blocking_levels = ("CRITICAL", "MAJOR", "MINOR", "NIT")
+    # The control runs first, so no state a first run leaves in this process can make its clean result vacuous.
+    good = _build_plugin(tmp_path, "vcjk-gate-ctl", f"Use `{DEC}` here")
+    _add_ci_canon_files(good)
+    ctl_code, ctl = _run_strict_gate(monkeypatch, capsys, good)
+    assert _invisible_rows(ctl) == [], _invisible_rows(ctl)
+    # The fixture must pass --strict on its own, or the bad plugin's verdict says nothing about the entity.
+    assert ctl_code == 0, (ctl_code, [r for r in ctl["results"] if r["level"] in blocking_levels])
+    # The two plugins differ only in their name and in the backticks around the entity.
+    bad = _build_plugin(tmp_path, "vcjk-gate-bad", f"Use {DEC} here")
+    _add_ci_canon_files(bad)
     code, data = _run_strict_gate(monkeypatch, capsys, bad)
     rows = _invisible_rows(data)
     assert rows, f"INVISIBLE_TEXT never reached the plugin gate; counts={data['counts']}"
-    good = _build_plugin(tmp_path, "vcjk-gate-ctl", f"Use `{DEC}` here")
-    ctl_code, ctl = _run_strict_gate(monkeypatch, capsys, good)
-    assert _invisible_rows(ctl) == [], _invisible_rows(ctl)
-    # Discriminating: the two plugins differ only in the README line, so the
-    # control's verdict is the baseline. The entity must flip a passing
-    # baseline, or (if the minimal plugin already fails --strict for some
-    # other finding) add blocking rows that are exactly its INVISIBLE_TEXT rows.
-    if ctl_code == 0:
-        assert code != 0, f"a prose entity in README must turn --strict red; got {code}"
-    else:
-        blocking = ("CRITICAL", "MAJOR", "MINOR", "NIT")
-        bad_blocking = [r for r in data["results"] if r["level"] in blocking]
-        ctl_blocking = [r for r in ctl["results"] if r["level"] in blocking]
-        assert len(bad_blocking) - len(ctl_blocking) == len(rows) > 0, (len(bad_blocking), len(ctl_blocking), len(rows))
+    assert code != 0, f"a prose entity in README must turn --strict red; got {code}"
+    # No other rule may explain the verdict: the blocking rows are exactly the INVISIBLE_TEXT rows.
+    assert [r for r in data["results"] if r["level"] in blocking_levels] == rows, data["results"]
