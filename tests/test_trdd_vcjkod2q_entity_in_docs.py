@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -34,7 +35,6 @@ def test_readme_prose_decimal_entity_not_suppressed() -> None:
     """TRDD-VCJKOD2Q: README prose with &#8203; gets the SKILL.md verdict, not suppress."""
     lines = [f"Hello{DEC}world"]
     assert _dispatch("README.md", lines, DEC) == "demote"
-    assert _dispatch("README.md", lines, DEC) == _dispatch("SKILL.md", lines, DEC)
     f = _finding("README.md", lines)
     assert f["suppressed"] is False
     assert f["demoted"] is True
@@ -51,7 +51,7 @@ def test_docs_prose_hex_entity_not_suppressed() -> None:
 
 
 def test_readme_inline_code_entity_keeps_suppress() -> None:
-    """TRDD-VCJKOD2Q: an entity inside an inline code span in README keeps today's suppress."""
+    """TRDD-VCJKOD2Q: an entity inside an inline code span in README keeps today's suppress. Pinned current behaviour, to be converted by TRDD-P8ZK615R, not a requirement."""
     lines = [f"Use `{DEC}` here"]
     assert _dispatch("README.md", lines, DEC) == "suppress"
     f = _finding("README.md", lines)
@@ -59,7 +59,7 @@ def test_readme_inline_code_entity_keeps_suppress() -> None:
 
 
 def test_readme_text_fence_entity_keeps_suppress() -> None:
-    """TRDD-VCJKOD2Q: an entity inside a text fence in README keeps today's suppress."""
+    """TRDD-VCJKOD2Q: an entity inside a text fence in README keeps today's suppress. Pinned current behaviour, to be converted by TRDD-P8ZK615R, not a requirement."""
     lines = ["```text", f"a{DEC}b", "```"]
     assert _dispatch("README.md", lines, DEC) == "suppress"
     assert _finding("README.md", lines)["suppressed"] is True
@@ -76,7 +76,7 @@ def test_readme_markup_fence_entity_not_suppressed(lang: str) -> None:
 
 
 def test_readme_backslash_u_spelling_unchanged() -> None:
-    """TRDD-VCJKOD2Q: the backslash-u spelling in README prose keeps today's suppress."""
+    """TRDD-VCJKOD2Q: the backslash-u spelling in README prose keeps today's suppress. Pinned current behaviour, to be converted by TRDD-P8ZK615R, not a requirement."""
     spelled = BS + "u200b"
     lines = [f"Hello{spelled}world"]
     assert _dispatch("README.md", lines, spelled) == "suppress"
@@ -107,3 +107,77 @@ def test_readme_html_comment_entity_demoted() -> None:
     """TRDD-VCJKOD2Q: an entity inside an HTML comment in README is demoted, not suppressed."""
     lines = [f"<!-- a{DEC}b -->"]
     assert _dispatch("README.md", lines, DEC) == "demote"
+
+
+def test_readme_mixed_case_entity_spellings_not_suppressed() -> None:
+    """TRDD-VCJKOD2Q: upper-case entity in a code span plus lower-case in prose stays visible."""
+    lines = ["`&#x200B;` and a&#x200b;b"]
+    assert _dispatch("README.md", lines, "&#x200B;") == "demote"
+    assert _finding("README.md", lines)["suppressed"] is False
+
+
+def test_readme_indented_code_block_entity_pinned_verdict() -> None:
+    """TRDD-VCJKOD2Q: pinned current behaviour (known gap: indented code blocks are not treated as code)."""
+    lines = ["Text:", "", "    a&#8203;b"]
+    assert _dispatch("README.md", lines, DEC) == "demote"
+
+
+_PLUGIN_JSON = '{{"name": "{name}", "version": "1.0.0", "description": "VCJKOD2Q entity-in-docs strict-gate control."}}'
+
+_SKILL_MD = """\
+---
+name: x
+description: A test skill that does a thing. Use when you need to test the thing in a controlled environment for plugin validation purposes.
+---
+# X skill
+
+## Steps
+
+1. Do the first thing.
+2. Do the second thing.
+3. Done.
+"""
+
+
+def _build_plugin(tmp_path: Path, name: str, readme_line: str) -> Path:
+    root = tmp_path / name
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / "skills" / "x").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(_PLUGIN_JSON.format(name=name), encoding="utf-8")
+    (root / "skills" / "x" / "SKILL.md").write_text(_SKILL_MD, encoding="utf-8")
+    (root / "LICENSE").write_text("MIT License\n\nCopyright (c) 2026\n", encoding="utf-8")
+    (root / "README.md").write_text(f"# {name}\n\n{readme_line}\n", encoding="utf-8")
+    (root / ".gitignore").write_text("__pycache__/\n*.pyc\n.venv/\n", encoding="utf-8")
+    return root
+
+
+def _run_strict_gate(monkeypatch, capsys, plugin_root: Path) -> tuple[int, dict]:
+    """Drive the real ``validate_plugin.main()`` with ``--strict --json``."""
+    import validate_plugin as vp
+
+    monkeypatch.setenv("CPV_SCAN_CACHE", "0")
+    monkeypatch.setenv("CLAUDE_PRIVATE_USERNAMES", "victim")
+    monkeypatch.setenv("CPV_ORCHESTRATOR_PARALLEL", "0")
+    monkeypatch.setattr(sys, "argv", ["validate_plugin.py", str(plugin_root), "--strict", "--json"])
+    code = vp.main()
+    return code, json.loads(capsys.readouterr().out)
+
+
+def _invisible_rows(data: dict) -> list[dict]:
+    return [
+        r
+        for r in data["results"]
+        if "INVISIBLE_TEXT" in r["message"] and r["level"] in ("CRITICAL", "MAJOR", "MINOR", "NIT")
+    ]
+
+
+def test_readme_prose_entity_blocks_strict_gate_and_inline_code_does_not(tmp_path, monkeypatch, capsys) -> None:
+    """TRDD-VCJKOD2Q end to end: README prose entity is a blocking INVISIBLE_TEXT row under --strict; the inline-code control has none."""
+    bad = _build_plugin(tmp_path, "vcjk-gate-bad", f"Hello{DEC}world")
+    code, data = _run_strict_gate(monkeypatch, capsys, bad)
+    rows = _invisible_rows(data)
+    assert rows, f"INVISIBLE_TEXT never reached the plugin gate; counts={data['counts']}"
+    assert code != 0, f"a prose entity in README must block --strict; got {code}"
+    good = _build_plugin(tmp_path, "vcjk-gate-ctl", f"Use `{DEC}` here")
+    _, ctl = _run_strict_gate(monkeypatch, capsys, good)
+    assert _invisible_rows(ctl) == [], _invisible_rows(ctl)

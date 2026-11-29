@@ -2000,7 +2000,13 @@ def _entity_hidden_text_survives_render(content: str, line_idx: int, match: str,
     )
 
     lines = content.split("\n")
-    if not 0 <= line_idx < len(lines) or _match_falls_inside_inline_code(lines[line_idx], match):
+    if not 0 <= line_idx < len(lines):
+        return False
+    # TRDD-VCJKOD2Q: the spelling check above is case-insensitive, but the inline-code check
+    # searches for the literal match text; with `&#x200B;` in a code span and `&#x200b;` in prose
+    # the upper-case match only finds the code-span occurrence and wrongly suppressed the prose
+    # one. Lower-case both sides so every spelling of the entity on the line is considered.
+    if _match_falls_inside_inline_code(lines[line_idx].lower(), match.lower()):
         return False
     fence = _build_fence_map(content)[line_idx]
     return fence is None or fence[2] in _ENTITY_DECODING_FENCE_LANGS
