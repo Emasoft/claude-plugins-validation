@@ -45,7 +45,7 @@ GUARANTEES
 
 EXIT CODES
 ==========
-0 — clean (zero CRITICAL, zero MAJOR; install is safe)
+0 — completed scan (zero CRITICAL, zero MAJOR; no blocking findings)
 1 — findings (CRITICAL or MAJOR present; do NOT install)
 2 — usage error (bad arguments, fetch failure, etc.)
 
@@ -462,12 +462,20 @@ def _run_native_skillaudit(root: Path, *, kind: str) -> tuple[int, dict[str, Any
 
 
 def _print_report(label: str, kind: str, summary: dict[str, Any]) -> None:
+    def terminal_text(value: object) -> str:
+        # Keep untrusted display text on one line without changing the scan result.
+        return "".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(value))
+
+    def terminal_location(finding: dict[str, Any]) -> str:
+        file_loc = terminal_text(finding.get("file") or "<unknown>")
+        line = finding.get("line")
+        return f"{file_loc}:{terminal_text(line)}" if line else file_loc
+
     # The validator could not produce a verdict (e.g. it errored out before
-    # emitting JSON). Never render this as CLEAN — that would falsely tell the
-    # user the target is safe. Report it as an explicit scan error (exit 2).
+    # emitting JSON). Report an explicit scan error (exit 2), not a verdict.
     if summary.get("error"):
         print()
-        print(f"  Pre-install scan: {label}")
+        print(f"  Pre-install scan: {terminal_text(label)}")
         print(f"  Kind:             {kind}")
         print("  VERDICT:          ERROR — could not complete scan")
         print(f"  Reason:           {summary['error']}")
@@ -509,9 +517,9 @@ def _print_report(label: str, kind: str, summary: dict[str, Any]) -> None:
     minor = counts.get("minor", 0)
     nit = counts.get("nit", 0)
     warn = counts.get("warning", 0)
-    verdict = "CLEAN" if crit == 0 and major == 0 else "BLOCKED"
+    verdict = "NO BLOCKING FINDINGS" if crit == 0 and major == 0 else "BLOCKED"
     print()
-    print(f"  Pre-install scan: {label}")
+    print(f"  Pre-install scan: {terminal_text(label)}")
     print(f"  Kind:             {kind}")
     print(f"  Files scanned:    {summary.get('files_scanned', '?')}")
     print(f"  CRITICAL:         {crit}")
@@ -520,20 +528,37 @@ def _print_report(label: str, kind: str, summary: dict[str, Any]) -> None:
     print(f"  NIT:              {nit}")
     print(f"  WARNING:          {warn}")
     print(f"  VERDICT:          {verdict}")
+
+    findings = summary.get("findings") or []
+    print()
+    print("  Mod capabilities:")
+    has_capabilities = False
+    for finding in findings:
+        message = finding.get("message")
+        # Only normalized validator rows with a leading tag are capability records.
+        if (
+            finding.get("rule_id") == "validate_plugin"
+            and isinstance(message, str)
+            and re.match(r"\[MOD-CAP-[A-Z0-9-]+\] ", message)
+        ):
+            sev = terminal_text(str(finding.get("severity", "?")).upper())
+            print(f"    [{sev}] {terminal_text(message)} — {terminal_location(finding)}")
+            has_capabilities = True
+    if not has_capabilities:
+        print("    No mod capabilities reported.")
+
+    print()
     if verdict == "BLOCKED":
-        print()
         print("  DO NOT INSTALL — review the findings above first.")
         # Print the top 5 most severe findings inline.
-        findings = summary.get("findings") or []
         actionable = [f for f in findings if f.get("severity") in ("critical", "major")][:5]
-        for f in actionable:
-            file_loc = f.get("file") or "<unknown>"
-            line = f.get("line")
-            loc = f"{file_loc}:{line}" if line else file_loc
-            sev = f.get("severity", "?").upper()
-            rule = f.get("rule_id", "?")
-            cat = f.get("category", "?")
-            print(f"    [{sev}] [{cat} {rule}] {loc}")
+        for finding in actionable:
+            sev = terminal_text(str(finding.get("severity", "?")).upper())
+            rule = terminal_text(finding.get("rule_id", "?"))
+            category = terminal_text(finding.get("category", "?"))
+            print(f"    [{sev}] [{category} {rule}] {terminal_location(finding)}")
+    else:
+        print("  Review the capabilities before installing.")
     print()
 
 

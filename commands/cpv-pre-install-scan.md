@@ -48,7 +48,8 @@ Accepted target forms:
 
 ## Exit codes
 
-* `0` — clean. Zero CRITICAL, zero MAJOR findings. Safe to install.
+* `0` — completed scan with no blocking findings (zero CRITICAL, zero
+  MAJOR). Review static mod capabilities before deciding to install.
 * `1` — findings. CRITICAL or MAJOR present. **Do NOT install.**
 * `2` — usage error (bad target, fetch failure, etc.).
 
@@ -71,8 +72,8 @@ uv run python "$CLAUDE_PLUGIN_ROOT/scripts/cpv_pre_install_scan.py" "$ARGUMENTS"
 
 On exit:
 
-* Clean → tell the user the plugin is safe to install with the
-  standard `claude plugin install` flow.
+* On exit 0, report no blocking findings; review static mod capabilities
+  before deciding whether to install.
 * Blocked → list the top 5 most severe findings inline and tell the
   user **NOT** to install; the report file path is printed for the
   user to share with the plugin author or the security agent.
