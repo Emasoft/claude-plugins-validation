@@ -4734,6 +4734,15 @@ def validate_no_local_paths(plugin_root: Path, report: ValidationReport) -> None
 # .gitignore Validation
 # =============================================================================
 
+# Directory-only rules must probe the directory itself, not an arbitrary child path.
+_DIRECTORY_GITIGNORE_PROBES: frozenset[str] = frozenset(
+    {
+        "__pycache__", "node_modules", ".mypy_cache", ".ruff_cache", ".pytest_cache",
+        "dist", "build", ".idea", ".vscode", ".venv", "venv", ".claude",
+        "llm_externalizer_output", ".tldr",
+    }
+)
+
 # Patterns that a well-formed plugin .gitignore should include
 # Each tuple: (pattern_to_search_for, description, severity)
 # We check if the gitignore content covers these categories
@@ -5127,16 +5136,18 @@ def _gitignore_covers_category(plugin_root: Path, patterns: list[str], lines: li
     `git check-ignore -q` exit non-zero AND the substring scan miss it, so the
     WARNING still fires.
     """
-    # Derive a concrete candidate path per pattern (strip trailing '/', drop
-    # globs to a representative name). For a wildcard like '*.pyc' use a probe
-    # filename; for 'reports_dev/' use 'reports_dev/'.
+    # Use a wildcard representative or literal path; explicit trailing slashes remain unchanged.
+    # Known directory names missing on disk get a slash so Git probes the directory itself.
+    # For wildcard patterns, use a representative probe filename; explicit reports_dev/ remains a path probe.
     candidates: list[str] = []
     for raw in patterns:
         p = raw.strip()
         if "*" in p:
-            # turn '*.pyc' -> 'probe.pyc', '*.egg-info' -> 'probe.egg-info'
+            # Wildcards use representative files; only exact known directory names get directory probes.
             candidates.append("__cpv_probe__" + p.replace("*", "") if p.startswith("*") else p.replace("*", "x"))
         else:
+            if p in _DIRECTORY_GITIGNORE_PROBES and not os.path.lexists(plugin_root / p):
+                p += "/"
             candidates.append(p)
     try:
         # -q exits 0 if ANY listed path is ignored. Run once with all candidates.
