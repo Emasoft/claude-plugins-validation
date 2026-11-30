@@ -404,15 +404,43 @@ def _ls_remote_default_branch(repo_root: Path, target: str) -> str | None:
     return None
 
 
+def _usable_push_url(url: str) -> str | None:
+    """The push url git passed as $2, or None when it cannot be asked.
+
+    TRDD-Y0Z9RUCU: git hands the hook the url it will PUSH to as $2 (the pushurl when one is set). Empty,
+    "<unknown>" (no $2 given) and a dash-led value (it could be read as an option) name nothing to ask.
+    """
+    if not url or url == "<unknown>" or url.startswith("-"):
+        return None
+    return url
+
+
+def _local_head_trusted(repo_root: Path, remote: str, url: str) -> bool:
+    """True only when refs/remotes/<remote>/HEAD may speak for the remote being pushed to.
+
+    WHY (TRDD-Y0Z9RUCU): that ref records what the FETCH url said at the last fetch, which can be a stale mirror
+    with another default branch than the push side (a separate pushurl, a pushInsteadOf rewrite). It is trusted
+    only when a usable push url exists AND `git remote get-url <remote>` (the fetch url, rewritten the same way
+    git rewrites $2 for a fetch-only url) equals it exactly. Never compared with `git config --get
+    remote.<name>.url`: that prints the raw, last value, which differs from what git passes under insteadOf.
+    A remote name that is a url (push by URL), an unconfigured name or a dash-led name is never trusted.
+    """
+    if _usable_push_url(url) is None or not remote or remote == "<unknown>" or remote.startswith("-"):
+        return False
+    got = _git_run(repo_root, ["remote", "get-url", remote])
+    return got is not None and got.returncode == 0 and got.stdout.rstrip("\n") == url
+
+
 def _resolve_default_branch(repo_root: Path, remote: str, url: str) -> str | None:
     """Return the default branch of the remote being pushed to (e.g. 'master'), or None.
 
     Used to decide which pushes are RELEASE pushes. Resolved for THAT remote
-    (git passes its name as argv[1], its URL as argv[2]), never a hardcoded
-    `origin`: refs/remotes/<remote>/HEAD first, else asked of the remote itself.
+    (git passes its name as argv[1], its push URL as argv[2]), never a hardcoded
+    `origin`: refs/remotes/<remote>/HEAD first, only while it is trusted
+    (_local_head_trusted), else asked of the push url itself and of nobody else.
     None means unknown, and the caller then gates every branch push as a release.
     """
-    if remote and remote != "<unknown>":
+    if _local_head_trusted(repo_root, remote, url):
         try:
             r = subprocess.run(
                 ["git", "symbolic-ref", "--quiet", "--end-of-options", f"refs/remotes/{remote}/HEAD"],
@@ -428,18 +456,19 @@ def _resolve_default_branch(repo_root: Path, remote: str, url: str) -> str | Non
         # `--short` yields `remotes/<remote>/<x>` when a local branch of that name exists.
         prefix = f"refs/remotes/{remote}/"
         if r is not None and r.returncode == 0 and r.stdout.strip().startswith(prefix):
-            branch = r.stdout.strip()[len(prefix) :]
+            local_branch = r.stdout.strip()[len(prefix) :]
             # The name comes from local state a remote/fetch could shape: only a name that
             # passes `git check-ref-format --branch` is trusted; anything else = unknown.
-            if branch and not _valid_branch_name(repo_root, branch):
+            if local_branch and not _valid_branch_name(repo_root, local_branch):
                 return None
-            if branch:
-                return branch
-    for target in dict.fromkeys((remote, url)):
-        branch = _ls_remote_default_branch(repo_root, target)
-        if branch:
-            return branch
-    return None
+            if local_branch:
+                return local_branch
+    # WHY the push url only, never the remote NAME: `git ls-remote <name>` reads the FETCH url (a stale mirror
+    # may name another default branch). With no usable push url nobody is asked: unknown, so every branch is gated.
+    push_url = _usable_push_url(url)
+    if push_url is None:
+        return None
+    return _ls_remote_default_branch(repo_root, push_url)
 
 
 def _ref_is_release(push: Push, default_branch: str | None) -> bool:
@@ -1200,12 +1229,22 @@ def main() -> int:
     if unknown_default_refs:
         # WHY conservative: with the remote's default branch unknown, any branch
         # could be the one that is released, so every branch push is release-gated.
-        cprint(
-            # TRDD-XFDWU3M6: the remote may be a url (push by URL): print _display_target, never the url.
-            f"{YELLOW}Default branch of '{_display_target(remote)}' is unknown (no refs/remotes/{_display_target(remote)}/HEAD and the "
-            f"remote is unreachable): gating this branch push as a RELEASE push.{NC}"
-        )
-        cprint(f"{YELLOW}Run: git remote set-head {_display_target(remote)} --auto{NC}")
+        if _local_head_trusted(repo_root, remote, url):
+            cprint(
+                # TRDD-XFDWU3M6: the remote may be a url (push by URL): print _display_target, never the url.
+                f"{YELLOW}Default branch of '{_display_target(remote)}' is unknown (no refs/remotes/{_display_target(remote)}/HEAD and the "
+                f"remote is unreachable): gating this branch push as a RELEASE push.{NC}"
+            )
+            cprint(f"{YELLOW}Run: git remote set-head {_display_target(remote)} --auto{NC}")
+        else:
+            # TRDD-Y0Z9RUCU: here the local HEAD is not trusted (the push url differs from the fetch url, or none was
+            # given), so `git remote set-head` would not help: say what failed and how to go on. No url is printed.
+            cprint(
+                f"{YELLOW}Default branch of '{_display_target(remote)}' is unknown (the push url could not be asked, or "
+                f"named no valid default branch: no network, an ssh key that needs a passphrase in batch mode, or no "
+                f"push url was given): gating this branch push as a RELEASE push.{NC}"
+            )
+            cprint(f"{YELLOW}Push through scripts/publish.py, or retry when the push url answers.{NC}")
     # The release path below does not secret-scan, so scan here every ref that is
     # release-gated only because its class is unknown (unknown default branch, or
     # an unclassifiable "other" ref): such a push must not skip the scan a feature

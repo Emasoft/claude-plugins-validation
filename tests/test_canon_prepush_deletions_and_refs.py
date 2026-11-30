@@ -471,7 +471,8 @@ def _advertise_remote_head(world: _World, name: str) -> None:
     """No local origin/HEAD, and `git ls-remote` answers HEAD -> refs/heads/<name> verbatim.
 
     Real git drops an invalid advertised name itself, so a git wrapper stands in for a remote
-    (or a git) that passes it through; every other git command runs the real git.
+    (or a git) that passes it through; every other git command runs the real git. The wrapper looks for
+    `ls-remote` in ANY argument position: the hook runs `git -c <bound> ls-remote ...`, so it is not $1.
     """
     _git(world.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
     git_real = shutil.which("git")
@@ -480,11 +481,13 @@ def _advertise_remote_head(world: _World, name: str) -> None:
     wrapper.unlink()
     wrapper.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = ls-remote ]; then\n'
-        f"  echo 'ref: refs/heads/{name}{chr(9)}HEAD'\n"
-        f"  echo '{world.head}{chr(9)}HEAD'\n"
-        "  exit 0\n"
-        "fi\n"
+        'for a in "$@"; do\n'
+        '  if [ "$a" = ls-remote ]; then\n'
+        f"    echo 'ref: refs/heads/{name}{chr(9)}HEAD'\n"
+        f"    echo '{world.head}{chr(9)}HEAD'\n"
+        "    exit 0\n"
+        "  fi\n"
+        "done\n"
         f"exec '{git_real}' \"$@\"\n"
     )
     wrapper.chmod(0o755)
@@ -700,6 +703,8 @@ def _assert_no_url_leak(r: subprocess.CompletedProcess[str]) -> None:
 def test_token_url_as_dollar_two_is_never_printed_and_the_note_names_no_url(world: _World) -> None:
     """Red on the unchanged hook only for the note text; the url was already kept out of the NOTE."""
     tip = _new_branch_on_tip(world)
+    # TRDD-Y0Z9RUCU: fetch url = push url, so the local HEAD stays trusted and the default branch is known
+    _git(world.repo, "remote", "set-url", "origin", LEAK_MARKER_URL)
     r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url=LEAK_MARKER_URL)
     assert r.returncode == 0, r.stderr
     assert world.since_commits() == [""]
@@ -715,7 +720,9 @@ def test_push_by_url_dollar_one_is_never_printed(world: _World) -> None:
     r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url=LEAK_MARKER_URL, remote=LEAK_MARKER_URL)
     assert r.returncode == GATE_EXIT, r.stderr  # unknown default: gated as a release, the stub gate exits 7
     assert f"the default branch of remote '{URL_HIDDEN}' is unknown" in r.stderr
-    assert f"'git remote set-head {URL_HIDDEN} --auto'" in r.stderr
+    # TRDD-Y0Z9RUCU: a url is never a trusted local HEAD, so the advice is the push-url one, not set-head
+    assert "Push through scripts/publish.py, or retry when the push url answers." in r.stderr
+    assert "set-head" not in r.stderr
     _assert_no_url_leak(r)
 
 
@@ -742,9 +749,10 @@ def test_control_configured_remote_name_is_printed_as_is(world: _World) -> None:
     assert URL_HIDDEN not in r.stderr
 
 
-def test_no_push_url_asks_nobody_and_scans_the_whole_branch(world: _World) -> None:
-    """TRDD-S17CN875 NEXT ACTION 1. Red on the unchanged hook (by assertion): with no $2 it asked the remote NAME
-    (the fetch url), which confirmed T, so the base stayed T and no NOTE was printed."""
+def test_no_push_url_asks_nobody_and_gates_the_branch_as_a_release(world: _World) -> None:
+    """TRDD-S17CN875 NEXT ACTION 1, tightened by TRDD-Y0Z9RUCU: with no $2 nobody is asked (not the remote NAME,
+    which reads the FETCH url) and the local HEAD is not trusted either, so the default branch is unknown and the
+    push is gated as a release (before: the stale local HEAD made it a feature push with a whole-branch scan)."""
     tip = _new_branch_on_tip(world)
     ls_log = world.tmp_path / "ls_remote.log"
     git_real = shutil.which("git")
@@ -760,10 +768,13 @@ def test_no_push_url_asks_nobody_and_scans_the_whole_branch(world: _World) -> No
     )
     wrapper.chmod(0o755)
     r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO), url="")
-    assert r.returncode == 0, r.stderr
-    assert not ls_log.exists(), "with no push url the remote must not be asked at all"
+    assert r.returncode == GATE_EXIT, r.stderr
+    assert world.gate_ran()
+    # the release gate does not secret-scan, so the unknown-default path must scan the new branch (whole, no base) first
+    assert world.scanned_branches() == ["newb"]
     assert world.since_commits() == [""]
-    assert "no push url given" in r.stderr
+    assert not ls_log.exists(), "with no push url the remote must not be asked at all"
+    assert "the default branch of remote 'origin' is unknown (the push url could not be" in r.stderr
 
 
 # --- TRDD-XFDWU3M6 NEXT ACTION 3: a printed remote name is shown only when it is plain (allowlist) ----------------
@@ -857,6 +868,153 @@ def test_malformed_remote_tip_id_is_unconfirmed_and_scans_the_whole_branch(world
     wrapper.chmod(0o755)
     r = world.push(_line("refs/heads/newb", tip, "refs/heads/newb", ZERO))
     _assert_whole_branch_scan_with_note(world, r)
+
+
+# --- The default branch is read from the PUSH side, never from a fetch-side mirror ---------------------------------
+# WHY: refs/remotes/<name>/HEAD records what the FETCH url said at the last fetch, and `git ls-remote <name>` reads the
+# fetch url too. When a separate push url is set, the fetch side can be a stale mirror with another default branch, so
+# the push would be classified against the wrong branch. git hands the hook the push url as $2.
+# Seam used below to tell the feature path from the release path: the stub trufflehog's call log (world.scanned_branches,
+# a feature push is scanned) and the stub scripts/publish.py --gate marker (world.gate_ran, a release push runs it and
+# exits GATE_EXIT); the unknown-default NOTE on stderr is the third signal.
+def _log_ls_remote(world: _World) -> Path:
+    """Wrap git so every `ls-remote` call is recorded (then run by real git); return the log path.
+
+    `ls-remote` is looked for in ANY argument position: the hook runs `git -c <bound> ls-remote ...`."""
+    log = world.tmp_path / "ls_remote_calls.log"
+    git_real = shutil.which("git")
+    assert git_real
+    wrapper = world.binp / "git"
+    wrapper.unlink()
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        f'  [ "$a" = ls-remote ] && echo "$@" >> \'{log}\'\n'
+        "done\n"
+        f"exec '{git_real}' \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+    return log
+
+
+def _two_sided(world: _World, *, set_head: bool = True) -> Path:
+    """Fetch side `origin.git`: default branch develop (tracked locally unless `set_head` is False). Push side: HEAD trunk, with a commit on it."""
+    _git(world.repo, "push", "-q", "origin", f"{world.head}:refs/heads/develop")
+    _git(world.repo, "branch", "develop")  # the scan picks the local branch named like the pushed ref
+    _git(world.bare, "symbolic-ref", "HEAD", "refs/heads/develop")
+    _git(world.repo, "fetch", "-q", "origin")
+    _git(world.repo, "remote", "set-head", "origin", "develop")
+    if not set_head:
+        _git(world.repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    push = world.tmp_path / "push.git"
+    push.mkdir()
+    _git(push, "init", "--bare", "-q", "-b", DEFAULT)
+    _git(world.repo, "push", "-q", str(push), f"{world.head}:refs/heads/{DEFAULT}")
+    _git(world.repo, "config", "remote.origin.pushurl", str(push))
+    return push
+
+
+def test_push_url_default_branch_is_release_even_when_the_fetch_side_names_another(world: _World) -> None:
+    """Red on the unchanged hook: it trusted refs/remotes/origin/HEAD (develop), so a push to trunk was a feature push."""
+    push = _two_sided(world)
+    r = world.push(world.feature(DEFAULT), url=str(push))
+    assert r.returncode == GATE_EXIT, r.stderr
+    assert world.gate_ran()
+    assert world.scanned_branches() == []
+    assert "is unknown" not in r.stderr
+
+
+def test_push_url_default_branch_is_release_with_no_local_head_at_all(world: _World) -> None:
+    """Red on the unchanged hook: with no refs/remotes/origin/HEAD it asked the remote NAME (the fetch url), got
+    develop, and called a push to trunk a feature push. Now it asks $2, gets trunk, and gates a release."""
+    push = _two_sided(world, set_head=False)
+    premise = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        cwd=str(world.repo),
+        capture_output=True,
+        timeout=60,
+    )
+    assert premise.returncode != 0, "premise: no local refs/remotes/origin/HEAD"
+    r = world.push(world.feature(DEFAULT), url=str(push))
+    assert r.returncode == GATE_EXIT, r.stderr
+    assert world.gate_ran()
+    assert world.scanned_branches() == []
+    assert "is unknown" not in r.stderr
+    (world.repo / "GATE_CALLED").unlink()
+    feature = world.push(world.feature("develop"), url=str(push))
+    assert feature.returncode == 0, feature.stderr
+    assert not world.gate_ran()
+    assert world.scanned_branches() == ["develop"]
+
+
+def test_fetch_side_default_branch_is_a_feature_push_when_the_push_side_names_another(world: _World) -> None:
+    """Red on the unchanged hook: it gated develop (the fetch-side default) although the push side's default is trunk."""
+    push = _two_sided(world)
+    r = world.push(world.feature("develop"), url=str(push))
+    assert r.returncode == 0, r.stderr
+    assert not world.gate_ran()
+    assert world.scanned_branches() == ["develop"]
+    assert "is unknown" not in r.stderr
+
+
+def test_unreachable_push_url_leaves_the_default_unknown_and_does_not_advise_set_head(world: _World) -> None:
+    """The push url differs from the fetch url and cannot be asked: unknown, so the branch is scanned and then gated as
+    a release, and the NOTE says the push url could not be asked (no set-head advice: the local HEAD is not trusted)."""
+    _two_sided(world)
+    gone = str(world.tmp_path / "gone.git")
+    _git(world.repo, "config", "remote.origin.pushurl", gone)
+    r = world.push(world.feature("feat"), url=gone)
+    assert r.returncode == GATE_EXIT, r.stderr
+    assert world.gate_ran()
+    assert world.scanned_branches() == ["feat"]
+    assert "the default branch of remote 'origin' is unknown (the push url could not be" in r.stderr
+    assert "scripts/publish.py" in r.stderr
+    assert "set-head" not in r.stderr
+    assert gone not in r.stdout + r.stderr
+
+
+def test_equal_fetch_and_push_urls_trust_the_local_head_and_ask_nobody(world: _World) -> None:
+    """control: with no pushurl, $2 equals `git remote get-url origin`, so the local HEAD (trunk) is used. The url is
+    unreachable, so an ask would answer nothing (unknown means release): a scanned feature push proves no ask was needed."""
+    gone = str(world.tmp_path / "gone.git")
+    _git(world.repo, "remote", "set-url", "origin", gone)
+    log = _log_ls_remote(world)
+    r = world.push(world.feature("feat"), url=gone)
+    assert r.returncode == 0, r.stderr
+    assert not world.gate_ran()
+    assert world.scanned_branches() == ["feat"]
+    assert "is unknown" not in r.stderr
+    # the new-branch tip confirmation may ask the push url (no --symref); the DEFAULT-branch ask uses --symref
+    assert not log.exists() or "--symref" not in log.read_text(), "the local HEAD is trusted: " + log.read_text()
+
+
+def test_insteadof_rewritten_url_equal_to_get_url_trusts_the_local_head(world: _World) -> None:
+    """control: url.<base>.insteadOf rewrites both `git remote get-url` and $2, so they stay equal and the local HEAD is used.
+    The rewritten url points nowhere, so an ask would fail (unknown = release): a scanned feature push proves no ask happened."""
+    _git(world.repo, "config", f"url.file://{world.tmp_path}/nowhere/.insteadOf", "alias:")
+    _git(world.repo, "remote", "set-url", "origin", "alias:origin.git")
+    rewritten = _git(world.repo, "remote", "get-url", "origin")
+    assert rewritten == f"file://{world.tmp_path}/nowhere/origin.git"
+    log = _log_ls_remote(world)
+    r = world.push(world.feature("feat"), url=rewritten)
+    assert r.returncode == 0, r.stderr
+    assert not world.gate_ran()
+    assert world.scanned_branches() == ["feat"]
+    # the new-branch tip confirmation may ask the push url (no --symref); the DEFAULT-branch ask uses --symref
+    assert not log.exists() or "--symref" not in log.read_text()
+
+
+@pytest.mark.parametrize("url", ["", "-oBad"], ids=["empty", "dash-led"])
+def test_no_usable_push_url_leaves_the_default_branch_unknown_and_asks_nobody(world: _World, url: str) -> None:
+    """Red on the unchanged hook: it fell back to refs/remotes/origin/HEAD, so `feat` was a feature push."""
+    log = _log_ls_remote(world)
+    r = world.push(world.feature("feat"), url=url)
+    assert r.returncode == GATE_EXIT, r.stderr
+    assert world.gate_ran()
+    assert world.scanned_branches() == ["feat"]
+    assert "the default branch of remote 'origin' is unknown (the push url could not be" in r.stderr
+    assert "set-head" not in r.stderr
+    assert not log.exists(), "with no usable push url nobody is asked: " + (log.read_text() if log.exists() else "")
 
 
 class TestShellAllowlist:

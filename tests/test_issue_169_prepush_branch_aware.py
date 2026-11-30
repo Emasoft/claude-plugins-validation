@@ -77,6 +77,16 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _push_url(repo: Path) -> str:
+    """The url git passes the hook as $2: the remote's PUSH url (the pushurl when one is set).
+
+    WHY (TRDD-Y0Z9RUCU): the hooks read the default branch from the push side and trust the local
+    refs/remotes/origin/HEAD only while `git remote get-url origin` equals $2, so a literal made-up url
+    would leave the default unknown; the fixture asks git for the url git itself would hand the hook.
+    """
+    return _git(repo, "remote", "get-url", "--push", "origin").stdout.strip()
+
+
 def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     """A real git repo on branch ``master`` with origin/HEAD -> origin/master."""
     repo = tmp_path / "repo"
@@ -92,7 +102,10 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     (repo / "f.txt").write_text("clean\n")
     _git(repo, "add", "f.txt")
     _git(repo, "commit", "-qm", "base")
-    # A symbolic origin/HEAD -> origin/master, no real remote needed.
+    # TRDD-Y0Z9RUCU: a configured remote `origin` (its url is never contacted when the local HEAD is trusted), so
+    # the hooks can compare `git remote get-url origin` with the $2 the fixture passes, as with a real git push.
+    _git(repo, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    # A symbolic origin/HEAD -> origin/master.
     subprocess.run(
         ["git", "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master"],
         cwd=str(repo),
@@ -171,7 +184,7 @@ def _write_generated_hook(repo: Path, gate_exit: int = 7) -> Path:
 def _run_generated(repo: Path, binp: Path, stdin: str) -> subprocess.CompletedProcess[str]:
     hook = repo / "hook.sh"
     return subprocess.run(
-        [SH, str(hook), "origin", "file://origin"],
+        [SH, str(hook), "origin", _push_url(repo)],
         cwd=str(repo),
         input=stdin,
         env=_env(binp),
@@ -183,7 +196,7 @@ def _run_generated(repo: Path, binp: Path, stdin: str) -> subprocess.CompletedPr
 def _run_cpv(repo: Path, binp: Path, stdin: str) -> subprocess.CompletedProcess[str]:
     # Invoke via sys.executable so the hook always runs on a modern interpreter.
     return subprocess.run(
-        [sys.executable, str(CPV_HOOK), "origin", "file://origin"],
+        [sys.executable, str(CPV_HOOK), "origin", _push_url(repo)],
         cwd=str(repo),
         input=stdin,
         env=_env(binp),
@@ -363,7 +376,7 @@ class TestGeneratedHook:
         env = dict(os.environ)
         env["NO_COLOR"] = "1"
         r = subprocess.run(
-            [SH, str(repo / "hook.sh"), "origin", "file://origin"],
+            [SH, str(repo / "hook.sh"), "origin", _push_url(repo)],
             cwd=str(repo),
             input=_stdin("refs/heads/feat", feat),
             env=env,
@@ -382,7 +395,7 @@ class TestGeneratedHook:
         env = dict(os.environ)
         env["NO_COLOR"] = "1"
         r = subprocess.run(
-            [SH, str(repo / "hook.sh"), "origin", "file://origin"],
+            [SH, str(repo / "hook.sh"), "origin", _push_url(repo)],
             cwd=str(repo),
             input=_stdin("refs/heads/feat", feat),
             env=env,
@@ -453,7 +466,7 @@ class TestCpvOwnHook:
         env = dict(os.environ)
         env["NO_COLOR"] = "1"
         r = subprocess.run(
-            [sys.executable, str(CPV_HOOK), "origin", "file://origin"],
+            [sys.executable, str(CPV_HOOK), "origin", _push_url(repo)],
             cwd=str(repo),
             input=_stdin("refs/heads/feat", feat),
             env=env,
@@ -470,7 +483,7 @@ class TestCpvOwnHook:
         env = dict(os.environ)
         env["NO_COLOR"] = "1"
         r = subprocess.run(
-            [sys.executable, str(CPV_HOOK), "origin", "file://origin"],
+            [sys.executable, str(CPV_HOOK), "origin", _push_url(repo)],
             cwd=str(repo),
             input=_stdin("refs/heads/feat", feat),
             env=env,

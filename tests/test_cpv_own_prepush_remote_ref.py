@@ -294,7 +294,10 @@ def test_unknown_default_branch_gates_non_main_master_as_release_and_names_the_f
     )
     assert r.returncode != 0, r.stdout + r.stderr
     # TRDD-XFDWU3M6: `ghost` is not a configured remote (it may be a url or a path), so it is never printed
-    assert "git remote set-head <url hidden> --auto" in r.stdout
+    # TRDD-Y0Z9RUCU: a url is never a trusted local HEAD, so the advice is the push-url one, not set-head
+    assert "Default branch of '<url hidden>' is unknown (the push url could not be asked" in r.stdout
+    assert "Push through scripts/publish.py, or retry when the push url answers." in r.stdout
+    assert "set-head" not in r.stdout
     assert "ghost" not in r.stdout + r.stderr
     assert DIRECT in r.stdout
 
@@ -490,7 +493,12 @@ def test_moved_head_pushed_to_a_feature_ref_takes_the_release_gate(tmp_path: Pat
 def test_push_by_url_matching_a_configured_pushurl_is_that_remote(tmp_path: Path) -> None:
     repo, head = _make_repo(tmp_path, "upstream", "trunk", set_head=True)
     mirror = tmp_path / "mirror.git"
-    subprocess.run(["git", "init", "-q", "--bare", str(mirror)], check=True, capture_output=True, timeout=60)
+    subprocess.run(
+        ["git", "init", "-q", "--bare", "-b", "trunk", str(mirror)], check=True, capture_output=True, timeout=60
+    )
+    # TRDD-Y0Z9RUCU: the default branch now comes from the PUSH url ($2 = the mirror), so the mirror must advertise
+    # trunk (a HEAD with a commit on it); an empty mirror would leave the default unknown and gate every branch.
+    _git(repo, "push", "-q", str(mirror), f"{head}:refs/heads/trunk")
     _git(repo, "config", "remote.upstream.pushurl", str(mirror))
     binp = _stub_bin(tmp_path)
     # the default branch (trunk) is known only through the mapped remote `upstream`
@@ -920,7 +928,9 @@ def test_default_branch_name_failing_check_ref_format_is_treated_as_unknown(tmp_
     )
     assert r.returncode != 0, r.stdout + r.stderr
     assert DIRECT in r.stdout
-    assert "git remote set-head <url hidden> --auto" in r.stdout  # TRDD-XFDWU3M6: never the remote
+    # TRDD-XFDWU3M6: never the remote; TRDD-Y0Z9RUCU: no set-head advice, the push url could not be asked
+    assert "Default branch of '<url hidden>' is unknown (the push url could not be asked" in r.stdout
+    assert "set-head" not in r.stdout
 
 
 def test_default_branch_name_from_ls_remote_that_is_valid_is_still_used(tmp_path: Path) -> None:
@@ -955,7 +965,9 @@ def test_default_branch_at_previous_branch_shorthand_is_not_expanded_into_a_real
     )
     assert r.returncode != 0, r.stdout + r.stderr
     assert DIRECT in r.stdout
-    assert "git remote set-head <url hidden> --auto" in r.stdout  # TRDD-XFDWU3M6: never the remote
+    # TRDD-XFDWU3M6: never the remote; TRDD-Y0Z9RUCU: no set-head advice, the push url could not be asked
+    assert "Default branch of '<url hidden>' is unknown (the push url could not be asked" in r.stdout
+    assert "set-head" not in r.stdout
 
 
 def test_a_brand_new_branch_scan_starts_from_the_default_branch_tip_as_a_hex_sha(tmp_path: Path) -> None:
@@ -1693,6 +1705,9 @@ def test_unreachable_push_url_is_not_confirmed_and_the_new_branch_is_scanned_who
     repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
     tip = _feat_commit(repo)
     gone = tmp_path / "gone.git"
+    # TRDD-Y0Z9RUCU: the fetch url IS the unreachable push url, so the local HEAD stays trusted (default master is
+    # known) and only the tracking-tip confirmation fails; with a differing fetch url the default would be unknown.
+    _git(repo, "remote", "set-url", "origin", str(gone))
     r, base = _new_branch_scan(tmp_path, repo, str(gone), tip)
     assert base is None
     assert NOTE_TIP in r.stdout
@@ -1802,6 +1817,8 @@ def test_push_url_with_credentials_is_asked_but_never_printed(tmp_path: Path) ->
     repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
     tip = _feat_commit(repo)
     url = "https://fake-token-for-tests@example.invalid/owner/repo.git"
+    # TRDD-Y0Z9RUCU: fetch url = push url, so the local HEAD stays trusted and the default branch is known
+    _git(repo, "remote", "set-url", "origin", url)
     r, base = _new_branch_scan(tmp_path, repo, url, tip)
     assert base is None
     assert NOTE_TIP in r.stdout
@@ -1853,7 +1870,9 @@ def test_feature_push_by_url_never_prints_the_url_and_hides_it(tmp_path: Path) -
     )
     assert r.returncode != 0, r.stdout + r.stderr  # default branch unknown: gated as a release, no publish.py
     assert f"Scanning 'feat' -> {URL_HIDDEN}/feat" in r.stdout
-    assert f"git remote set-head {URL_HIDDEN} --auto" in r.stdout
+    # TRDD-Y0Z9RUCU: the remote is a url, so the local HEAD is not trusted and set-head would not help
+    assert f"Default branch of '{URL_HIDDEN}' is unknown (the push url could not be asked" in r.stdout
+    assert "set-head" not in r.stdout
     _assert_no_url_leak(r)
 
 
@@ -1877,6 +1896,8 @@ def test_unreachable_token_url_as_dollar_two_on_a_new_branch_never_reaches_the_o
     """The remote is asked for the tracking tip, fails, and the NOTE is printed: no url in any output."""
     repo, _t = _make_repo(tmp_path, "origin", "master", set_head=True)
     tip = _feat_commit(repo)
+    # TRDD-Y0Z9RUCU: fetch url = push url, so the local HEAD stays trusted and the default branch is known
+    _git(repo, "remote", "set-url", "origin", LEAK_MARKER_URL)
     r, base = _new_branch_scan(tmp_path, repo, LEAK_MARKER_URL, tip)
     assert base is None
     assert NOTE_TIP in r.stdout
@@ -2106,3 +2127,167 @@ def test_empty_push_url_on_a_release_first_push_blocks_and_asks_no_remote(tmp_pa
     r = _run(repo, binp, "upstream", "", _line("HEAD", new, "refs/heads/master"))
     _expect_bump_block(r, "cannot read the remote tags")
     assert not asked.exists(), "with no push url nobody is asked: " + (asked.read_text() if asked.exists() else "")
+
+
+# --- TRDD-Y0Z9RUCU: the default branch is read from the PUSH side, never from a fetch-side mirror --------------------
+# WHY: refs/remotes/<name>/HEAD records what the FETCH url said at the last fetch, and `git ls-remote <name>` reads the
+# fetch url too. When a separate push url is set, the fetch side can be a stale mirror with another default branch, so
+# the push would be classified against the wrong branch. git hands the hook the push url as $2.
+# Seam used by every test below to tell the feature path from the release path: the hook's own stdout line
+# "Feature-branch push — secret scan" header (the stub trufflehog on PATH exits 0) versus DIRECT ("Direct push not allowed", printed by the
+# release gate), and the "Default branch of ... is unknown" line for the unknown case.
+def _log_ls_remote(binp: Path, log: Path) -> None:
+    """Replace the git symlink of `binp` by a wrapper that records every `ls-remote` call, then runs real git.
+    `ls-remote` is looked for in ANY argument position, so a `git -c <bound> ls-remote ...` call is seen too."""
+    git_real = shutil.which("git")
+    assert git_real
+    (binp / "git").unlink()
+    wrapper = binp / "git"
+    wrapper.write_text(
+        f'#!/bin/sh\nfor a in "$@"; do\n  [ "$a" = ls-remote ] && echo "$@" >> "{log}"\ndone\nexec "{git_real}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+
+
+def _two_sided_repo(tmp_path: Path, *, set_head: bool = True) -> tuple[Path, str, Path]:
+    """Fetch side `origin.git` (HEAD develop; tracked as refs/remotes/origin/HEAD when `set_head`) and a push side whose HEAD is trunk."""
+    repo, head = _make_repo(tmp_path, "origin", "develop", set_head=set_head)
+    if not set_head:
+        # git 2.48+ creates refs/remotes/<name>/HEAD on the first fetch (remote.<name>.followRemoteHEAD); drop it
+        # so the "no local HEAD" case really has none.
+        _git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    push = tmp_path / "push.git"
+    subprocess.run(
+        ["git", "init", "-q", "--bare", "-b", "trunk", str(push)], check=True, capture_output=True, timeout=60
+    )
+    _git(repo, "push", "-q", str(push), f"{head}:refs/heads/trunk")
+    _git(repo, "config", "remote.origin.pushurl", str(push))
+    return repo, head, push
+
+
+def test_push_url_default_branch_is_release_even_when_the_fetch_side_names_another(tmp_path: Path) -> None:
+    """Red on the unchanged hook: it trusted refs/remotes/origin/HEAD (develop) and called a push to trunk a feature push.
+
+    Observable: the release gate prints DIRECT ("Direct push not allowed"); a feature push prints "Feature-branch push — secret scan"
+    (stub trufflehog on PATH exits 0), and the default-branch-unknown line must be absent (trunk was KNOWN, from $2)."""
+    repo, head, push = _two_sided_repo(tmp_path)
+    r = _run(repo, _stub_bin(tmp_path), "origin", str(push), _line("refs/heads/feat", head, "refs/heads/trunk"))
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert DIRECT in r.stdout
+    assert "is unknown" not in r.stdout
+    assert "Feature-branch push — secret scan" not in r.stdout
+
+
+def test_push_url_default_branch_is_release_with_no_local_head_at_all(tmp_path: Path) -> None:
+    """Red on the unchanged hook: with no refs/remotes/origin/HEAD it asked the remote NAME (the fetch url), got
+    develop, and called a push to trunk a feature push. Now it asks $2, gets trunk, and gates a release."""
+    repo, head, push = _two_sided_repo(tmp_path, set_head=False)
+    premise = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], cwd=str(repo), capture_output=True, timeout=60
+    )
+    assert premise.returncode != 0, "premise: no local refs/remotes/origin/HEAD"
+    binp = _stub_bin(tmp_path)
+    r = _run(repo, binp, "origin", str(push), _line("refs/heads/feat", head, "refs/heads/trunk"))
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert DIRECT in r.stdout
+    assert "is unknown" not in r.stdout
+    assert "Feature-branch push — secret scan" not in r.stdout
+    feature = _run(repo, binp, "origin", str(push), _line("refs/heads/feat", head, "refs/heads/develop"))
+    assert feature.returncode == 0, feature.stdout + feature.stderr
+    assert "Feature-branch push — secret scan" in feature.stdout
+
+
+def test_fetch_side_default_branch_is_a_feature_push_when_the_push_side_names_another(tmp_path: Path) -> None:
+    """Red on the unchanged hook: it gated develop (the fetch-side default) although the push side's default is trunk."""
+    repo, head, push = _two_sided_repo(tmp_path)
+    r = _run(repo, _stub_bin(tmp_path), "origin", str(push), _line("refs/heads/feat", head, "refs/heads/develop"))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert DIRECT not in r.stdout
+    assert "Feature-branch push — secret scan" in r.stdout
+
+
+def test_unreachable_push_url_leaves_the_default_unknown_and_does_not_advise_set_head(tmp_path: Path) -> None:
+    """The push url differs from the fetch url and cannot be asked: unknown, every branch is gated, and the NOTE says the
+    push url could not be asked (no `git remote set-head`, which would not help: the local HEAD is not trusted)."""
+    repo, head, _push = _two_sided_repo(tmp_path)
+    gone = str(tmp_path / "gone.git")
+    _git(repo, "config", "remote.origin.pushurl", gone)
+    r = _run(repo, _stub_bin(tmp_path), "origin", gone, _line("refs/heads/feat", head, "refs/heads/feat"))
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert DIRECT in r.stdout
+    assert "Default branch of 'origin' is unknown (the push url could not be asked" in r.stdout
+    assert "Push through scripts/publish.py, or retry when the push url answers." in r.stdout
+    assert "set-head" not in r.stdout
+    assert gone not in r.stdout + r.stderr
+
+
+def test_equal_fetch_and_push_urls_trust_the_local_head_and_ask_nobody(tmp_path: Path) -> None:
+    """control: with no pushurl, $2 equals `git remote get-url origin`, so the local HEAD (trunk) is used. The url is
+    unreachable, so an ask would answer nothing (unknown means release): a feature push proves no ask was needed."""
+    repo, head = _make_repo(tmp_path, "origin", "trunk", set_head=True)
+    gone = str(tmp_path / "gone.git")
+    _git(repo, "remote", "set-url", "origin", gone)
+    binp = _stub_bin(tmp_path)
+    asked = tmp_path / "ls_remote.log"
+    _log_ls_remote(binp, asked)
+    feature = _run(repo, binp, "origin", gone, _line("refs/heads/feat", head, "refs/heads/feat"))
+    assert feature.returncode == 0, feature.stdout + feature.stderr
+    assert "Feature-branch push — secret scan" in feature.stdout
+    assert "is unknown" not in feature.stdout
+    release = _run(repo, binp, "origin", gone, _line("refs/heads/feat", head, "refs/heads/trunk"))
+    assert release.returncode != 0, release.stdout + release.stderr
+    assert DIRECT in release.stdout
+    # the new-branch tip confirmation may ask the push url (no --symref); the DEFAULT-branch ask uses --symref
+    assert not asked.exists() or "--symref" not in asked.read_text(), "the local HEAD is trusted: " + asked.read_text()
+
+
+def test_insteadof_rewritten_url_equal_to_get_url_trusts_the_local_head(tmp_path: Path) -> None:
+    """control: url.<base>.insteadOf rewrites both `git remote get-url` and $2, so they stay equal and the local HEAD is used.
+    The rewritten url points nowhere, so an ask would fail (unknown = release): a feature push proves no ask happened."""
+    repo, head = _make_repo(tmp_path, "origin", "trunk", set_head=True)
+    _git(repo, "config", f"url.file://{tmp_path}/nowhere/.insteadOf", "alias:")
+    _git(repo, "remote", "set-url", "origin", "alias:origin.git")
+    rewritten = _git(repo, "remote", "get-url", "origin").stdout.strip()
+    assert rewritten == f"file://{tmp_path}/nowhere/origin.git"
+    binp = _stub_bin(tmp_path)
+    asked = tmp_path / "ls_remote.log"
+    _log_ls_remote(binp, asked)
+    feature = _run(repo, binp, "origin", rewritten, _line("refs/heads/feat", head, "refs/heads/feat"))
+    assert feature.returncode == 0, feature.stdout + feature.stderr
+    assert "Feature-branch push — secret scan" in feature.stdout
+    release = _run(repo, binp, "origin", rewritten, _line("refs/heads/feat", head, "refs/heads/trunk"))
+    assert release.returncode != 0, release.stdout + release.stderr
+    assert DIRECT in release.stdout
+    # the new-branch tip confirmation may ask the push url (no --symref); the DEFAULT-branch ask uses --symref
+    assert not asked.exists() or "--symref" not in asked.read_text()
+
+
+@pytest.mark.parametrize("url", ["", "<unknown>", "-oBad", None], ids=["empty", "unknown", "dash-led", "omitted"])
+def test_no_usable_push_url_leaves_the_default_branch_unknown_and_asks_nobody(tmp_path: Path, url: str | None) -> None:
+    """Red on the unchanged hook: it fell back to refs/remotes/origin/HEAD (or the remote name), so `feat` was a feature push."""
+    repo, head = _make_repo(tmp_path, "origin", "master", set_head=True)
+    binp = _stub_bin(tmp_path)
+    asked = tmp_path / "ls_remote.log"
+    _log_ls_remote(binp, asked)
+    stdin_line = _line("refs/heads/feat", head, "refs/heads/feat")
+    if url is None:
+        # git always passes $2; with $1 only the hook is run the way a by-hand call would run it
+        r = subprocess.run(
+            [sys.executable, str(CPV_HOOK), "origin"],
+            cwd=str(repo),
+            input=f"{stdin_line}\n",
+            env=_env(binp),
+            timeout=60,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        r = _run(repo, binp, "origin", url, stdin_line)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert DIRECT in r.stdout
+    assert "Feature-branch push — secret scan" not in r.stdout
+    assert "Default branch of 'origin' is unknown (the push url could not be asked" in r.stdout
+    assert "set-head" not in r.stdout
+    assert not asked.exists(), "with no usable push url nobody is asked: " + (
+        asked.read_text() if asked.exists() else ""
+    )

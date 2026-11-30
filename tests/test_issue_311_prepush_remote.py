@@ -170,8 +170,19 @@ def test_missing_local_head_feature_branch_is_still_shared(world: _World) -> Non
 def test_unknown_default_is_gated_as_a_release(world: _World) -> None:
     """No local HEAD and an unreachable remote: a feature push is gated as a release, with a NOTE on how to fix it."""
     _drop_remote_head(world)
-    _git(world.repo, "remote", "set-url", "upstream", str(world.tmp_path / "missing.git"))
-    r = world.push("upstream", "feat")
+    missing = str(world.tmp_path / "missing.git")
+    _git(world.repo, "remote", "set-url", "upstream", missing)
+    # premise: the local HEAD is really absent (git 2.48+ recreates it on the next fetch), so $2 == get-url cannot
+    # make a trusted local HEAD answer: the unknown-default path is the one taken
+    probe = subprocess.run(
+        ["git", "symbolic-ref", "--quiet", "refs/remotes/upstream/HEAD"],
+        cwd=str(world.repo),
+        capture_output=True,
+        timeout=60,
+    )
+    assert probe.returncode != 0, "premise: no refs/remotes/upstream/HEAD"
+    # TRDD-Y0Z9RUCU: git passes the configured url (now missing) as $2; the helper default is the url from before set-url
+    r = world.push("upstream", "feat", arg2=missing)
     assert r.returncode == 7, r.stderr
     assert world.gate_ran()
     assert "git remote set-head upstream" in r.stderr
