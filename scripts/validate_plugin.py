@@ -2949,9 +2949,9 @@ def _run_skillaudit_native(plugin_root: Path, report: ValidationReport) -> None:
 # source→sink sanitizer-bypass marker (RC-75 — the RC-73/74 siblings already
 # carry Bucket A). The plugin gate's execution-class pass below treats a
 # finding as execution-class iff its rule_id resolves to Bucket A in the
-# canonical map OR appears in this explicit set, so an os.system("curl … |
-# bash") (RC-136 CRITICAL) blocks the plugin gate exactly as it blocks the
-# standalone `security` subcommand. FN-safe — this only ADDS coverage; it
+# canonical map OR appears in this explicit set: downloading a script and immediately piping it
+# into an OS shell (RC-136 CRITICAL) blocks the plugin gate exactly as it blocks the standalone
+# `security` subcommand. FN-safe — this only ADDS coverage; it
 # mutes nothing and relaxes no gate. (RT4-plugin-gate-weaker-than-security.)
 _EXECCLASS_RCE_RULE_IDS: frozenset[str] = frozenset(
     {
@@ -5306,7 +5306,7 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
             r"go\s+(install|build))",
             re.IGNORECASE,
         )
-        plugin_data_token = "CLAUDE_PLUGIN_DATA"
+        plugin_data_env_name = "CLAUDE_PLUGIN_DATA"
         installer_found = False
         for hook_file in hook_files:
             if not hook_file.is_file():
@@ -5321,7 +5321,7 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
             # block.
             if (
                 "SessionStart" in hook_content
-                and plugin_data_token in hook_content
+                and plugin_data_env_name in hook_content
                 and installer_keywords.search(hook_content)
             ):
                 installer_found = True
@@ -7079,6 +7079,11 @@ _COVERAGE_TEST_GLOBS: tuple[str, ...] = (
     "*.spec.jsx",
     "*.spec.ts",
     "*.spec.tsx",
+    # Explicit ESM and CommonJS suffixes also name conventional JavaScript tests.
+    "*.test.mjs",
+    "*.test.cjs",
+    "*.spec.mjs",
+    "*.spec.cjs",
 )
 
 # A hook SCRIPT (testable executable) vs hooks.json / *.md (config + docs).
@@ -7685,9 +7690,9 @@ def check_test_coverage(plugin_root: Path, report: ValidationReport) -> None:
     testable components by GENERIC Claude-Code conventions (``scripts/*.py``,
     ``hooks/`` script files, ``skills/*/SKILL.md``, ``commands/*.md``,
     ``agents/*.md``) and cross-references them against tests discovered
-    generically (the conventional ``test_*.py`` / ``*_test.py`` /
-    ``*.test.{js,ts}`` / ``*.spec.{js,ts}`` filename patterns, anywhere under the
-    plugin).
+    generically (``test_*.py`` / ``*_test.py`` and the ``*.test.*`` and ``*.spec.*``
+    forms for ``js``, ``jsx``, ``mjs``, ``cjs``, ``ts``, and ``tsx``, anywhere under
+    the plugin).
 
     WHAT IT ACTUALLY MEASURES, stated honestly (issue #207's third suggestion,
     and the reason the wording changed): whether the suite REFERS to a
@@ -9959,8 +9964,8 @@ def main() -> int:
     _serial_phase("skillaudit_native", _run_skillaudit_native, plugin_root, report)
     # RT4-plugin-gate-weaker-than-security — make the user-facing plugin gate at
     # least as strong as the `security` subcommand for the EXECUTION class.
-    # Without this, a plain os.system("curl … | bash") passed the plugin gate
-    # VALID/exit-0 while firing CRITICAL (RC-136) via `security`. This runs the
+    # Without this, a script downloaded and piped into an OS shell passed the
+    # plugin gate VALID/exit-0 while firing CRITICAL (RC-136) via `security`. This runs the
     # in-process RCE/exec scanners (injection, supply-chain, RC-70 obfuscated
     # decode-then-exec, RC-73/74/75 taint) and merges back ONLY execution-class
     # findings — no external scanners, no secret/path findings, no suppression.
