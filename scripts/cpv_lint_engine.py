@@ -412,15 +412,9 @@ def _is_bunx_cache_race(cmd: list[str], result: subprocess.CompletedProcess[str]
 
 
 # Hard ceiling applied to EVERY linter spawn (issue #148). The per-linter call
-# sites pass a sane default (60/120/180s); `PLUGIN_REPO_LINT_TIMEOUT` lets a CI
-# runner cap (or raise) that uniformly without editing each site. A blocked or
-# never-finishing linter on a fresh GitHub runner could otherwise sit until the
-# whole CI job's wall-clock timeout (~30 min, the v2.137.0 incident) with no
-# output. With a per-linter ceiling the worst case is that language being
-# SKIPPED as a WARNING and the next language proceeding — never a job-killing
-# hang. A non-positive / unparseable value disables the override (falls back to
-# the call-site default), so a typo can never make the ceiling shorter than a
-# real linter needs and silently skip everything.
+# sites set the minimum deadline. A runtime override may extend it, but must
+# not shorten it and turn an incomplete lint into a non-blocking warning.
+# Per-spawn limits keep a stuck linter from consuming the entire CI job.
 _REPO_LINT_TIMEOUT_ENV = "PLUGIN_REPO_LINT_TIMEOUT"
 
 # Default per-linter spawn ceiling. MUST stay strictly below the smallest
@@ -437,14 +431,7 @@ _LINTER_PER_FILE_TIMEOUT_DEFAULT = 60.0
 
 
 def _effective_timeout(call_site_default: float) -> float:
-    """Resolve the timeout for one linter spawn.
-
-    Returns ``PLUGIN_REPO_LINT_TIMEOUT`` (seconds, float) when it is set to a
-    positive number; otherwise the caller's ``call_site_default``. An empty,
-    zero, negative, or non-numeric value is ignored (the default wins) so a
-    misconfiguration degrades to today's hard-coded behaviour rather than to a
-    near-zero ceiling that would skip every language.
-    """
+    """Use a finite extension or the CPV-owned call-site deadline."""
     raw = os.environ.get(_REPO_LINT_TIMEOUT_ENV, "").strip()
     if not raw:
         return call_site_default
@@ -452,7 +439,7 @@ def _effective_timeout(call_site_default: float) -> float:
         override = float(raw)
     except ValueError:
         return call_site_default
-    return override if override > 0 else call_site_default
+    return override if call_site_default < override < float("inf") else call_site_default
 
 
 # Aggregate wall-clock ceiling for the WHOLE REPO LINT phase (issue #162). The
@@ -571,9 +558,8 @@ def _spawn_linter_once(
     group) so each caller's existing ``except subprocess.TimeoutExpired``
     branch fires exactly as before.
 
-    The effective deadline is ``PLUGIN_REPO_LINT_TIMEOUT`` when set to a
-    positive value, else the caller's ``timeout`` (issue #148) — so a single
-    env var caps EVERY linter spawn without editing each call site.
+    The effective deadline defaults to the call-site ``timeout``. A finite
+    ``PLUGIN_REPO_LINT_TIMEOUT`` can extend it (issue #148), not shorten it.
 
     ``cwd`` is optional in the signature but NOT in spirit (issue #200):
     every call site MUST pass the tree being validated, because a linter's
@@ -591,10 +577,7 @@ def _spawn_linter_once(
     ``tests/test_issue_200_lint_cwd.py`` pins the invariant at source level so
     a linter added later cannot inherit the bug by omission.
     """
-    # Resolve the hard ceiling here (issue #148): every call site passes its own
-    # default, but a CI runner can shrink/raise them all uniformly via the env
-    # var. Applied centrally so a future linter added with a fresh `_run_linter`
-    # call automatically inherits the override too.
+    # Enforce the per-call floor before starting the child.
     timeout = _effective_timeout(timeout)
     env = {**os.environ, **_NONINTERACTIVE_ENV}
     # Windows has no POSIX process groups / killpg; `start_new_session` is a

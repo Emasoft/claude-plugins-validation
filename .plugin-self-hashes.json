@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-11-29T17:45:14+00:00",
+  "computed_at": "2026-12-01T17:23:50+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -322,7 +322,7 @@
     "scripts/cpv_lint_configs/cpv-oxlintrc.json": "sha256:7fca088bf8f2d50b57037cc2e0a757c1358cae7b6f725f1cbd45305b8cf003bc",
     "scripts/cpv_lint_configs/cpv-yamllint.yaml": "sha256:cfbf84458704d4b1720f3f84844fc8f7e569c76dcde8c007d10868697044412a",
     "scripts/cpv_lint_configs/rustfmt.toml": "sha256:37b2ef916f656a6cce10c46ec7966fb9b808d33e06834e385ef114f9183e7621",
-    "scripts/cpv_lint_engine.py": "sha256:9a73cbbc2110cb4e9feba82864e0b9a71af9334efc160ef2f408b9276dc64b66",
+    "scripts/cpv_lint_engine.py": "sha256:ce9a8a63b53ab17427e4f3e5391931e5d4235b06007b198ad81bb0b05a12ad88",
     "scripts/cpv_lint_sandbox.py": "sha256:3f536e6bcc1dbdb57b8ac23ae5ab151ec7717ed9aaa8e7c952cc086b4c2cc889",
     "scripts/cpv_management_common.py": "sha256:a7af09a1e36af921af7664b4a9e2e136f8bc921effe60781dd3938f3539a54fe",
     "scripts/cpv_marketplace_input.py": "sha256:3151eaec0805383277ca0a29158e506a575d898dc71bbf0a64cd0f519eebfb52",
@@ -1821,7 +1821,7 @@
     "tests/test_issue_133_135_md_context.py": "sha256:3c272a133d29b225978d44fef07410cb24efd9a294bcc5faf7b0e0b089faaaf6",
     "tests/test_issue_134_proto_pollution_py.py": "sha256:1568428ddebd0aec8e52c48deb6b946da7ea0023dac850af8ebc006c6a4096c0",
     "tests/test_issue_136_hyphenated_compound_sudo.py": "sha256:f32ec18992c529fc217b3583059c77126ee7a20db87c617dac5db48d234f65da",
-    "tests/test_issue_148_repo_lint_timeout.py": "sha256:6fcdb4e7bfe03627c2ad15fea9ecd506bbb4e571f78e85c50674e423e0967ddd",
+    "tests/test_issue_148_repo_lint_timeout.py": "sha256:2882912f6ac460b7644c4432819ba7802c7aff162eb1fb24aadc36b7b3fa1163",
     "tests/test_issue_149_151_canon.py": "sha256:cc052fd5d479b8b8763c388d65eee75542eee546572558c4b9571cd7fb21585d",
     "tests/test_issue_150_skills_menu_populate.py": "sha256:8ab30d2479d93ded1e1cfa1f6fe210f0ef4ce497051e28f6aa3a65c9edfd6ae4",
     "tests/test_issue_154_plugin_userconfig_fp.py": "sha256:6dc016bc8e440f57af5923f2f59ecc51fbb99d3cdf5e6d60b1bd50510f9aac36",

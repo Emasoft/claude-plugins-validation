@@ -14,7 +14,7 @@ covered two-sided here:
 
   1. **Hard per-linter timeout, env-overridable.** Every ``_run_linter`` call
      has a hard ``timeout=`` (no spawn is unbounded), and
-     ``PLUGIN_REPO_LINT_TIMEOUT`` caps/raises them all uniformly. A linter that
+   ``PLUGIN_REPO_LINT_TIMEOUT`` can extend those defaults. A linter that
      would hang is killed at the deadline and its language is recorded as a
      SKIPPED/timeout WARNING — never a job-killing hang.
   2. **Graceful skip of an absent linter.** A language whose linter binary is
@@ -172,39 +172,30 @@ class TestLinterBudgetIsStrictlyNested:
 
 
 class TestTimeoutOverride:
-    """``PLUGIN_REPO_LINT_TIMEOUT`` caps every linter spawn uniformly."""
+    """An environment deadline can extend but never shorten a linter run."""
 
     def test_effective_timeout_default_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Unset env → the call-site default is used unchanged."""
         monkeypatch.delenv("PLUGIN_REPO_LINT_TIMEOUT", raising=False)
         assert cpv_lint_engine._effective_timeout(120) == 120
 
-    def test_effective_timeout_positive_override_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A positive override replaces the call-site default."""
+    def test_effective_timeout_finite_override_only_raises_deadline(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("PLUGIN_REPO_LINT_TIMEOUT", "7")
-        assert cpv_lint_engine._effective_timeout(120) == 7.0
+        assert cpv_lint_engine._effective_timeout(120) == 120
+        monkeypatch.setenv("PLUGIN_REPO_LINT_TIMEOUT", "130")
+        assert cpv_lint_engine._effective_timeout(120) == 130.0
 
-    def test_effective_timeout_ignores_zero_negative_and_garbage(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A non-positive / non-numeric value is ignored (default wins) so a typo
-        can never make the ceiling near-zero and silently skip every language."""
-        for bad in ("0", "-5", "abc", "  "):
+    def test_effective_timeout_ignores_invalid_values(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for bad in ("0", "-5", "abc", "  ", "nan", "inf", "-inf"):
             monkeypatch.setenv("PLUGIN_REPO_LINT_TIMEOUT", bad)
             assert cpv_lint_engine._effective_timeout(120) == 120
 
     def test_run_linter_applies_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """A 30s sleeper run with a generous call-site default but a 1s ENV
-        override is killed at ~1s — the override actually reaches the spawn."""
+        """A finite extension reaches the real subprocess deadline."""
         monkeypatch.setenv("PLUGIN_REPO_LINT_TIMEOUT", "1")
         sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
-        start = time.monotonic()
-        with pytest.raises(subprocess.TimeoutExpired):
-            cpv_lint_engine._run_linter(sleeper, timeout=120)
-        elapsed = time.monotonic() - start
-        assert elapsed < 12, (
-            f"PLUGIN_REPO_LINT_TIMEOUT=1 did not cap the 120s call-site default (took {elapsed:.1f}s)"
-        )
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            cpv_lint_engine._run_linter(sleeper, timeout=0.25)
+        assert caught.value.timeout == 1.0
 
 
 class TestHangingLinterIsSkippedNotHung:
@@ -212,9 +203,7 @@ class TestHangingLinterIsSkippedNotHung:
     phase proceeds (the real issue #148 failure mode, simulated)."""
 
     def test_slow_linter_times_out_to_warning(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """When the resolved ``ruff`` is a 30s sleeper and the timeout is capped
-        to 1s, ``lint_python`` raises no hang — it records a WARNING ('timed
-        out') and returns, so the language is skipped cleanly."""
+        """A timed-out Ruff invocation returns a warning with the resolved duration."""
         # Resolve ruff to a python sleeper that blocks far past the deadline.
         sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
 
@@ -222,6 +211,7 @@ class TestHangingLinterIsSkippedNotHung:
             return sleeper if tool == "ruff" else None
 
         monkeypatch.setattr(cpv_lint_engine, "_resolve", _fake_resolve)
+        monkeypatch.setattr(cpv_lint_engine, "_LINTER_TIMEOUT_DEFAULT", 0.5)
         monkeypatch.setenv("PLUGIN_REPO_LINT_TIMEOUT", "1")
 
         py = tmp_path / "mod.py"
