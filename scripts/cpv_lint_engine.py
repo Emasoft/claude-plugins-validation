@@ -476,22 +476,13 @@ def _phase_timeout() -> float:
     return override if override > 0 else _DEFAULT_PHASE_TIMEOUT
 
 
-def _phase_budget_skip_message(budget: float, skipped: list[str]) -> str:
-    """The single WARNING emitted when the phase budget is exhausted (issue #162).
-
-    Shared by the parallel and serial paths so both report identically. The skip
-    is a WARNING (never blocking) — the same degrade as a per-linter timeout, and
-    consistent with ``PLUGIN_SKIP_REPO_LINT``; the authoritative CI lint is the
-    downstream Mega-Linter pass, so a budget-forced skip is visible, not silent.
-    """
+def _phase_budget_skip_message(budget: float, uncollected: list[str]) -> str:
+    """Describe incomplete lint result collection (issue #162)."""
+    language_names = ", ".join(uncollected)
     return (
-        f"REPO LINT phase budget ({budget:g}s) exhausted before linting every "
-        f"language — skipped: {', '.join(skipped)}. Each linter is still "
-        "individually bounded; this aggregate ceiling "
-        "(PLUGIN_REPO_LINT_PHASE_TIMEOUT) stops a cold-runner linter storm from "
-        "blowing the CI job's own timeout (issue #162). Raise it, warm the tool "
-        "cache, or set PLUGIN_SKIP_REPO_LINT=1 if a downstream linter (e.g. "
-        "Mega-Linter) already covers these."
+        f"REPO LINT phase budget ({budget:g}s) exhausted (issue #162; "
+        f"{_REPO_LINT_PHASE_TIMEOUT_ENV}). Validation is incomplete. "
+        f"Uncollected language results: {language_names}."
     )
 
 
@@ -2515,9 +2506,9 @@ def lint_repo(
             ``--json`` contract: stdout = JSON only, human text → stderr).
 
     Returns:
-        True iff no MAJOR/CRITICAL was added by any linter AND no
-        missing-tool failure occurred (in strict mode). MINOR/WARNING
-        findings do not flip the return value.
+        True iff all language results were collected, no linter added a
+        MAJOR/CRITICAL, and no missing-tool failure occurred (in strict mode).
+        MINOR/WARNING findings do not flip the return value.
     """
     # Issue #148 opt-out: when PLUGIN_SKIP_REPO_LINT is set, skip the whole
     # phase. A downstream CI already running its own linter (Mega-Linter, etc.)
@@ -2703,13 +2694,13 @@ def lint_repo(
             # `executor.map` preserves input order and yields results as they
             # arrive; `timeout=` is measured from THIS call, making it a true
             # aggregate deadline across every language. On exhaustion __next__
-            # raises FuturesTimeoutError, and the languages not yet yielded
-            # (sorted_langs[len(results):]) are exactly the ones we skip.
+            # raises FuturesTimeoutError; the suffix identifies results not
+            # collected, including work that may already have run.
             for outcome in ex.map(_run_one, sorted_langs, timeout=phase_budget):
                 results.append(outcome)
         except FuturesTimeoutError:
-            skipped = sorted_langs[len(results) :]
-            report.warning(_phase_budget_skip_message(phase_budget, skipped))
+            uncollected = sorted_langs[len(results) :]
+            report.major(_phase_budget_skip_message(phase_budget, uncollected))
         finally:
             # cancel_futures kills the QUEUED languages immediately; the
             # ≤max_workers in-flight linters are each already per-linter-bounded,
@@ -2728,7 +2719,7 @@ def lint_repo(
             # bounded by its own per-linter ceilings, so the overrun is finite.
             # `idx > 0` guarantees at least one language always runs.
             if idx > 0 and time.monotonic() - phase_start >= phase_budget:
-                report.warning(_phase_budget_skip_message(phase_budget, sorted_langs[idx:]))
+                report.major(_phase_budget_skip_message(phase_budget, sorted_langs[idx:]))
                 break
             results.append(_run_one(lang))
 
@@ -2738,7 +2729,8 @@ def lint_repo(
     # the sort is cheap and keeps the contract explicit.
     results.sort(key=lambda t: t[0])
 
-    all_passed = True
+    # Collected successes alone cannot establish complete lint coverage.
+    all_passed = len(results) == len(sorted_langs)
     for _lang, local_report, header_line, passed in results:
         if header_line and not quiet:
             sys.stdout.write(header_line)

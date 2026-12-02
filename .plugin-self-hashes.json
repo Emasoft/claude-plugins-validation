@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-02T07:52:08+00:00",
+  "computed_at": "2026-12-02T15:37:58+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -322,7 +322,7 @@
     "scripts/cpv_lint_configs/cpv-oxlintrc.json": "sha256:7fca088bf8f2d50b57037cc2e0a757c1358cae7b6f725f1cbd45305b8cf003bc",
     "scripts/cpv_lint_configs/cpv-yamllint.yaml": "sha256:cfbf84458704d4b1720f3f84844fc8f7e569c76dcde8c007d10868697044412a",
     "scripts/cpv_lint_configs/rustfmt.toml": "sha256:37b2ef916f656a6cce10c46ec7966fb9b808d33e06834e385ef114f9183e7621",
-    "scripts/cpv_lint_engine.py": "sha256:ce9a8a63b53ab17427e4f3e5391931e5d4235b06007b198ad81bb0b05a12ad88",
+    "scripts/cpv_lint_engine.py": "sha256:b7dcba697fd2bc1655d530bb90e0d3173292793e2fef158276291085bd418f8f",
     "scripts/cpv_lint_sandbox.py": "sha256:3f536e6bcc1dbdb57b8ac23ae5ab151ec7717ed9aaa8e7c952cc086b4c2cc889",
     "scripts/cpv_management_common.py": "sha256:a7af09a1e36af921af7664b4a9e2e136f8bc921effe60781dd3938f3539a54fe",
     "scripts/cpv_marketplace_input.py": "sha256:3151eaec0805383277ca0a29158e506a575d898dc71bbf0a64cd0f519eebfb52",
@@ -1831,7 +1831,7 @@
     "tests/test_issue_159_your_placeholder_fn.py": "sha256:06a02cd1abf272b0edd1ad1ec64b3f31b0517c1f61ec432eb8c9aa95fccf6e1a",
     "tests/test_issue_160_html_comment_provenance_fp.py": "sha256:7ede9af50d14c88fc5d47964a4668cc77bfbadc9e4a83c0edfce6828c16a5052",
     "tests/test_issue_161_function_prose_fp.py": "sha256:78b1a70e3446f42cc725e37953e83ad7cfe7524efed408aa650da9cc2826afb4",
-    "tests/test_issue_162_repo_lint_phase_budget.py": "sha256:97e365c7b9f892bd1c3fbe72f68db91212b47d7a1f009bf2d49490248a583032",
+    "tests/test_issue_162_repo_lint_phase_budget.py": "sha256:aa1ec5f502917fb7596b074b4fc716f19515d29a433ea35b8d89ea8a4274e8e1",
     "tests/test_issue_165_standardize_preserve.py": "sha256:09c8a0867d00cd5503ef4d280465e10fe0e4f00586e0e4acab27bf463782739c",
     "tests/test_issue_166_cc_2_1_207.py": "sha256:2d0013045a0e7d0c005ca1ab34c475ac283afc5ad68c74319d2e70f67b36a144",
     "tests/test_issue_167_migration_shapes.py": "sha256:907e4c7331c06a67dcc9e0b0234e17d4bc352bfca5627444b9f885e8a648c202",
