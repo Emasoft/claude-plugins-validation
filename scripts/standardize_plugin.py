@@ -3810,6 +3810,7 @@ _CSPELL_BASE_WORDS: tuple[str, ...] = (
     "getpgrp",
     "hostnames",
     "iskcj",
+    "nfkq",
     "linkifies",
     "pasteable",
     "reparented",

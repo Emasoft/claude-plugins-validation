@@ -3335,8 +3335,8 @@ def run_gate(root: Path) -> int:
     # single false-block-safe local command, and a build depends on system libraries the
     # author machine may lack. So the local gate DETECTS + NOTES (never blocks) -- the
     # plugin build workflow (controlled toolchain) is the authoritative C/C++ builder.
-    # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): the C/C++ source stays git tracked
-    # under src/, and the binaries built from it for all platforms go into bin/.
+    # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1 is the card): the C/C++ source
+    # stays git tracked under src/, and the binaries built from it for all platforms go into bin/.
     def _tree_has(pattern):
         # Tracked files only (same population as the manifest gates above).
         return any(
