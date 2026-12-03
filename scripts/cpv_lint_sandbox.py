@@ -603,7 +603,10 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             "--select=E,F,W,I",
             "--ignore=E501,E402",
             "--output-format=concise",
-            "--output-format=json",
+"--output-format=json",
+            # WHY --version: cpv_scanner_cache probes the tool version through run_tool for the lint cache key;
+            # it prints a version string and reads no target content.
+            "--version",
         ),
         measured=True,
     ),
@@ -621,6 +624,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             "scripts_dev|docs_dev|builds_dev|tests_dev|tests/fixtures",
             "--python-executable",
             "--no-error-summary",
+            "--version",
         ),
         measured=True,
     ),
@@ -647,7 +651,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         ),
         env_vars=("ESLINT_USE_FLAT_CONFIG", *_NODE_ENV),
         no_discovery_args=("--no-config-lookup", "--config", str(config_path("eslint"))),
-        allowed_extra_args=("--format=json",),
+        allowed_extra_args=("--format=json", "--version"),
         measured=True,
     ),
     # measured=True (commit B3): test_b3_oxlint_ignores_ancestor_config. NOTE oxlint 1.51 rejects
@@ -667,6 +671,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             *_BIOME_NAMES,
         ),
         no_discovery_args=("--config", str(config_path("oxlint"))),
+        allowed_extra_args=("--version",),
         measured=True,
     ),
     # measured=True (commit B3): test_b3_real_tool_ignores_ancestor_config[shellcheck]. allowed_extra_args: the
@@ -675,7 +680,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         config_names=(".shellcheckrc", "shellcheckrc"),
         env_vars=("SHELLCHECK_OPTS",),
         no_discovery_args=("--norc",),
-        allowed_extra_args=("-f", "json", "-x"),
+        allowed_extra_args=("-f", "json", "-x", "--version"),
         measured=True,
     ),
     "gofmt": ToolPolicy(),
@@ -709,6 +714,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         ),
         env_vars=_NODE_ENV,
         no_discovery_args=("--config", str(config_path("markdownlint"))),
+        allowed_extra_args=("--version",),
         measured=True,
     ),
     # measured=True (commit B3): test_b3_real_tool_ignores_ancestor_config[yamllint]. allowed_extra_args: the
@@ -717,7 +723,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         config_names=(".yamllint", ".yamllint.yaml", ".yamllint.yml"),
         env_vars=("YAMLLINT_CONFIG_FILE",),
         no_discovery_args=("--config-file", str(config_path("yamllint"))),
-        allowed_extra_args=("-d", "relaxed", "--format", "parsable"),
+        allowed_extra_args=("-d", "relaxed", "--format", "parsable", "--version"),
         measured=True,
     ),
     "hadolint": ToolPolicy(config_names=(".hadolint.yaml", ".hadolint.yml")),

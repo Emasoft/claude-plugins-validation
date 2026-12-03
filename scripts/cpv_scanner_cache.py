@@ -525,12 +525,25 @@ def _probe_version_sandboxed(scanner_name: str, argv: list[str], target_root: st
                 mirror,
                 [probe],
                 target_root=target_root,
+                # WHY the same inode check as the engine: own_repo lifts the R1 sys.prefix refusal, and it may be
+                # set only for CPV own checkout (_assert_own_repo enforces it on the sandbox side). Without it a
+                # self-check would silently lose the scanner version from the cache key.
+                own_repo=_is_own_repo(target_root),
                 timeout=10,
                 extra_args=tuple(argv[1:]) or ("--version",),
             )
     except (lint_sandbox.SandboxError, OSError):
         return ""
     return "\n".join(p for p in (result.stdout, result.stderr) if p).strip()
+
+def _is_own_repo(target_root: str | os.PathLike[str]) -> bool:
+    """True only when ``target_root`` IS the CPV checkout holding the running scripts (inode identity, never a name)."""
+    import cpv_lint_sandbox as lint_sandbox
+
+    try:
+        return os.path.samefile(target_root, lint_sandbox._own_repo_root())
+    except OSError:
+        return False
 
 
 def reset_version_cache() -> None:

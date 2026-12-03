@@ -21,6 +21,7 @@ All tests use a per-test ``tmp_path`` cache dir so the user's real
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import threading
 import time
@@ -35,6 +36,8 @@ if str(scripts_dir) not in sys.path:
 from cpv_scanner_cache import (  # noqa: E402
     CacheKey,
     ScannerCache,
+    get_scanner_version,
+    reset_version_cache,
     sha256_of_args,
     sha256_of_file,
     tree_merkle,
@@ -385,3 +388,27 @@ def test_clear_drops_every_entry(tmp_path: Path) -> None:
     assert cache.clear() == 5
     # Subsequent get on any of those keys is a miss.
     assert cache.get(_make_key(content="0" * 64)) is None
+def test_sandboxed_version_probe_matches_the_plain_probe(tmp_path: Path) -> None:
+    """TRDD-Y633WUHQ B3: the sandboxed probe must report the SAME version as a plain ``<tool> --version``.
+
+    WHY: the version is part of the lint cache key. If the sandbox refuses the spawn (a ``--version`` missing
+    from the allowlist, or the R1 sys.prefix refusal when CPV checks its own checkout), the probe degrades to
+    "unknown" and the cache key silently loses the scanner version - a stale result could then survive an
+    upgrade. Each installed measured tool must therefore be spawnable with ``--version`` inside the sandbox.
+    """
+    import cpv_lint_sandbox as lint_sandbox
+
+    checked = 0
+    for tool in sorted(lint_sandbox.TOOL_POLICY):
+        if not lint_sandbox.TOOL_POLICY[tool].measured or shutil.which(tool) is None:
+            continue
+        reset_version_cache()
+        plain = get_scanner_version(tool)
+        reset_version_cache()
+        sandboxed = get_scanner_version(tool, tmp_path)
+        reset_version_cache()
+        if plain == "unknown":
+            continue
+        checked += 1
+        assert sandboxed == plain, f"{tool}: sandboxed probe {sandboxed!r} != plain {plain!r}"
+    assert checked >= 1, "no measured tool was installed, so the probe was not exercised"
