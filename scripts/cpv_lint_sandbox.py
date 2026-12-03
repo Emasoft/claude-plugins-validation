@@ -127,6 +127,11 @@ DROPPED_ENV_VARS: tuple[str, ...] = (
     "SHELLCHECK_OPTS",
     "YAMLLINT_CONFIG_FILE",
     "ESLINT_USE_FLAT_CONFIG",
+    # A4: toolchain and cache roots that select a compiler, a linker, a runner or a registry (a plugin can ship
+    # a cargo config that points at its own). Dropped because a plugin must not steer them; a rustup proxy still
+    # finds the default toolchain and $HOME/.cargo when they are unset (measured: cargo build succeeds unset).
+    "CARGO_HOME",
+    "RUSTUP_TOOLCHAIN",
 )
 
 # fnmatch patterns, matched case-insensitively (npm reads npm_config_* in any case): whole families of tool
@@ -152,7 +157,9 @@ CPV_ENV_OVERRIDES: dict[str, str] = {
 
 
 # Names ``safe_env`` sets itself (lowercase): ``extra`` may not name them. See ``safe_env`` (F6).
-_PINNED_ENV_NAMES: frozenset[str] = frozenset({"path", "gotoolchain", "pythonsafepath", "cgo_enabled"})
+_PINNED_ENV_NAMES: frozenset[str] = frozenset(
+    {"path", "gotoolchain", "pythonsafepath", "cgo_enabled", "pythondontwritebytecode", "ruff_no_cache", "mypy_cache_dir"}
+)
 
 
 # NOTE: the drop is case-insensitive, so on POSIX it also removes lowercase look-alikes of a dropped name (cc,
@@ -354,6 +361,12 @@ def safe_env(
     # commit B2 must make that a visible row.
     env["CGO_ENABLED"] = "0"
     env["PYTHONSAFEPATH"] = "1"  # WHY: a python child must not import from its script dir or the cwd
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # WHY (A9): a python child must not write __pycache__ into the mirror
+    # WHY (A9): a lint tool's cache inside the mirror (the cwd) can serve a stale result and hide an error. ruff
+    # takes no cache flag in argv here, so it is switched off; mypy's cache goes to the user cache dir, outside
+    # the mirror. Both are pinned by safe_env, so `extra` may not override them (_PINNED_ENV_NAMES).
+    env["RUFF_NO_CACHE"] = "true"
+    env["MYPY_CACHE_DIR"] = os.path.join(_user_cache_mirror_dir(), "tool-caches", "mypy")
     if "PATH" in env:
         env["PATH"] = filter_path(env["PATH"], target_root, own_repo=own_repo)
     for key in wanted:
@@ -1416,6 +1429,17 @@ def _check_argv(
                 raise SandboxError(f"argument {arg!r} names a mirrored file that is not a file argument; refusing")
 
 
+def _is_python_exe(path: str) -> bool:
+    """True when ``path`` names a python interpreter (python, python3, python3.12, on any OS).
+
+    WHY by base name (A1): the resolved argv[0] is the interpreter that runs a python child, and such a child
+    needs -I before -c/-m so the mirror cwd is never searched for a module. A versioned name (python3.12,
+    python.exe) counts; a wrapper such as uvx does not.
+    """
+    name = os.path.basename(path).lower()
+    if name.endswith(".exe"):
+        name = name[:-4]
+    return re.fullmatch(r"python(\d+(\.\d+)*)?", name) is not None
 def _argv_bytes(argv: Sequence[str]) -> int:
     return sum(len(os.fsencode(a)) + 1 for a in argv)
 
@@ -1620,6 +1644,12 @@ def run_tool(
     if resolved.status != "ok" or resolved.argv is None:
         return ToolResult(tool, None, rows=list(resolved.rows))
     head = [*resolved.argv, *policy.no_discovery_args, *extra_args]
+    if _is_python_exe(head[0]):
+        # WHY -I (A1): python -c and -m put the cwd first on sys.path, and the cwd here is the mirror root, so a
+        # plugin file named like a stdlib or tool module (json.py) would be imported. -I also ignores PYTHON*
+        # variables and user site; PYTHONSAFEPATH in the env covers a python child whose argv[0] we cannot see.
+        # Inserted right after argv[0] so it precedes -c/-m and the script path.
+        head = [head[0], "-I", *head[1:]]
     _check_argv([*head, *files], mirror, os.fspath(target_root), files, own_repo)
     if _os_name() == "nt" and head[0].lower().endswith((".cmd", ".bat")):
         if any(ch in _CMD_METACHARS for arg in [*head[1:], *files] for ch in arg):

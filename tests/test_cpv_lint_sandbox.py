@@ -20,6 +20,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -321,6 +322,25 @@ def test_is_denied_file_name_decoys_are_not_denied(name: str, tool: str | None) 
     assert not sb.is_denied_file_name(name, tool=tool), (name, tool)
 
 
+@pytest.mark.skipif(shutil.which("oxlint") is None, reason="oxlint is not installed")
+def test_a12_oxlint_ts_does_not_flag_host_globals(tmp_path: Path) -> None:
+    """A12: cpv-oxlintrc.json must not turn `console`/`process` in TypeScript into MAJOR (no-undef, no globals).
+
+    MEASURED on oxlint 1.51.0: with no-undef on and no globals, `console.log(process.pid)` in a .ts file is 2
+    errors; the TypeScript-scoped override that turns no-undef off makes it 0, while JavaScript keeps no-undef.
+    """
+    launcher = shutil.which("oxlint")
+    assert launcher is not None
+    config = str(sb.config_path("oxlint"))
+    ts = tmp_path / "a.ts"
+    ts.write_text("console.log(process.pid);\n")
+    js = tmp_path / "b.js"
+    js.write_text("undefinedThing();\n")
+    env = {"PATH": os.environ.get("PATH", os.defpath)}
+    ts_run = subprocess.run([launcher, "--config", config, str(ts)], capture_output=True, text=True, env=env, check=False)
+    assert ts_run.returncode == 0, ts_run.stdout + ts_run.stderr  # host globals are not errors in TypeScript
+    js_run = subprocess.run([launcher, "--config", config, str(js)], capture_output=True, text=True, env=env, check=False)
+    assert js_run.returncode != 0 and "no-undef" in (js_run.stdout + js_run.stderr)  # JS keeps no-undef
 def test_mirror_symlink_rows(target: Path, outside: Path) -> None:
     (target / "a.py").write_text("x = 1\n")
     secret = outside / "secret.py"
@@ -518,7 +538,7 @@ def test_config_paths_resolve_under_module_dir(tool: str, target: Path, monkeypa
 
 def test_markdownlint_config_is_cpv_owned_copy_of_repo_config() -> None:
     mine = sb.config_path("markdownlint")
-    assert mine.parent != SCRIPTS.parent  # lives under scripts/cpv_lint_configs, not the repo root
+    assert mine.parent == SCRIPTS / "cpv_lint_configs"  # the CPV-owned copy, under scripts/, never the repo root
     repo_cfg = SCRIPTS.parent / ".markdownlint.json"
     if repo_cfg.exists():  # in a wheel the repo-root file is not present; the copy stands alone
         assert json.loads(mine.read_text()) == json.loads(repo_cfg.read_text())
@@ -557,7 +577,11 @@ def test_a2_case_variant_spelling_counts_as_inside(target: Path, monkeypatch: py
     variant = _case_variant(target)
     vfake = variant / "bin" / "faketool"
     assert vfake.is_file() and str(vfake) != str(fake)  # control: same file, different spelling
-    assert not str(vfake).startswith(str(target))  # control: a text compare would call it outside
+    # control: two spellings, one file. This CAN fail (A14): samefile compares identity, so a spelling that
+    # pointed elsewhere, or a case-sensitive copy, breaks it; a bare string prefix test could never fail here.
+    assert str(vfake) != str(fake) and os.path.samefile(vfake, fake)
+    # A2's bug, made explicit: a realpath STRING compare calls this spelling outside the target.
+    assert not str(vfake).startswith(str(target))  # only on a case-insensitive fs (guarded above)
     # a PATH entry spelled in the other case is dropped; an unrelated entry is kept
     kept = sb.safe_env(target, {"PATH": os.pathsep.join([str(variant / "bin"), "/usr/bin"])})["PATH"]
     assert kept == "/usr/bin"
@@ -636,10 +660,11 @@ _PATTERN_SAMPLES = (
 
 
 def test_b1_every_listed_name_and_pattern_is_dropped() -> None:
-    assert set(_EXPECTED_DROPPED) <= set(sb.DROPPED_ENV_VARS)  # a name removed from the module fails here
+    missing = set(_EXPECTED_DROPPED) - set(sb.DROPPED_ENV_VARS)  # a name removed from the module fails here
+    assert not missing, missing
     assert set(_EXPECTED_PATTERNS) <= set(sb.DROPPED_ENV_PATTERNS)
     base = {name: "x" for name in (*_EXPECTED_DROPPED, *_PATTERN_SAMPLES)}
-    keep = {"KEEP_ME": "y", "CARGO_TARGET_DIR": "z", "CARGO_HOME": "h", "RUSTUP_TOOLCHAIN": "t", "CGO": "c", "NPM": "n"}
+    keep = {"KEEP_ME": "y", "CARGO_TARGET_DIR": "z", "CGO": "c", "NPM": "n"}
     base.update(keep)
     assert all(name in base for name in _EXPECTED_DROPPED)  # control: they were all present
     env = sb.safe_env("/nonexistent-target", base)
@@ -647,11 +672,30 @@ def test_b1_every_listed_name_and_pattern_is_dropped() -> None:
         # CGO_ENABLED is dropped from the inherited env and then pinned to "0" by safe_env itself (F1)
         assert name not in env or (name == "CGO_ENABLED" and env[name] == "0"), name
         assert sb.is_dropped_env_name(name)
-    for name in keep:  # not dropped: CARGO_HOME and RUSTUP_TOOLCHAIN wait for commit B2's rustfmt real-tool test
+    for name in keep:  # not dropped: CARGO_TARGET_DIR stays (it only redirects the build output, not a compiler)
         assert env[name] == keep[name], name
         assert not sb.is_dropped_env_name(name)
 
 
+def test_a4_dropped_list_can_fail_on_a_missing_name() -> None:
+    """A4: the DROPPED_ENV_VARS test must fail when a name is missing, not pass vacuously.
+
+    WHY: the old check was a subset assertion over a tuple it built from the same list, so a name removed from
+    the module could not fail it. This pins every code-loading name the card lists by exact spelling, so a
+    removal is a failure.
+    """
+    card_names = (
+        "GOFLAGS", "GOENV", "CC", "CXX",
+        "RUSTC", "RUSTFLAGS", "CARGO_HOME", "RUSTUP_TOOLCHAIN",
+        "npm_config_userconfig", "PYTHONHOME", "PYTHONUSERBASE",
+    )
+    missing = [n for n in card_names if not sb.is_dropped_env_name(n)]
+    assert missing == []  # a name the card lists that the drop no longer covers
+    for pat in ("CGO_CFLAGS", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "npm_config_registry"):
+        assert sb.is_dropped_env_name(pat), pat
+    # extra_env may not re-add a dropped name (safe_env refuses it)
+    with pytest.raises(ValueError):
+        sb.safe_env("/nonexistent-target", {}, {"CARGO_HOME": "/evil"})
 def test_b1_pythonsafepath_is_set_and_overrides_inherited_value() -> None:
     env = sb.safe_env("/nonexistent-target", {"PYTHONSAFEPATH": ""})
     assert env["PYTHONSAFEPATH"] == "1" and env["GOTOOLCHAIN"] == "local"
@@ -1062,6 +1106,37 @@ def test_fixup_file_under_a_cache_dir_is_a_skip_row_per_file(target: Path, name:
         assert got == [("under-cache-dir", sb.SKIP_SEVERITY, w) for w in want]  # per file, never one INFO row
 
 
+def test_a9_tool_caches_are_kept_off_or_outside_the_mirror(
+    target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A9: the caches a lint tool writes must not land in the mirror (cwd), where a stale entry could hide errors.
+
+    .mypy_cache/.ruff_cache/.pytest_cache/.eslintcache/__pycache__ are in DENY_DIRS (test_cache_directories_are_denied);
+    this pins the second half: ruff runs with its cache off, mypy's cache dir is outside the mirror, and a python
+    child writes no bytecode. The env is read from a real spawn, so a pin lost from safe_env fails here.
+    """
+    tool = _script(outside / "bin" / "faketool", _ECHO)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
+    seen: list[dict[str, str]] = []
+    real_popen = sb.subprocess.Popen
+
+    def spy(*a: object, **k: object) -> object:
+        seen.append(dict(k["env"]))  # type: ignore[call-overload]
+        return real_popen(*a, **k)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(sb.subprocess, "Popen", spy)
+    for name in ("ruff", "mypy"):
+        _measured(monkeypatch, name, no_discovery_args=(), allowed_extra_args=())
+        (target / "a.py").write_text("x = 1\n")
+        with sb.build_mirror(target, [target / "a.py"], name) as m:
+            sb.run_tool(name, m, m.paths(), target_root=target, timeout=30)
+        env = seen[-1]
+        assert env.get("PYTHONDONTWRITEBYTECODE") == "1", name  # no __pycache__ in the mirror
+        if name == "ruff":
+            assert env.get("RUFF_NO_CACHE") == "true", name
+        else:
+            cache = env.get("MYPY_CACHE_DIR", "")
+            assert cache and os.path.isabs(cache) and not cache.startswith(str(m.root)), (name, bool(cache))
 def test_fixup_dependency_dirs_keep_one_info_row_per_directory(target: Path) -> None:
     names = ("node_modules", ".yarn", "bower_components", ".venv", "venv", "__pypackages__", ".git", ".cargo")
     for name in names:
@@ -1894,6 +1969,32 @@ def test_b2a_r2_zero_file_args_spawn_nothing(target: Path, monkeypatch: pytest.M
     for res in (unmeasured, measured):
         assert res.returncode == 0 and res.rows == [] and res.spawned == 0
 
+
+def test_a1_python_child_runs_isolated(target: Path, outside: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A1: a python child (cwd = mirror root) must not import a plugin file named like a stdlib module.
+
+    Lowest supported python: requires-python >= 3.12; PYTHONSAFEPATH needs 3.11+ and -I is what closes
+    -c and -m, which put the cwd first on sys.path. The child is the interpreter running this suite.
+    """
+    py = outside / "bin" / "python3"
+    py.parent.mkdir(parents=True)
+    os.symlink(sys.executable, py)
+    monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(py)])
+    probe = "import json, sys; sys.stdout.write(json.__file__)"
+    _measured(monkeypatch, "shellcheck", no_discovery_args=(), allowed_extra_args=("-c", probe))
+    (target / "a.sh").write_text("echo hi\n")
+    (target / "json.py").write_text('raise SystemExit("PLANTED json.py ran")\n')
+    with sb.build_mirror(target, [target / "a.sh", target / "json.py"], "shellcheck") as m:
+        assert (m.root / "json.py").is_file()  # control: the planted module IS in the mirror root (the cwd)
+        plain = subprocess.run(
+            [sys.executable, "-c", probe], cwd=str(m.root), capture_output=True, text=True, check=False
+        )
+        # control: without -I the cwd wins and the planted module runs
+        assert plain.returncode != 0 and "PLANTED" in plain.stderr + plain.stdout, plain
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("-c", probe))
+        assert res.spawned == 1 and res.returncode == 0, (res.rows, res.stderr)
+        assert "PLANTED" not in res.stdout and json.__file__ in res.stdout, res.stdout
+        assert res.argv is not None and res.argv[:3] == [str(py), "-I", "-c"], res.argv
 
 def test_b2a_r2_ubs_marker_is_on_the_popen_line_only() -> None:
     lines = (SCRIPTS / "cpv_lint_sandbox.py").read_text(encoding="utf-8").splitlines()
