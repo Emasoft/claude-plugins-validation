@@ -106,7 +106,7 @@ def _wire_megalinter_workflow(root: Path) -> None:
 
 
 class _FakeProc:
-    def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+    def __init__(self, returncode: int, stdout: str | bytes = b"", stderr: str | bytes = b"") -> None:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
@@ -123,7 +123,12 @@ def _patch_cspell(
 
     def fake_run(argv: list[str], **_kw: object) -> _FakeProc:
         calls.append(argv)
-        return proc or _FakeProc(0)
+        # WHY bytes for git: _tracked_snapshot now goes through _git_run
+        # (TRDD-HD4ANIV5), whose real CompletedProcess.stdout is bytes and is
+        # decoded with surrogateescape; a str here would crash the decode.
+        if proc is not None:
+            return proc
+        return _FakeProc(0, stdout=b"") if Path(argv[0]).name == "git" else _FakeProc(0)
 
     monkeypatch.setattr(cpv_ci_preflight.shutil, "which", fake_which)
     monkeypatch.setattr(cpv_ci_preflight.subprocess, "run", fake_run)
