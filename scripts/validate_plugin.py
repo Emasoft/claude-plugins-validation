@@ -2991,6 +2991,18 @@ _EXECCLASS_RCE_RULE_IDS: frozenset[str] = frozenset(
         # detector gap that let those prose tokens fire is NOT fixed first.
         "RC-164",
         "RC-39",
+        # RC-125 / RC-126 — JavaScript `new Function(...)` (code built from a string at
+        # run time). Same gate-drop defect as RC-164 and RC-39 (TRDD-OR7VOOD2): the ids
+        # sat in no execution-class set, so plugin-mode --strict dropped every row and
+        # only the `security` subcommand showed it — a confirmed false negative for
+        # new Function on untrusted input. Owner decision 2026-11-29: "(a) Block now".
+        # Known cost: the 2026-11-29 census of 139 install paths counted RC-125/126 rows
+        # in one bundled Ajv (code generated from a JSON schema); that it blocks the
+        # plugin-mode verdict is inferred, not measured. It stays blocking until a discriminator a
+        # malicious plugin cannot imitate exists; no allowlist of Ajv's code shape.
+        # RC-120..RC-124 stay out (false positives on fixed-path launchers and prose).
+        "RC-125",
+        "RC-126",
     }
 )
 
