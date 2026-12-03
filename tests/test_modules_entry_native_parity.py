@@ -118,3 +118,19 @@ def test_p04_inline_manifest_modules_targeted_critical(tmp_path):
     critical = [r.message for r in report.results if r.level == "CRITICAL"]
     assert any("modules" in m and "hooks FILE" in m and "will not load" in m for m in critical), critical
     assert not any("Valid events" in m for m in critical), critical
+
+
+def test_directory_entry_major(tmp_path):
+    # TRDD-XU8AWPBX: a DIRECTORY with an allowed suffix is not "missing" and
+    # must not be silently accepted.
+    hooks_json = _plugin(tmp_path, ["register.js"], {})
+    (tmp_path / "plugin" / "hooks" / "register.js").mkdir()
+    assert any(level == "MAJOR" and "not a regular file" in msg for level, msg in _blocking(hooks_json))
+
+
+def test_oversized_module_major(tmp_path):
+    # TRDD-XU8AWPBX: an incomplete scan of a required module is a MAJOR.
+    source = VALID_MODULE + "//" + "x" * (2 * 1024 * 1024)
+    hooks_json = _plugin(tmp_path, ["register.js"], {"hooks/register.js": source})
+    blocking = _blocking(hooks_json)
+    assert any(level == "MAJOR" and "could not decide" in msg and "2 MiB" in msg for level, msg in blocking)

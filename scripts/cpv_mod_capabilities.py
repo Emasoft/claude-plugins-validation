@@ -43,6 +43,7 @@ RULE_INVENTORY = "MOD-CAP-INVENTORY"
 RULE_ENV_LOADER = "MOD-CAP-ENV-SET-LOADER"
 RULE_GATE_OPEN = "MOD-CAP-GATE-FAILS-OPEN"
 RULE_ASUSER = "MOD-CAP-ASUSER-SUBMIT"
+RULE_SCAN_INCOMPLETE = "MOD-CAP-SCAN-INCOMPLETE"
 
 # Same 2 MiB bound validate_hook applies before it reads a hooks module.
 MAX_MODULE_BYTES = 2 * 1024 * 1024
@@ -390,18 +391,19 @@ def _display_path(module_path: Path, plugin_root: Path) -> str:
 def scan_mod_capabilities(module_path: Path, plugin_root: Path) -> list[Finding]:
     """Scan one mod hooks module: the inventory INFO first, then the MAJOR
     findings in source order. Never raises for module content: an oversized,
-    non-UTF-8 or unlexable module yields one INFO saying it could not decide."""
+    non-UTF-8 or unlexable REQUIRED module yields one MAJOR (MOD-CAP-SCAN-INCOMPLETE)
+    saying it could not decide: --strict must never pass on an unproven scan (TRDD-XU8AWPBX)."""
     shown = _display_path(module_path, plugin_root)
     prefix = f"mod capabilities of {shown}: could not decide ("
     if module_path.stat().st_size > MAX_MODULE_BYTES:
-        return [Finding("info", RULE_INVENTORY, prefix + "file larger than 2 MiB)", None)]
+        return [Finding("major", RULE_SCAN_INCOMPLETE, prefix + "file larger than 2 MiB)", None)]
     try:
         source = module_path.read_bytes().decode("utf-8")
     except UnicodeDecodeError:
-        return [Finding("info", RULE_INVENTORY, prefix + "not valid UTF-8)", None)]
+        return [Finding("major", RULE_SCAN_INCOMPLETE, prefix + "not valid UTF-8)", None)]
     lexed = _lex(source, module_path.suffix)
     if isinstance(lexed, str):
-        return [Finding("info", RULE_INVENTORY, prefix + lexed + ")", None)]
+        return [Finding("major", RULE_SCAN_INCOMPLETE, prefix + lexed + ")", None)]
     scan = _ModScan(lexed)
     scan.run()
     return [scan.inventory(shown), *sorted(scan.flagged, key=lambda f: f.line or 0)]
