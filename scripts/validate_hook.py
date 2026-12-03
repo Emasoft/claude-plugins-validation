@@ -2718,7 +2718,7 @@ def _lint_timeout_scale() -> float:
         raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} must be a positive number")
     if not scale < float("inf"):
         raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} must be finite")
-    # The caller may extend the budget, not shorten CPV\x27s chance to check the file.
+    # The caller may extend the budget, never shorten CPV's chance to check the file.
     return max(1.0, scale)
 
 
