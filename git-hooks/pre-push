@@ -17,6 +17,7 @@ script crash. Every non-zero exit code blocks the push.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +56,13 @@ NC = "\033[0m" if _USE_COLOR else ""  # No Color
 
 # The all-zeros SHA indicates branch creation / deletion in git hooks
 ZERO_SHA = "0000000000000000000000000000000000000000"
+# A full object id (SHA-1 or SHA-256): the only shape ever handed to the scanner as a base.
+_HEX_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _is_zero_sha(sha: str) -> bool:
+    """True for the all-zeros object id of either hash length (SHA-1 and SHA-256)."""
+    return bool(_HEX_SHA.fullmatch(sha)) and set(sha) == {"0"}
 
 
 # ---------------------------------------------------------------------------
@@ -71,11 +79,57 @@ def get_repo_root() -> Path:
     """Return the absolute path to the git repository root."""
     result = subprocess.run(
         ["git", "rev-parse", "--show-toplevel"],
+        stdin=subprocess.DEVNULL,
+        timeout=30,
         capture_output=True,
         text=True,
         check=True,
     )
     return Path(result.stdout.strip())
+
+
+# TRDD-XFDWU3M6: the push url ($2, and $1 on a push by URL) can carry credentials in its userinfo
+# (a token, or a user name and password), and this hook's output reaches the terminal and any
+# captured log. So no url is ever printed, and no url is rendered either: a parser that drops parts of a url
+# can be fooled by a shape it did not expect. The only thing printed for the target is a remote NAME that
+# passes the test below, else this fixed text.
+_URL_HIDDEN = "<url hidden>"
+_DISPLAY_TARGET_CACHE: dict[str, str] = {}
+
+
+def _display_target(remote: str) -> str:
+    """The text that may be printed for the push target ``remote`` ($1): its name, or "<url hidden>".
+
+    The name is returned only when BOTH hold: git knows it as a configured remote (`git config --get
+    remote.<remote>.url` OR `remote.<remote>.pushurl` succeeds, so it is not a url or a path that was handed in
+    as $1, and a remote defined only by pushurl is shown); and the whole name is made of plain characters only,
+    re.fullmatch of [A-Za-z0-9._/-]+ (fullmatch, not match with anchors: a trailing newline must not pass).
+    WHY an allowlist (TRDD-XFDWU3M6): a hand-edited remote name can hold any text (a colon, an at-sign, a
+    terminal escape, a bidi override, a lookalike letter); a denylist misses a class sooner or later, so only
+    names made of plain characters are shown. Anything else, and any failure at all, is "<url hidden>"
+    (fails safe). A remote defined only by a legacy .git/remotes file has neither key and shows "<url hidden>"
+    too: safe, merely less informative. Computed once per hook run per name.
+    """
+    if remote in _DISPLAY_TARGET_CACHE:
+        return _DISPLAY_TARGET_CACHE[remote]
+    shown = _URL_HIDDEN
+    try:
+        if re.fullmatch(r"[A-Za-z0-9._/-]+", remote):
+            for key in ("url", "pushurl"):
+                configured = subprocess.run(
+                    ["git", "config", "--get", f"remote.{remote}.{key}"],
+                    capture_output=True,
+                    text=True,
+                    stdin=subprocess.DEVNULL,
+                    timeout=10,
+                )
+                if configured.returncode == 0:
+                    shown = remote
+                    break
+    except Exception:
+        shown = _URL_HIDDEN
+    _DISPLAY_TARGET_CACHE[remote] = shown
+    return shown
 
 
 def _get_process_ancestry(max_depth: int = 30) -> list[tuple[int, str]]:
@@ -159,12 +213,13 @@ def find_python_command() -> list[str]:
     try:
         subprocess.run(
             ["uv", "--version"],
+            timeout=10,
             capture_output=True,
             text=True,
             check=True,
         )
         return ["uv", "run", "python"]
-    except (FileNotFoundError, subprocess.CalledProcessError):
+    except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return ["python3"]
 
 
@@ -220,12 +275,20 @@ def run_script(
 
 
 def extract_version(filepath: Path) -> str | None:
-    """Extract the ``version`` field from a JSON file, or return None."""
+    """Extract the ``version`` field from a JSON file, or return None.
+
+    WHY only a str from a JSON object (TRDD-1J20UUBT 5a): parity with _pushed_plugin_identity, which reads the same
+    field from the pushed commit and accepts only a str there; both sides of the identity check must agree.
+    ValueError covers JSONDecodeError and UnicodeDecodeError (a file that is not UTF-8).
+    """
     try:
         data = json.loads(filepath.read_text(encoding="utf-8"))
-        return data.get("version")
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+    version = data.get("version")
+    return version if isinstance(version, str) else None
 
 
 def extract_name(filepath: Path) -> str | None:
@@ -235,13 +298,18 @@ def extract_name(filepath: Path) -> str | None:
     tag guard. Returns None on any read/parse problem, in which case the guard
     simply falls back to allowing only ``v{version}`` — a failure to read the name
     must never widen what is accepted.
+
+    WHY only a non-empty str from a JSON object (TRDD-1J20UUBT 5a): parity with _pushed_plugin_identity, which
+    accepts only a str name from the pushed commit; a non-string name is no longer turned into a string here.
     """
     try:
         data = json.loads(filepath.read_text(encoding="utf-8"))
-        name = data.get("name")
-        return str(name) if name else None
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
+    except (OSError, ValueError):
         return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get("name")
+    return name if isinstance(name, str) and name else None
 
 
 # ---------------------------------------------------------------------------
@@ -249,16 +317,462 @@ def extract_name(filepath: Path) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_default_branch(repo_root: Path) -> str | None:
-    """Return the default branch name from origin/HEAD (e.g. 'master'), or None.
+# One classified ref line of a push:
+# (kind, local_sha, remote_sha, name, local_branch) where kind is "tag" | "branch" | "other",
+# `name` is the REMOTE ref (short name for tag/branch, full ref for "other") and
+# `local_branch` is the local branch short name ("" when the local side is not a branch).
+Push = tuple[str, str, str, str, str]
 
-    Used to decide which pushes are RELEASE pushes. Failure to resolve simply
-    means we fall back to the hard-coded main/master pair — it never widens what
-    is treated as a feature branch.
+
+def _valid_branch_name(repo_root: Path, name: str) -> bool:
+    """True only for a real branch name: no leading "-", no whitespace/control chars, and
+    `git check-ref-format refs/heads/<name>` accepts it.
+
+    The default-branch name is remote-supplied text (ls-remote output, a tracking symref)
+    that later feeds ref names and a scanner argv, so it is validated, not trusted. The
+    FULL-ref form is used on purpose: `check-ref-format --branch` expands shorthands such
+    as `@{-1}` (the previously checked-out branch) and exits 0 with a different name.
+    """
+    if not name or name.startswith("-") or any(c.isspace() or ord(c) < 32 for c in name):
+        return False
+    try:
+        r = subprocess.run(
+            ["git", "check-ref-format", f"refs/heads/{name}"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def _ls_remote_default_branch(repo_root: Path, target: str) -> str | None:
+    """Ask the remote itself for its HEAD branch (`git ls-remote --symref`), or None.
+
+    Never prompts and never hangs: stdin is /dev/null, a new session detaches it
+    from any controlling terminal (no ssh/askpass prompt), git's terminal prompt is
+    off, ssh runs with BatchMode (unless the user configured their own ssh command),
+    and the call is bounded to 10 s. A target that looks like an option is refused.
+    """
+    if not target or target == "<unknown>" or target.startswith("-"):
+        return None
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    # GIT_SSH (a custom ssh program) and GIT_SSH_COMMAND, like core.sshCommand, are
+    # the user's own transport choice: never override them.
+    if not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
+        try:
+            cfg = subprocess.run(
+                ["git", "config", "--get", "core.sshCommand"],
+                capture_output=True,
+                text=True,
+                cwd=str(repo_root),
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if not cfg.stdout.strip():
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=5"
+    try:
+        r = subprocess.run(
+            ["git", "ls-remote", "--symref", "--end-of-options", target, "HEAD"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    for line in r.stdout.splitlines():
+        # "ref: refs/heads/<branch>\tHEAD"
+        if line.startswith("ref: refs/heads/") and line.rstrip().endswith("\tHEAD"):
+            branch = line[len("ref: refs/heads/") :].rsplit("\t", 1)[0].strip()
+            # Remote-supplied text: trust it only as a valid branch name (see _valid_branch_name).
+            if branch and not _valid_branch_name(repo_root, branch):
+                return None
+            if branch:
+                return branch
+    return None
+
+
+def _usable_push_url(url: str) -> str | None:
+    """The push url git passed as $2, or None when it cannot be asked.
+
+    TRDD-Y0Z9RUCU: git hands the hook the url it will PUSH to as $2 (the pushurl when one is set). Empty,
+    "<unknown>" (no $2 given) and a dash-led value (it could be read as an option) name nothing to ask.
+    """
+    if not url or url == "<unknown>" or url.startswith("-"):
+        return None
+    return url
+
+
+def _local_head_trusted(repo_root: Path, remote: str, url: str) -> bool:
+    """True only when refs/remotes/<remote>/HEAD may speak for the remote being pushed to.
+
+    WHY (TRDD-Y0Z9RUCU): that ref records what the FETCH url said at the last fetch, which can be a stale mirror
+    with another default branch than the push side (a separate pushurl, a pushInsteadOf rewrite). It is trusted
+    only when a usable push url exists AND `git remote get-url <remote>` (the fetch url, rewritten the same way
+    git rewrites $2 for a fetch-only url) equals it exactly. Never compared with `git config --get
+    remote.<name>.url`: that prints the raw, last value, which differs from what git passes under insteadOf.
+    A remote name that is a url (push by URL), an unconfigured name or a dash-led name is never trusted.
+    """
+    if _usable_push_url(url) is None or not remote or remote == "<unknown>" or remote.startswith("-"):
+        return False
+    got = _git_run(repo_root, ["remote", "get-url", remote])
+    return got is not None and got.returncode == 0 and got.stdout.rstrip("\n") == url
+
+
+def _resolve_default_branch(repo_root: Path, remote: str, url: str) -> str | None:
+    """Return the default branch of the remote being pushed to (e.g. 'master'), or None.
+
+    Used to decide which pushes are RELEASE pushes. Resolved for THAT remote
+    (git passes its name as argv[1], its push URL as argv[2]), never a hardcoded
+    `origin`: refs/remotes/<remote>/HEAD first, only while it is trusted
+    (_local_head_trusted), else asked of the push url itself and of nobody else.
+    None means unknown, and the caller then gates every branch push as a release.
+    """
+    if _local_head_trusted(repo_root, remote, url):
+        try:
+            r = subprocess.run(
+                ["git", "symbolic-ref", "--quiet", "--end-of-options", f"refs/remotes/{remote}/HEAD"],
+                capture_output=True,
+                text=True,
+                cwd=str(repo_root),
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            r = None
+        # Full ref, exact prefix stripped: a branch name may itself contain "/", and
+        # `--short` yields `remotes/<remote>/<x>` when a local branch of that name exists.
+        prefix = f"refs/remotes/{remote}/"
+        if r is not None and r.returncode == 0 and r.stdout.strip().startswith(prefix):
+            local_branch = r.stdout.strip()[len(prefix) :]
+            # The name comes from local state a remote/fetch could shape: only a name that
+            # passes `git check-ref-format --branch` is trusted; anything else = unknown.
+            if local_branch and not _valid_branch_name(repo_root, local_branch):
+                return None
+            if local_branch:
+                return local_branch
+    # WHY the push url only, never the remote NAME: `git ls-remote <name>` reads the FETCH url (a stale mirror
+    # may name another default branch). With no usable push url nobody is asked: unknown, so every branch is gated.
+    push_url = _usable_push_url(url)
+    if push_url is None:
+        return None
+    return _ls_remote_default_branch(repo_root, push_url)
+
+
+def _ref_is_release(push: Push, default_branch: str | None) -> bool:
+    """A push is RELEASE-gated when it targets a tag, the default branch, or cannot be classified.
+
+    'main' and 'master' are ALWAYS release branches, plus whatever the pushed
+    remote's HEAD resolves to. When that is unknown (default_branch None) every
+    branch is gated: any of them could be the released one. `push` is judged by
+    its REMOTE ref name.
+    """
+    kind, _local_sha, _remote_sha, name, _local_branch = push
+    if kind != "branch":
+        return True
+    if name in ("main", "master"):
+        return True
+    return default_branch is None or name == default_branch
+
+
+def _ls_remote_ref(repo_root: Path, target: str, ref: str) -> str | None:
+    """The object id the push target reports for exactly ``ref``, or None (TRDD-S17CN875).
+
+    None covers every failure and "no such ref": a target that looks like an option, a failing or timed-out
+    `git ls-remote`, output with no line naming exactly ``ref`` (a ls-remote pattern can tail-match other
+    refs, so only the exact name counts). The id is returned as the remote printed it: the caller checks it.
+
+    Same non-interactive policy as _remote_release_tags (stdin /dev/null, no terminal prompt, ssh BatchMode
+    unless the user configured their own ssh command, detached session) plus a low-speed cutoff for http(s),
+    bounded to 30 s. The target is the PUSH url and may carry credentials: it is never printed.
+    """
+    if not target or target == "<unknown>" or target.startswith("-"):
+        return None
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
+        cfg = _git_run(repo_root, ["config", "--get", "core.sshCommand"])
+        if cfg is None:
+            return None
+        if not cfg.stdout.strip():
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=5"
+    try:
+        r = subprocess.run(
+            [
+                "git",
+                "-c",
+                "http.lowSpeedLimit=1000",
+                "-c",
+                "http.lowSpeedTime=10",
+                "ls-remote",
+                "--end-of-options",
+                target,
+                ref,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if r.returncode != 0:
+        return None
+    found: str | None = None
+    for line in r.stdout.splitlines():
+        remote_id, _tab, name = line.partition("\t")
+        if name == ref:
+            found = remote_id
+    return found
+
+
+def _tracking_tip_ask(repo_root: Path, target: str, ref: str, tip: str) -> bool:
+    """True only when the push target, asked now, confirms the tracking tip ``tip`` (TRDD-S17CN875).
+
+    Confirmed: the id R the target reports for exactly ``ref`` is full hex, and R == tip, or this clone has R as
+    a commit and ``tip`` is an ancestor of R (the remote only moved ahead). Anything else is not confirmed:
+    no answer, no exact line, a malformed id, R unknown to this clone, a rewritten history (not an ancestor).
+    Both ids are full hex when they reach git, so neither can be read as an option.
+    """
+    if not _HEX_SHA.fullmatch(tip):
+        return False
+    remote_id = _ls_remote_ref(repo_root, target, ref)
+    if remote_id is None or not _HEX_SHA.fullmatch(remote_id):
+        return False
+    if remote_id == tip:
+        return True
+    have = _git_run(repo_root, ["cat-file", "-e", "--end-of-options", f"{remote_id}^{{commit}}"])
+    if have is None or have.returncode != 0:
+        return False
+    ancestor = _git_run(repo_root, ["merge-base", "--is-ancestor", tip, remote_id])
+    return ancestor is not None and ancestor.returncode == 0
+
+
+# (target, ref, tip) -> the answer of _tracking_tip_ask: the remote is asked ONCE per hook run, whatever the
+# answer, however many new branches the push carries.
+_TIP_CONFIRMATIONS: dict[tuple[str, str, str], bool] = {}
+
+
+def _tracking_tip_confirmed(repo_root: Path, target: str, ref: str, tip: str) -> bool:
+    """_tracking_tip_ask, answered from the per-run cache after the first ask for this (target, ref, tip)."""
+    key = (target, ref, tip)
+    if key not in _TIP_CONFIRMATIONS:
+        _TIP_CONFIRMATIONS[key] = _tracking_tip_ask(repo_root, target, ref, tip)
+    return _TIP_CONFIRMATIONS[key]
+
+
+def _secret_scan_base(
+    repo_root: Path, remote_sha: str, default_branch: str | None, remote: str, url: str
+) -> str | None:
+    """The commit to start the secret scan from — scan ONLY the new commits.
+
+    For an existing remote branch that is the remote's current tip (remote_sha).
+    For a brand-new branch (remote side all-zeros) start from the REMOTE-TRACKING
+    default branch tip (refs/remotes/<remote>/<default>) only, so already-pushed
+    history is not re-scanned; never the local default branch, whose unpushed
+    commits would sit below the scan start and go out unscanned. If that ref does
+    not resolve, return None (scan the whole branch: slower, and it may re-report
+    history already on the remote; never skips). A base is only ever a full hex
+    sha (40 or 64 chars): it is handed to trufflehog's `--since-commit`, so
+    anything else is
+    dropped (None = scan the whole branch, never skip the scan). The tracking tip is kept only
+    while the push target (``url``, the push url; with none, nobody is asked and the tip is unconfirmed) confirms
+    it (TRDD-S17CN875).
+    """
+    if remote_sha and not _is_zero_sha(remote_sha):
+        # The remote tip may be a commit this clone never fetched (a force push over
+        # unseen remote commits). `--since-commit` with an unknown object would make
+        # the scan misbehave, so scan WITHOUT a base: a superset of the pushed commits,
+        # never a skipped scan.
+        known = None
+        if _HEX_SHA.fullmatch(remote_sha):
+            try:
+                known = subprocess.run(
+                    ["git", "cat-file", "-e", "--end-of-options", f"{remote_sha}^{{commit}}"],
+                    capture_output=True,
+                    cwd=str(repo_root),
+                    stdin=subprocess.DEVNULL,
+                    timeout=10,
+                )
+            except (OSError, subprocess.SubprocessError):
+                known = None
+        if known is not None and known.returncode == 0:
+            return remote_sha
+        cprint(
+            f"{YELLOW}Remote tip {remote_sha[:12]} is not in this clone (or not a sha): "
+            f"scanning the whole branch (no --since-commit).{NC}"
+        )
+        return None
+    if default_branch and remote:
+        # WHY only the remote-tracking ref (full refs/remotes/ name): the LOCAL default
+        # branch may hold commits never pushed, and a base taken from it would put them
+        # below the scan start, so a new branch built on them went to the remote
+        # unscanned (fail-open). A bare "<remote>/<default>" also matched a LOCAL branch
+        # literally named that. A commit reachable from the tracking ref was on the remote at
+        # fetch time; after a remote history rewrite it may not be, which the confirmation
+        # below handles (TRDD-S17CN875). Unresolved -> None -> whole scan.
+        # TRDD-S17CN875: after the owner purges a committed secret by rewriting the remote history,
+        # a clone that has not fetched still holds the OLD tip, and a base taken from it sits above
+        # the purged commit, so a new branch built on old history would re-upload it unscanned. The
+        # tip is therefore kept only while the push target, asked now, confirms it
+        # (_tracking_tip_confirmed); an unconfirmed tip -> None -> whole scan.
+        try:
+            r = subprocess.run(
+                [
+                    "git",
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    f"refs/remotes/{remote}/{default_branch}^{{commit}}",
+                ],
+                capture_output=True,
+                text=True,
+                cwd=str(repo_root),
+                stdin=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        tip = r.stdout.strip()
+        if r.returncode == 0 and _HEX_SHA.fullmatch(tip):
+            # A push by URL hands the hook the URL as $2 (the PUSH url, which may differ from the fetch url).
+            # TRDD-S17CN875: with no push url (empty, or "<unknown>" when argv[2] is absent) the remote is NOT asked at all:
+            # `git ls-remote <name>` asks remote.<name>.url, the FETCH url, and a stale fetch mirror could confirm an old
+            # tip that the real push target no longer holds. The tip is then unconfirmed: whole scan, never skipped.
+            # (a stale remote-name query is gone on purpose)
+            confirmed = (
+                bool(url)
+                and url != "<unknown>"
+                and _tracking_tip_confirmed(repo_root, url, f"refs/heads/{default_branch}", tip)
+            )
+            if confirmed:
+                return tip
+            # Never print the push url: it can carry credentials (TRDD-XFDWU3M6). The tracking ref and the remote NAME
+            # only; a remote that is itself a url (push by URL) shows as "<url hidden>". The cause list names "no push
+            # url given" because that case asks nobody (see above).
+            cprint(
+                f"{YELLOW}NOTE: refs/remotes/{_display_target(remote)}/{default_branch} is not confirmed on the push target "
+                f"(history rewritten, not fetched, unreachable, or no push url given): scanning the whole branch.{NC}"
+            )
+            cprint(
+                f"{YELLOW}      Run git fetch {_display_target(remote)}, then push again, to scan only the new commits.{NC}"
+            )
+            return None
+    return None
+
+
+def _head_branch_for_sha(repo_root: Path, sha: str) -> str:
+    """Branch short name HEAD points at, only if that branch's tip equals ``sha``; else "".
+
+    git hands the hook the literal word HEAD as the local ref for `git push
+    <remote> HEAD...`. The hook must judge the commit actually pushed, so a
+    detached HEAD, or a HEAD that moved since the push line was built, yields ""
+    (the caller then release-gates the line).
+    """
+    if not _HEX_SHA.fullmatch(sha):
+        return ""
+    try:
+        sym = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "HEAD"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            timeout=10,
+        )
+        if sym.returncode != 0 or not sym.stdout.strip().startswith("refs/heads/"):
+            return ""
+        ref = sym.stdout.strip()
+        tip = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", ref],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if tip.returncode == 0 and tip.stdout.strip() == sha:
+        return ref[len("refs/heads/") :]
+    return ""
+
+
+def _branch_tip_problem(repo_root: Path, branch: str, sha: str) -> str | None:
+    """None if ``refs/heads/<branch>`` resolves to exactly ``sha``, else why not."""
+    if not _HEX_SHA.fullmatch(sha):
+        return "the pushed sha is not a valid object id"
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"refs/heads/{branch}"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"could not verify local branch '{branch}' ({exc})"
+    if r.returncode != 0 or r.stdout.strip() != sha:
+        return f"local branch '{branch}' does not point at the pushed commit {sha[:12]}"
+    return None
+
+
+def _branch_at_sha(repo_root: Path, sha: str) -> tuple[str, str | None]:
+    """(branch short name, None) of a local branch whose tip is ``sha``; else ("", why not)."""
+    # `--points-at <sha>` takes the sha as an OPTION ARGUMENT, so `--end-of-options` cannot
+    # protect it: only this hex check does.
+    if not _HEX_SHA.fullmatch(sha):
+        return "", "the pushed sha is not a valid object id"
+    try:
+        r = subprocess.run(
+            ["git", "for-each-ref", "--points-at", sha, "--format=%(refname)", "--end-of-options", "refs/heads"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "", f"could not look up a local branch at {sha[:12]} ({exc})"
+    # full refname, prefix stripped: `%(refname:short)` turns ambiguous (`heads/x`) when a tag shares the name
+    names = [ln.strip()[len("refs/heads/") :] for ln in r.stdout.splitlines() if ln.strip().startswith("refs/heads/")]
+    if r.returncode != 0 or not names:
+        return "", f"no local branch has its tip at the pushed commit {sha[:12]} (detached or moved HEAD)"
+    return names[0], None
+
+
+def _configured_remote_name(repo_root: Path, remote: str, url: str) -> str | None:
+    """The configured remote this push targets, or None when it matches no remote.
+
+    git passes the remote NAME as $1 for a push by name, and the URL as $1 (and $2)
+    for a push by URL. A $1 that is a configured remote is returned as is;
+    otherwise the configured remote whose ``remote.<name>.url`` or
+    ``remote.<name>.pushurl`` equals ``url`` exactly (string compare) is returned.
+
+    Exact matching FAILS CLOSED on an ``url.<base>.insteadOf`` rewrite: git passes
+    the rewritten URL as $2, which then equals no configured value, so a release
+    push by such a URL is blocked. Accepted: CPV's publish.py pushes ``origin`` by
+    name, so the real release path is never affected.
     """
     try:
         r = subprocess.run(
-            ["git", "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+            ["git", "config", "--get-regexp", r"^remote\..*\.(url|pushurl)$"],
             capture_output=True,
             text=True,
             cwd=str(repo_root),
@@ -266,74 +780,291 @@ def _resolve_default_branch(repo_root: Path) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    if r.returncode == 0 and r.stdout.strip():
-        # "origin/master" -> "master"
-        return r.stdout.strip().split("/")[-1]
-    return None
+    by_url: str | None = None
+    for line in r.stdout.splitlines():
+        key, _sep, value = line.partition(" ")
+        # key is "remote.<name>.url" or "remote.<name>.pushurl"; <name> may contain dots.
+        name = key[len("remote.") :].rsplit(".", 1)[0]
+        if name == remote:
+            return remote
+        if by_url is None and value == url:
+            by_url = name
+    return by_url
 
 
-def _ref_is_release(
-    push: tuple[str, str, str, str], default_branch: str | None
-) -> bool:
-    """A push is RELEASE-gated when it targets a tag or the default branch.
+# ---------------------------------------------------------------------------
+# Version-bump check helpers (TRDD-1J20UUBT)
+# ---------------------------------------------------------------------------
 
-    'main' and 'master' are ALWAYS release branches (a repo uses one as its
-    default and no feature branch is ever named that), plus whatever origin/HEAD
-    resolves to. Every other branch is a shareable feature branch.
+# semver 2.0.0: no leading zeros in numeric parts, dot-separated pre-release identifiers, optional
+# build metadata (ignored for precedence). ASCII digits only ([0-9], never \d).
+_SEMVER_IDENT = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_SEMVER = re.compile(
+    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    rf"(?:-({_SEMVER_IDENT}(?:\.{_SEMVER_IDENT})*))?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+# (major, minor, patch, (1, ()) for a release | (0, identifiers) for a pre-release): plain tuple order is semver
+# precedence (a release outranks its pre-releases; numeric identifiers rank below alphanumeric ones; a shorter
+# identifier list ranks below a longer one with the same prefix).
+SemverKey = tuple[int, int, int, tuple[int, tuple[tuple[int, int, str], ...]]]
+
+
+def _semver_key(version: str) -> SemverKey | None:
+    """Sort key of a semver 2.0.0 version string, or None when it is not valid semver (no "v" prefix, no padding)."""
+    match = _SEMVER.fullmatch(version)
+    if match is None:
+        return None
+    pre = match.group(4)
+    pre_key: tuple[int, tuple[tuple[int, int, str], ...]]
+    if pre is None:
+        pre_key = (1, ())
+    else:
+        pre_key = (0, tuple((0, int(ident), "") if ident.isdigit() else (1, 0, ident) for ident in pre.split(".")))
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)), pre_key)
+
+
+def _is_prerelease(key: SemverKey) -> bool:
+    return key[3][0] == 0
+
+
+def _git_run(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    """Run a local git command; None when it cannot be run or times out (the caller must fail closed).
+
+    WHY encoding="utf-8" and ValueError (TRDD-1J20UUBT 5a): the working-tree reads of plugin.json use utf-8, so the
+    pushed-commit read must decode the same way, not by the locale. A UnicodeDecodeError is a ValueError raised
+    inside subprocess.run; it must become None (fail closed), never a traceback out of the hook.
     """
-    kind, _local_sha, _remote_sha, name = push
-    if kind == "tag":
-        return True
-    if name in ("main", "master"):
-        return True
-    return default_branch is not None and name == default_branch
+    try:
+        return subprocess.run(
+            ["git", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
-def _secret_scan_base(
-    repo_root: Path, remote_sha: str, default_branch: str | None
-) -> str | None:
-    """The commit to start the secret scan from — scan ONLY the new commits.
+def _pushed_plugin_identity(repo_root: Path, sha: str) -> tuple[str | None, str | None] | None:
+    """(name, version) of .claude-plugin/plugin.json as committed at the pushed ``sha``; None when unreadable.
 
-    For an existing remote branch that is the remote's current tip (remote_sha).
-    For a brand-new branch (remote side all-zeros) fall back to the default
-    branch tip so already-pushed history is not re-scanned. If neither resolves,
-    return None (scan the whole branch — a fresh repo has no inherited history to
-    false-positive on).
+    TRDD-1J20UUBT 5a. ``^{commit}`` peels an annotated tag: the sha on a tag line of the push is the TAG OBJECT.
+    No `--end-of-options` on `git show`, for the reason given in _bump_problem: sha is full lowercase hex (checked
+    here), so it is no option. None on a failed run, invalid JSON or non-object JSON; a name or version that is
+    missing or not a string comes back as None in its slot.
     """
-    if remote_sha and remote_sha != ZERO_SHA:
-        return remote_sha
-    if default_branch:
-        for ref in (f"origin/{default_branch}", default_branch):
-            try:
-                r = subprocess.run(
-                    ["git", "rev-parse", "--verify", "--quiet", ref],
-                    capture_output=True,
-                    text=True,
-                    cwd=str(repo_root),
-                    timeout=10,
-                )
-            except (OSError, subprocess.SubprocessError):
-                continue
-            if r.returncode == 0 and r.stdout.strip():
-                return r.stdout.strip()
+    if not _HEX_SHA.fullmatch(sha):
+        return None
+    shown = _git_run(repo_root, ["show", f"{sha}^{{commit}}:.claude-plugin/plugin.json"])
+    if shown is None or shown.returncode != 0:
+        return None
+    try:
+        data = json.loads(shown.stdout)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    name = data.get("name")
+    version = data.get("version")
+    return (name if isinstance(name, str) else None, version if isinstance(version, str) else None)
+
+
+def _remote_release_tags(repo_root: Path, remote: str) -> list[tuple[str, SemverKey]] | None:
+    """The v<semver> release tags the REMOTE itself reports (name, key), or None when it cannot be read.
+
+    Same non-interactive policy as _ls_remote_default_branch (stdin /dev/null, no terminal prompt, ssh
+    BatchMode unless the user configured their own ssh command, detached session), bounded to 30 s. A failure
+    is None, never an empty list: "no tags" must come from a remote that answered.
+    """
+    if not remote or remote == "<unknown>" or remote.startswith("-"):
+        return None
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    if not env.get("GIT_SSH_COMMAND") and not env.get("GIT_SSH"):
+        cfg = _git_run(repo_root, ["config", "--get", "core.sshCommand"])
+        if cfg is None:
+            return None
+        if not cfg.stdout.strip():
+            env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=5"
+    try:
+        r = subprocess.run(
+            ["git", "ls-remote", "--tags", "--refs", "--end-of-options", remote, "refs/tags/v*"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            env=env,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    tags: list[tuple[str, SemverKey]] = []
+    for line in r.stdout.splitlines():
+        _sha, _tab, refname = line.partition("\t")
+        if not refname.startswith("refs/tags/v"):
+            continue
+        name = refname[len("refs/tags/") :]
+        key = _semver_key(name[1:])
+        if key is not None:
+            tags.append((name, key))
+    return tags
+
+
+# A bump problem: (headline, detail lines). None means the check passed.
+BumpProblem = tuple[str, list[str]]
+
+
+def _bump_problem(
+    repo_root: Path, remote: str, branch: str, remote_sha: str, local_version: str, local_key: SemverKey
+) -> BumpProblem | None:
+    """Strict bump check against the remote branch counterpart: the remote tip named on the stdin line.
+
+    WHY the stdin sha and not a tracking ref (TRDD-1J20UUBT F4): the sha is the remote current value advertised at
+    push time, so it is never stale and needs no network call; a tracking ref can lag behind the remote or be
+    absent. Every failure to read the counterpart BLOCKS (F3): an unreadable remote version is never a first push.
+    """
+    # WHY _display_target (TRDD-XFDWU3M6): this label is printed; a remote name can hold any text, so only a plain
+    # configured name is shown. The git calls below use the raw values.
+    ref = f"{_display_target(remote)}/{branch}"
+    if not _HEX_SHA.fullmatch(remote_sha):
+        return (f"the remote tip of {ref} is not a full object id", [f"Tip on the push line: {remote_sha!r}"])
+    known = _git_run(repo_root, ["cat-file", "-e", "--end-of-options", f"{remote_sha}^{{commit}}"])
+    if known is None or known.returncode != 0:
+        return (
+            f"the remote tip of {ref} ({remote_sha[:12]}) is not in this clone",
+            [f"Run: git fetch {_display_target(remote)}", "Then run the release again."],
+        )
+    # No `--end-of-options` on `git show`: on a git that lacks it every show would fail, and every release would
+    # block as "no readable plugin.json". remote_sha is full lowercase hex (checked above), so it is no option.
+    shown = _git_run(repo_root, ["show", f"{remote_sha}:.claude-plugin/plugin.json"])
+    # Blocks on purpose: a remote branch existing WITHOUT .claude-plugin/plugin.json is not a first push (CPV own
+    # repo always carries one), so it is never waved through as "no remote version".
+    no_plugin = (
+        f"{ref} has no readable .claude-plugin/plugin.json at its tip",
+        ["A release branch always carries one."],
+    )
+    if shown is None or shown.returncode != 0:
+        return no_plugin
+    try:
+        data = json.loads(shown.stdout)
+    except ValueError:
+        return no_plugin
+    remote_version = data.get("version") if isinstance(data, dict) else None
+    remote_key = _semver_key(remote_version) if isinstance(remote_version, str) else None
+    if remote_version is None or remote_key is None:
+        return (f"the version of {ref} is not valid semver", [f"{ref}: {remote_version!r}"])
+    if local_key > remote_key:
+        cprint(f"{GREEN}Version bump OK: {remote_version} → {local_version} (via {ref}){NC}")
+        return None
+    return (
+        "Version not bumped!",
+        [
+            f"Local: {local_version}  {ref}: {remote_version}",
+            # WHY explicit: a resumed/re-run publish that adds a NEW commit while the version equals the
+            # already-released one is refused (fail closed); a LOWER version is a downgrade.
+            "A new commit on an already-released version is refused: bump the version again."
+            if local_key == remote_key
+            else "A LOWER version than the remote is a downgrade, refused: bump the version again.",
+        ],
+    )
+
+
+def _first_push_problem(
+    repo_root: Path,
+    remote: str,
+    url: str,
+    branch: str,
+    local_version: str,
+    local_key: SemverKey,
+) -> BumpProblem | None:
+    """Bump check for a NEW remote branch (remote sha all zeros): compare with the release tags the remote reports.
+
+    WHY (TRDD-1J20UUBT F3): a new branch has no counterpart, and "nothing to compare with" used to pass. Now the
+    version must beat the highest release tag of its MAJOR.MINOR line, or (a new line) the highest release tag
+    overall, pre-releases excluded; a version equal to any tag blocks. Only a remote that answered with NO
+    v<semver> tag is a first release; an unreadable remote blocks.
+    WHY no tag of THIS push is excluded: ls-remote reads the remote BEFORE the push lands, so a new release tag of
+    this push is not in the list. A tag that IS in the list is already on the remote: that version is released,
+    and excluding a re-sent (forced) copy of it would let the released version through.
+    WHY the push URL: git hands the hook the URL it pushes to ($2). ls-remote of the remote NAME reads
+    remote.<name>.url, which can differ from remote.<name>.pushurl; the tags must come from the push target.
+    """
+    # WHY _display_target (TRDD-XFDWU3M6): printed labels show only a plain configured remote name.
+    shown = _display_target(remote)
+    ref = f"{shown}/{branch}"
+    # WHY the url only, no fallback to the remote name (TRDD-1J20UUBT): the name reads the FETCH url, which can
+    # differ from the push target (same rule as _secret_scan_base). With no push url ("" or "<unknown>")
+    # _remote_release_tags returns None and the first push blocks as "cannot read the remote tags".
+    tags = _remote_release_tags(repo_root, url)
+    if tags is None:
+        return (
+            "cannot read the remote tags",
+            [
+                f"git ls-remote --tags on the push URL of {shown} failed: "
+                "fetch or retry, a new branch is never judged blind."
+            ],
+        )
+    prior = tags
+    for name, key in prior:
+        if key == local_key:
+            return (
+                "Version not bumped!",
+                [
+                    f"Local: {local_version}  remote tag {name}: same version",
+                    "A released version is refused: bump the version again.",
+                ],
+            )
+    same_line = [(name, key) for name, key in prior if key[:2] == local_key[:2]]
+    if same_line:
+        scope, scope_name = same_line, f"the {local_key[0]}.{local_key[1]} line"
+    else:
+        scope, scope_name = [(n, k) for n, k in prior if not _is_prerelease(k)], "all release tags"
+    if not scope:
+        cprint(
+            f"{GREEN}Version: {local_version} (new branch {ref}; the remote has no release tag: treated as a first release){NC}"
+        )
+        return None
+    top_name, top_key = max(scope, key=lambda item: item[1])
+    if local_key <= top_key:
+        return (
+            "Version not bumped!",
+            [
+                f"Local: {local_version}  highest remote tag of {scope_name}: {top_name}",
+                "A new branch must carry a version above the released ones: bump the version again.",
+            ],
+        )
+    cprint(f"{GREEN}Version bump OK: {top_name} → {local_version} (new branch {ref}, vs {scope_name}){NC}")
     return None
 
 
 def _run_feature_secret_gate(
     repo_root: Path,
-    feature_refs: list[tuple[str, str, str, str]],
+    feature_refs: list[Push],
     default_branch: str | None,
+    remote: str,
+    url: str,
+    feature: bool = True,
 ) -> int:
-    """Secret-scan the commits being pushed to feature branches.
+    """Secret-scan the commits being pushed (feature branches, or release-gated unclassified refs).
 
     A feature-branch push does NOT require publish.py ancestry (that release
     gate is for the default branch and tags) — but it MUST NOT leak a secret, so
     every pushed commit range is scanned with trufflehog. Fail-closed: if
     trufflehog is not installed the push is BLOCKED (an unscanned push is never
-    silently allowed). Returns 0 to allow, non-zero to block.
+    silently allowed). Returns 0 to allow, non-zero to block. With
+    ``feature=False`` the refs go on to the release gate afterwards, so this is
+    only the scan step.
     """
+    what = "Feature-branch push" if feature else "Release-gated push (unclassified ref)"
     cprint(f"{BLUE}========================================{NC}")
-    cprint(f"{BLUE}  Feature-branch push — secret scan{NC}")
+    cprint(f"{BLUE}  {what} — secret scan{NC}")
     cprint(f"{BLUE}========================================{NC}")
     if shutil.which("trufflehog") is None:
         cprint(f"{RED}========================================{NC}")
@@ -343,15 +1074,45 @@ def _run_feature_secret_gate(
         cprint(f"{RED}  (or push through scripts/publish.py){NC}")
         cprint(f"{RED}========================================{NC}")
         return 1
-    for _kind, _local_sha, remote_sha, name in feature_refs:
-        base = _secret_scan_base(repo_root, remote_sha, default_branch)
-        cmd = ["trufflehog", "git", f"file://{repo_root}", "--branch", name]
+    for _kind, local_sha, remote_sha, name, local_name in feature_refs:
+        base = _secret_scan_base(repo_root, remote_sha, default_branch, remote, url)
+        # FAIL CLOSED on an unscannable ref (issue #213: trufflehog given a ref that
+        # does not resolve scans 0 bytes and exits 0, i.e. "clean"). trufflehog is
+        # always handed a BRANCH NAME (SHA-as---branch is unpinned behaviour), so
+        # every scanned line needs a label branch: the line's own local branch, or
+        # for a detached/`sha:ref` line a local branch whose tip IS the pushed sha.
+        # `refs/heads/<label>` must resolve to exactly the pushed sha. Never fall
+        # back to scanning some other branch.
+        label = local_name
+        problem: str | None = None
+        if not label:
+            label, problem = _branch_at_sha(repo_root, local_sha)
+        if problem is None:
+            problem = _branch_tip_problem(repo_root, label, local_sha)
+        if problem is not None:
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: cannot secret-scan '{name}': {problem}{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
+        cmd = ["trufflehog", "git", f"file://{repo_root}", "--branch", label]
         if base:
             cmd += ["--since-commit", base]
         cmd += ["--no-update", "--fail"]
-        cprint(f"{BLUE}Scanning '{name}'...{NC}")
+        # TRDD-XFDWU3M6: {remote} may be a url on a push by URL; print the name or "<url hidden>" only.
+        cprint(f"{BLUE}Scanning '{label}' -> {_display_target(remote)}/{name}...{NC}")
         try:
-            result = subprocess.run(cmd, cwd=str(repo_root), timeout=300)
+            # WHY safe (UBS taint warning on this call). Validations actually in place:
+            # (1) argv is a LIST, no shell; (2) every sha read from stdin, local and remote,
+            # must be full lowercase hex or the line is "other" and fails closed here;
+            # (3) `label` is a local branch whose `refs/heads/<label>` was rev-parsed
+            # (--end-of-options) and equals the pushed sha (_branch_tip_problem), or one found
+            # by for-each-ref at that hex sha; (4) the `--since-commit` base passes
+            # _HEX_SHA fullmatch and `cat-file -e` in _secret_scan_base, else it is dropped
+            # (whole branch scanned, never skipped); (5) the default branch it can derive
+            # from passed `git check-ref-format refs/heads/<name>` with no leading "-"
+            # (_valid_branch_name), else the default is unknown. Owner rule 2026-11-29
+            # "Marker after fixes".
+            result = subprocess.run(cmd, cwd=str(repo_root), timeout=300)  # ubs:ignore
         except (OSError, subprocess.SubprocessError) as exc:
             # FAIL-CLOSED: a scan that could not run has NOT proven the branch
             # clean, so it must never let the push through.
@@ -363,9 +1124,12 @@ def _run_feature_secret_gate(
             cprint(f"{RED}  Remove the secret(s) before pushing.{NC}")
             cprint(f"{RED}========================================{NC}")
             return 1
-    cprint(f"{GREEN}========================================{NC}")
-    cprint(f"{GREEN}  Secret scan clean — feature push allowed.{NC}")
-    cprint(f"{GREEN}========================================{NC}")
+    if feature:
+        cprint(f"{GREEN}========================================{NC}")
+        cprint(f"{GREEN}  Secret scan clean — feature push allowed.{NC}")
+        cprint(f"{GREEN}========================================{NC}")
+    else:
+        cprint(f"{GREEN}Secret scan clean (release gate continues).{NC}")
     return 0
 
 
@@ -375,33 +1139,133 @@ def _run_feature_secret_gate(
 
 
 def main() -> int:
+    # Read stdin ONCE and FIRST: each line is LOCAL_REF LOCAL_SHA REMOTE_REF
+    # REMOTE_SHA. Every subprocess below is started after this, so no child (a git
+    # call inheriting our stdin) can consume the ref lines before we read them.
+    stdin_lines = sys.stdin.read().strip().splitlines()
+
     repo_root = get_repo_root()
 
     # The git pre-push hook receives REMOTE and URL as positional args
     remote = sys.argv[1] if len(sys.argv) > 1 else "<unknown>"
     url = sys.argv[2] if len(sys.argv) > 2 else "<unknown>"
+    # A push by URL passes the URL as $1. Map it to the configured remote whose
+    # url/pushurl equals $2 so the default branch, the scan base and the version
+    # refs are resolved for THAT remote. No match -> remote_configured False.
+    configured = _configured_remote_name(repo_root, remote, url)
+    remote_configured = configured is not None
+    if configured is not None:
+        remote = configured
 
-    # Read stdin ONCE: each line is LOCAL_REF LOCAL_SHA REMOTE_REF REMOTE_SHA.
-    stdin_lines = sys.stdin.read().strip().splitlines()
-
-    # Classify the refs being pushed into typed tuples, skipping deletions
-    # (local side is the all-zeros SHA — nothing to gate or scan).
-    pushes: list[tuple[str, str, str, str]] = []  # (kind, local_sha, remote_sha, name)
+    # Classify the refs being pushed into typed tuples. Deletion lines (local side
+    # is the all-zeros SHA) carry nothing to scan; they are collected and only a
+    # deletion of a release ref joins the push (below, once the default branch is known).
+    deletions: list[tuple[str, str]] = []  # (remote ref, remote sha)
+    pushes: list[Push] = []
     for line in stdin_lines:
         parts = line.split()
         if len(parts) < 4:
             continue
-        local_ref, local_sha, _remote_ref, remote_sha = parts[:4]
-        if local_sha == ZERO_SHA:
+        local_ref, local_sha, remote_ref, remote_sha = parts[:4]
+        if _is_zero_sha(local_sha):
+            deletions.append((remote_ref, remote_sha))
             continue
-        if local_ref.startswith("refs/tags/"):
-            pushes.append(("tag", local_sha, remote_sha, local_ref[len("refs/tags/") :]))
-        elif local_ref.startswith("refs/heads/"):
-            pushes.append(("branch", local_sha, remote_sha, local_ref[len("refs/heads/") :]))
+        # Every sha read from stdin is validated before ANY use (comparisons, git
+        # calls, the scanner): git only ever sends full lowercase hex ids. A line with
+        # a malformed sha is unclassifiable, never skipped -> "other" -> it is scanned
+        # (which fails closed on a bad sha) and takes the release gate.
+        if not (_HEX_SHA.fullmatch(local_sha) and _HEX_SHA.fullmatch(remote_sha)):
+            pushes.append(("other", local_sha, remote_sha, remote_ref, ""))
+            continue
+        # WHY the REMOTE ref decides the class: `git push origin feat:master`
+        # arrives as `refs/heads/feat <sha> refs/heads/master <zero>`. Classifying
+        # by the LOCAL name made that a "feature" push (secret scan only) while the
+        # remote's master was updated, skipping the release gate and the version
+        # gate -- a bypass of the gate this hook exists to enforce. What matters is
+        # which ref on the remote is being changed.
+        if local_ref.startswith("refs/heads/"):
+            local_branch = local_ref[len("refs/heads/") :]
+        elif local_ref == "HEAD":
+            # `git push <remote> HEAD` / `HEAD:<ref>` hands the hook the literal word
+            # HEAD (publish.py pushes `HEAD <tag>`). Judge the commit actually
+            # pushed: HEAD counts as its branch only when that branch's tip IS
+            # local_sha; detached or moved HEAD stays "" -> "other" -> release gate.
+            local_branch = _head_branch_for_sha(repo_root, local_sha)
+        else:
+            local_branch = ""
+        if remote_ref.startswith("refs/tags/"):
+            pushes.append(("tag", local_sha, remote_sha, remote_ref[len("refs/tags/") :], local_branch))
+        elif remote_ref.startswith("refs/heads/") and local_branch:
+            pushes.append(("branch", local_sha, remote_sha, remote_ref[len("refs/heads/") :], local_branch))
+        else:
+            # Not a plain branch->branch or ->tag update (e.g. `HEAD:master`, a sha,
+            # refs/for/*, refs/notes/*): cannot be shown to be a feature push, so it
+            # is NEVER dropped (a dropped line next to a feature line let the whole
+            # push through as a feature push) -- it takes the release gate.
+            pushes.append(("other", local_sha, remote_sha, remote_ref, local_branch))
 
-    default_branch = _resolve_default_branch(repo_root)
+    default_branch = _resolve_default_branch(repo_root, remote, url)
+
+    # Deleting a RELEASE ref is a release operation: `git push origin feat :master`
+    # (a feature line plus the deletion of master) must not be classed feature-only
+    # just because deletion lines carry nothing to scan. A deletion of a tag, of
+    # main/master, or of the resolved default branch joins the release path (it is
+    # never scanned: there is no commit to scan). A deletion of any OTHER branch is
+    # not added to the pushes: next to a feature line the push stays a feature push;
+    # a deletion-only push has no parsed ref, so it takes the release gate (as an empty
+    # push, as before). With the default branch UNKNOWN, any branch could be the one
+    # that is released, so ANY branch deletion takes the release path.
+    # A deletion is excluded from the tag-name check and from the strict-bump check.
+    for deleted_ref, deleted_remote_sha in deletions:
+        deleted_branch = deleted_ref[len("refs/heads/") :] if deleted_ref.startswith("refs/heads/") else ""
+        if deleted_ref.startswith("refs/tags/") or (
+            deleted_branch
+            and (deleted_branch in ("main", "master") or deleted_branch == default_branch or default_branch is None)
+        ):
+            pushes.append(("delete", ZERO_SHA, deleted_remote_sha, deleted_ref, ""))
+    unknown_default_refs = [
+        pp for pp in pushes if default_branch is None and pp[0] == "branch" and pp[3] not in ("main", "master")
+    ]
+    if unknown_default_refs:
+        # WHY conservative: with the remote's default branch unknown, any branch
+        # could be the one that is released, so every branch push is release-gated.
+        if _local_head_trusted(repo_root, remote, url):
+            cprint(
+                # TRDD-XFDWU3M6: the remote may be a url (push by URL): print _display_target, never the url.
+                f"{YELLOW}Default branch of '{_display_target(remote)}' is unknown (no refs/remotes/{_display_target(remote)}/HEAD and the "
+                f"remote is unreachable): gating this branch push as a RELEASE push.{NC}"
+            )
+            cprint(f"{YELLOW}Run: git remote set-head {_display_target(remote)} --auto{NC}")
+        else:
+            # TRDD-Y0Z9RUCU: here the local HEAD is not trusted (the push url differs from the fetch url, or none was
+            # given), so `git remote set-head` would not help: say what failed and how to go on. No url is printed.
+            cprint(
+                f"{YELLOW}Default branch of '{_display_target(remote)}' is unknown (the push url could not be asked, or "
+                f"named no valid default branch: no network, an ssh key that needs a passphrase in batch mode, or no "
+                f"push url was given): gating this branch push as a RELEASE push.{NC}"
+            )
+            cprint(f"{YELLOW}Push through scripts/publish.py, or retry when the push url answers.{NC}")
+    # The release path below does not secret-scan, so scan here every ref that is
+    # release-gated only because its class is unknown (unknown default branch, or
+    # an unclassifiable "other" ref): such a push must not skip the scan a feature
+    # push gets. A failed scan blocks. Each ref is scanned by a verified branch NAME
+    # (see _run_feature_secret_gate), never a bare SHA.
+    scan_only_refs = unknown_default_refs + [pp for pp in pushes if pp[0] == "other"]
+    if scan_only_refs:
+        scan_exit = _run_feature_secret_gate(repo_root, scan_only_refs, default_branch, remote, url, feature=False)
+        if scan_exit != 0:
+            return scan_exit
     release_refs = [pp for pp in pushes if _ref_is_release(pp, default_branch)]
     feature_refs = [pp for pp in pushes if not _ref_is_release(pp, default_branch)]
+
+    # A push that mixes release refs with feature refs (`git push origin master feat`)
+    # takes the release gate, which does not secret-scan: scan the feature refs here
+    # first, or the feature commits would ride the release gate unscanned. A failed
+    # scan blocks. (Release-gated "other"/unknown-default refs were scanned above.)
+    if feature_refs and release_refs:
+        mixed_exit = _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, url, feature=False)
+        if mixed_exit != 0:
+            return mixed_exit
 
     # ── Feature-branch-only push (issue #169): NO publish.py ancestry required.
     #    Fleets / reviewers / CI must be able to share a feature branch. Allowed
@@ -409,7 +1273,7 @@ def main() -> int:
     #    (default branch or tag) — or an empty/unparseable push — falls through
     #    to the full release gate below.
     if feature_refs and not release_refs:
-        return _run_feature_secret_gate(repo_root, feature_refs, default_branch)
+        return _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, url)
 
     # ── Release path: default branch and/or tags (or nothing parsed). ──
     # Pipeline enforcement: only publish.py may push. Uses PROCESS ANCESTRY,
@@ -427,22 +1291,39 @@ def main() -> int:
         cprint(f"{RED}========================================{NC}")
         return 1
 
+    # A release push must name a CONFIGURED remote. Git passes the URL as $1 when
+    # the user pushes by URL; the gates below compare against refs/remotes/<name>/*,
+    # which a bare URL does not have, so a by-URL release push would be judged
+    # against nothing (the "first push" branch of the bump check). publish.py
+    # pushes by remote name.
+    if not remote_configured:
+        cprint(f"{RED}========================================{NC}")
+        cprint(f"{RED}  BLOCKED: release push to a URL that matches no configured remote{NC}")
+        # TRDD-XFDWU3M6: the url ($1/$2) can carry credentials: it is never printed, not even rendered.
+        cprint(f"{RED}  (target: {_display_target(remote)}).{NC}")
+        cprint(f"{RED}  Push by remote NAME (git push <remote> ...), where <remote> has{NC}")
+        cprint(f"{RED}  remote.<remote>.url or remote.<remote>.pushurl equal to that URL.{NC}")
+        cprint(f"{RED}========================================{NC}")
+        return 1
+
     cprint(f"{BLUE}========================================{NC}")
     cprint(f"{BLUE}  Pre-push Full Plugin Validation{NC}")
     cprint(f"{BLUE}========================================{NC}")
     cprint("")
 
-    cprint(f"{BLUE}Pushing to:{NC} {remote} ({url})")
+    # TRDD-XFDWU3M6: name only; the push url ($2) can carry credentials and is never printed.
+    cprint(f"{BLUE}Pushing to:{NC} {_display_target(remote)}")
     cprint("")
 
     # Names of the refs on the release path, for the version-bump section below.
-    branch_refs: list[str] = [name for kind, _l, _r, name in pushes if kind == "branch"]
-    tag_refs: list[str] = [name for kind, _l, _r, name in pushes if kind == "tag"]
+    # Any non-tag remote ref (branch OR an unclassifiable one) counts as a branch
+    # push here, so a tag-only fast path can never swallow a non-tag line.
+    branch_refs: list[str] = [name for kind, _l, _r, name, _ln in pushes if kind not in ("tag", "delete")]
+    tag_refs: list[str] = [name for kind, _l, _r, name, _ln in pushes if kind == "tag"]
 
-    tag_only_push = bool(tag_refs) and not branch_refs
-    if tag_only_push:
+    if tag_refs:
         cprint(f"{BLUE}Tag push detected: {', '.join(tag_refs)}{NC}")
-    elif branch_refs:
+    if branch_refs:
         cprint(f"{BLUE}Branch push detected: {', '.join(branch_refs)}{NC}")
 
     # Full validation ALWAYS runs. No bypass based on file patterns or ref type.
@@ -450,99 +1331,123 @@ def main() -> int:
 
     # --- Version bump enforcement ---
     # Block push if local version is not greater than remote version.
-    # For tag-only pushes, verify that the tag name matches the local version
-    # (publish.py pushes the branch first, then the tag; at tag-push time the
-    # remote master is already at the new version, so the "strictly greater"
-    # rule would fail. Instead, verify tag name == local version).
+    # For tag pushes, verify that every tag names the local version
+    # (publish.py pushes the branch and its tags in ONE atomic push; the
+    # branch line takes the strict-bump check, each tag line the name check).
     cprint(f"{BLUE}Checking version bump...{NC}")
 
     local_version = extract_version(repo_root / ".claude-plugin" / "plugin.json")
-    if local_version:
-        if tag_only_push:
-            # For tag pushes: every pushed tag must name THIS version. A release
-            # legitimately pushes TWO tags:
-            #   v<version>                  — the human-facing release tag
-            #   <plugin-name>--v<version>   — the DEPENDENCY-RESOLUTION tag that
-            #                                 Claude Code resolves a
-            #                                 version-constrained dependency
-            #                                 against (it IGNORES the plain tag).
-            # Both are pushed in one atomic push, so the guard must accept both.
-            # It stays strict: a tag naming any OTHER version, or any other shape,
-            # is still blocked — this widens the allowlist, it does not disable it.
-            expected_tag = f"v{local_version}"
-            allowed = {expected_tag}
-            plugin_name = extract_name(repo_root / ".claude-plugin" / "plugin.json")
-            if plugin_name:
-                allowed.add(f"{plugin_name}--v{local_version}")
-            mismatched = [t for t in tag_refs if t not in allowed]
-            if mismatched:
-                cprint(f"{RED}========================================{NC}")
-                cprint(f"{RED}  BLOCKED: Tag name does not match plugin version!{NC}")
-                cprint(f"{RED}  Pushed tag(s): {', '.join(mismatched)}{NC}")
-                cprint(f"{RED}  Expected one of: {', '.join(sorted(allowed))}{NC}")
-                cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
-                cprint(f"{RED}========================================{NC}")
-                return 1
-            cprint(f"{GREEN}Tag(s) match local version: {', '.join(sorted(tag_refs))}{NC}")
+    # WHY this blocks (TRDD-1J20UUBT F1, F5): a missing, unreadable or non-semver local version used to print
+    # "skipping version check" and carry on, so removing the field disarmed the release gate. No usable version,
+    # no release.
+    local_key = _semver_key(local_version) if isinstance(local_version, str) else None
+    if local_key is None or not isinstance(local_version, str):
+        cprint(f"{RED}========================================{NC}")
+        if local_version is None:
+            cprint(f"{RED}  BLOCKED: local plugin.json version is missing or unreadable{NC}")
         else:
-            # For branch pushes: local version must be strictly greater than remote.
-            # Resolve origin/HEAD dynamically so this works on main OR master
-            # default branches (audit finding v2.12.27 MAJOR #5).
-            candidate_refs: list[str] = []
-            try:
-                sym = subprocess.run(
-                    ["git", "symbolic-ref", "refs/remotes/origin/HEAD"],
-                    capture_output=True,
-                    text=True,
-                    cwd=str(repo_root),
-                    timeout=10,
-                )
-                if sym.returncode == 0 and sym.stdout.strip():
-                    branch = sym.stdout.strip().split("/")[-1]
-                    candidate_refs.append(f"origin/{branch}")
-            except (OSError, subprocess.SubprocessError):
-                pass
-            for fallback in ("origin/main", "origin/master"):
-                if fallback not in candidate_refs:
-                    candidate_refs.append(fallback)
+            cprint(f"{RED}  BLOCKED: local plugin.json version is not valid semver: {local_version!r}{NC}")
+        cprint(f"{RED}  Expected MAJOR.MINOR.PATCH with an optional -PRERELEASE.{NC}")
+        cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+        cprint(f"{RED}========================================{NC}")
+        return 1
 
-            remote_version: str | None = None
-            matched_ref: str | None = None
-            for ref in candidate_refs:
-                try:
-                    remote_result = subprocess.run(
-                        ["git", "show", f"{ref}:.claude-plugin/plugin.json"],
-                        capture_output=True,
-                        text=True,
-                        cwd=str(repo_root),
-                        timeout=10,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    continue
-                if remote_result.returncode == 0 and remote_result.stdout:
-                    try:
-                        rv = json.loads(remote_result.stdout).get("version")
-                        if isinstance(rv, str):
-                            remote_version = rv
-                            matched_ref = ref
-                            break
-                    except json.JSONDecodeError:
-                        continue
+    # WHY (TRDD-1J20UUBT 5a): the version above, and the name read here, come from the WORKING-TREE plugin.json, but
+    # what is pushed is the COMMITS: an uncommitted bump would clear the bump check for commits that still carry
+    # the old version, and a tag on an older commit named after the working-tree version would clear the tag-name
+    # check. So every ref the checks below act on (each tag; each branch the bump loop compares) must hold, at its
+    # pushed commit, the same name and version as the working tree. Not read: deletions (nothing is pushed),
+    # feature refs (not in release_refs) and "other" refs outside refs/heads/ (refs/notes, refs/for). publish.py
+    # keeps the two equal (clean tree, it pushes HEAD); this holds the hook on its own. Tightening only.
+    plugin_name = extract_name(repo_root / ".claude-plugin" / "plugin.json")
+    for ref_kind, ref_local_sha, _ref_remote_sha, ref_name, _ref_local_branch in release_refs:
+        if ref_kind == "tag":
+            ref_label = f"refs/tags/{ref_name}"
+        elif ref_kind == "branch":
+            ref_label = f"refs/heads/{ref_name}"
+        elif ref_kind == "other" and ref_name.startswith("refs/heads/"):
+            ref_label = ref_name
+        else:
+            continue
+        pushed_identity = _pushed_plugin_identity(repo_root, ref_local_sha)
+        # the stdin sha of an annotated tag line is the TAG OBJECT, not the commit it points at
+        sha_what = "tag object or commit " if ref_kind == "tag" else ""
+        if (
+            pushed_identity is not None
+            and None not in pushed_identity
+            and pushed_identity == (plugin_name, local_version)
+        ):
+            continue
+        cprint(f"{RED}========================================{NC}")
+        cprint(
+            f"{RED}  BLOCKED: {ref_label} at {sha_what}{ref_local_sha[:12]} does not match the working-tree plugin identity{NC}"
+        )
+        if pushed_identity is None:
+            cprint(f"{RED}  The pushed commit has no readable .claude-plugin/plugin.json object.{NC}")
+            cprint(f"{RED}  Pushed:       unreadable{NC}")
+        else:
+            cprint(f"{RED}  Pushed:       name {pushed_identity[0]!r}  version {pushed_identity[1]!r}{NC}")
+        cprint(f"{RED}  Working tree: name {plugin_name!r}  version {local_version!r}{NC}")
+        cprint(f"{RED}  Commit the version bump and tag that commit before pushing.{NC}")
+        cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+        cprint(f"{RED}========================================{NC}")
+        return 1
 
-            if remote_version is None:
-                # No remote plugin.json on any candidate branch — first push.
-                cprint(f"{GREEN}Version: {local_version} (first push, no remote plugin.json){NC}")
-            elif local_version == remote_version:
-                cprint(f"{RED}========================================{NC}")
-                cprint(f"{RED}  BLOCKED: Version not bumped!{NC}")
-                cprint(f"{RED}  Local: {local_version}  {matched_ref}: {remote_version}{NC}")
-                cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
-                cprint(f"{RED}========================================{NC}")
-                return 1
-            else:
-                cprint(f"{GREEN}Version bump OK: {remote_version} → {local_version} (via {matched_ref}){NC}")
-    else:
-        cprint(f"{YELLOW}No local version found — skipping version check{NC}")
+    # WHY two independent `if`s (not if/else): publish.py real push is ONE
+    # atomic `git push --atomic <remote> HEAD <tag>...`, i.e. a branch line AND
+    # tag lines together. A push that carries tags must never skip the
+    # tag-name check because a branch line is present, and a push that carries a
+    # branch must never skip the strict-bump check because a tag line is present.
+    if tag_refs:
+        # For tag pushes: every pushed tag must name THIS version. A release
+        # legitimately pushes TWO tags:
+        #   v<version>                  — the human-facing release tag
+        #   <plugin-name>--v<version>   — the DEPENDENCY-RESOLUTION tag that
+        #                                 Claude Code resolves a
+        #                                 version-constrained dependency
+        #                                 against (it IGNORES the plain tag).
+        # Both are pushed in one atomic push, so the guard must accept both.
+        # It stays strict: a tag naming any OTHER version, or any other shape,
+        # is still blocked — this widens the allowlist, it does not disable it.
+        expected_tag = f"v{local_version}"
+        allowed = {expected_tag}
+        if plugin_name:
+            allowed.add(f"{plugin_name}--v{local_version}")
+        mismatched = [t for t in tag_refs if t not in allowed]
+        if mismatched:
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: Tag name does not match plugin version!{NC}")
+            cprint(f"{RED}  Pushed tag(s): {', '.join(mismatched)}{NC}")
+            cprint(f"{RED}  Expected one of: {', '.join(sorted(allowed))}{NC}")
+            cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
+        cprint(f"{GREEN}Tag(s) match local version: {', '.join(sorted(tag_refs))}{NC}")
+    # Strict bump, per RELEASE ref (default branch, main/master, unclassifiable heads refs), not per pushed
+    # branch: a feature ref riding in a mixed push has no release counterpart to compare with. The counterpart
+    # comes from the remote sha on the stdin line (see _bump_problem), never from a tracking ref or the default
+    # branch (F4). A "other" ref outside refs/heads/ (refs/for/*, refs/notes/*) gets no version comparison, as before.
+    for ref_kind, _ref_local_sha, ref_remote_sha, ref_name, _ref_local_branch in release_refs:
+        if ref_kind == "branch":
+            branch_name = ref_name
+        elif ref_kind == "other" and ref_name.startswith("refs/heads/"):
+            branch_name = ref_name[len("refs/heads/") :]
+        else:
+            continue
+        problem = (
+            _first_push_problem(repo_root, remote, url, branch_name, local_version, local_key)
+            if _is_zero_sha(ref_remote_sha)
+            else _bump_problem(repo_root, remote, branch_name, ref_remote_sha, local_version, local_key)
+        )
+        if problem is not None:
+            headline, details = problem
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: {headline}{NC}")
+            for detail in details:
+                cprint(f"{RED}  {detail}{NC}")
+            cprint(f"{RED}  Run: uv run python scripts/publish.py --patch{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
 
     cprint("")
     cprint(f"{BLUE}Running full plugin validation...{NC}")

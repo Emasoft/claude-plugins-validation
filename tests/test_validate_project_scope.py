@@ -52,6 +52,9 @@ def project(tmp_path: Path) -> Path:
     root = tmp_path / "proj"
     root.mkdir()
     _git(root, "init", "--quiet")
+    # WHY: the developer machine's GLOBAL core.hooksPath (e.g. a pre-commit secret shield)
+    # must not run in throwaway fixture repos; the repo-local default .git/hooks keeps hook tests working.
+    _git(root, "config", "core.hooksPath", str(root / ".git" / "hooks"))
     _git(root, "config", "user.email", "t@example.com")
     _git(root, "config", "user.name", "T")
     _git(root, "config", "commit.gpgsign", "false")
@@ -665,6 +668,9 @@ class TestDirectHelpers:
         repo = tmp_path / "repo"
         repo.mkdir()
         _git(repo, "init", "--quiet")
+        # WHY: the developer machine's GLOBAL core.hooksPath (e.g. a pre-commit secret shield)
+        # must not run in throwaway fixture repos; the repo-local default .git/hooks keeps hook tests working.
+        _git(repo, "config", "core.hooksPath", str(repo / ".git" / "hooks"))
         _git(repo, "config", "user.email", "t@example.com")
         _git(repo, "config", "user.name", "T")
         md = repo / "CLAUDE.md"
