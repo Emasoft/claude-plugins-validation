@@ -1,0 +1,254 @@
+{
+  "analysis_incomplete": true,
+  "dlp_redaction_incomplete": false,
+  "max_presentation_bytes": 262144,
+  "original_serialized_bytes": 266985,
+  "panic_count": 0,
+  "presentation_truncated": true,
+  "priority_findings": [
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f1.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f10.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f100.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f101.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f102.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f103.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f104.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f105.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f106.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f107.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f108.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f109.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f11.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f110.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f111.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f112.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f113.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f114.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f115.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f116.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f117.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f118.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f119.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f12.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f120.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f121.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f122.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f123.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f124.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f125.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f126.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    },
+    {
+      "description": "Content contains invisible zero-width characters that could be used to obfuscate URLs or commands",
+      "path": "large/content/f127.md",
+      "rule_id": "zero_width_chars",
+      "severity": "CRITICAL",
+      "title": "Zero-width characters detected"
+    }
+  ],
+  "priority_findings_omitted": 313,
+  "scan_analysis_incomplete": false,
+  "scanned_count": 401,
+  "schema_version": 5,
+  "skipped_count": 0,
+  "summary": {
+    "analysis_incomplete": true,
+    "dlp_redaction_incomplete": false,
+    "panic_count": 0,
+    "scan_analysis_incomplete": false,
+    "scanned_count": 401,
+    "schema_version": 5,
+    "skipped_count": 0,
+    "total_findings": 401,
+    "truncated": false,
+    "truncation_reason": null
+  },
+  "total_findings": 401,
+  "truncated": false,
+  "truncation_reason": null
+}

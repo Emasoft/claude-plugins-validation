@@ -17,6 +17,7 @@ itself is AGPL-3.0). Tests exercise:
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import subprocess
@@ -30,7 +31,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 import validate_security  # noqa: E402
-from cpv_validation_common import ValidationReport  # noqa: E402
+from cpv_validation_common import EXIT_MAJOR, EXIT_OK, ValidationReport  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -369,6 +370,153 @@ def test_check_tirith_bool_total_findings_never_warns(monkeypatch: pytest.Monkey
     # canary silent — the field is not a count.
     assert not any("UNVERIFIED" in m for m in msgs), f"canary fired on a bool total_findings: {msgs!r}"
     assert any("tirith rule_a" in m for m in msgs)
+
+
+_SCHEMA5_DIR = REPO_ROOT / "tests" / "fixtures" / "tirith_schema5"
+
+
+def _schema5(name: str) -> dict[str, Any]:
+    """Load a captured tirith 0.5.0 schema-5 payload (TRDD-CUDV1TAB, issue #288).
+
+    Fixtures are real captures with ONE edit: absolute home paths were made relative, and in large.json
+    ``large/reports_dev/`` became ``large/content/`` so the dev-scratch path filter keeps the findings.
+    ``original_serialized_bytes`` still describes the original capture, not the file on disk.
+    """
+    data: dict[str, Any] = json.loads((_SCHEMA5_DIR / name).read_text(encoding="utf-8"))
+    return data
+
+
+def _compact(data: dict[str, Any]) -> str:
+    """Serialize one line: the shim embeds the payload in a shell single-quoted printf, so no raw newlines."""
+    return json.dumps(data, separators=(",", ":"))
+
+
+def _truncation_results(report: ValidationReport) -> list[Any]:
+    """Results that name a truncated tirith scan."""
+    return [r for r in report.results if "tirith" in r.message and "truncat" in r.message.lower()]
+
+
+def test_check_tirith_truncated_payload_parses_priority_findings_and_blocks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Issue #288: a truncated schema-5 payload surfaces its priority findings AND a blocking UNVERIFIED result, never clean."""
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(_schema5("large.json")), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert any("tirith zero_width_chars" in m for m in msgs), f"priority_findings not parsed: {msgs!r}"
+    trunc = _truncation_results(report)
+    assert len(trunc) == 1, f"expected exactly one truncation finding: {msgs!r}"
+    assert trunc[0].level == "MAJOR"
+    assert "UNVERIFIED" in trunc[0].message and "313" in trunc[0].message
+    assert not any(r.level == "PASSED" and "tirith" in r.message for r in report.results)
+    # The omitted count explains the 32-vs-401 mismatch: the drift canary must not double-report it.
+    assert not any("parser may not recognise" in m for m in msgs), f"canary double-reported: {msgs!r}"
+
+
+def test_check_tirith_small_schema5_payload_has_no_truncation_finding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Control: the complete small schema-5 payload parses as before and carries no truncation finding."""
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(_schema5("small.json")), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert sum("tirith zero_width_chars" in m for m in msgs) == 1, f"small payload misparsed: {msgs!r}"
+    assert _truncation_results(report) == []
+    assert not any("UNVERIFIED" in m for m in msgs)
+
+
+def test_check_tirith_truncation_flag_blocks_even_when_nothing_was_omitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """presentation_truncated=true with priority_findings_omitted=0 and every finding present still blocks."""
+    data = _schema5("large.json")
+    data["priority_findings_omitted"] = 0
+    data["total_findings"] = len(data["priority_findings"])
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(data), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert any("tirith zero_width_chars" in m for m in msgs)
+    trunc = _truncation_results(report)
+    assert len(trunc) == 1 and trunc[0].level == "MAJOR", f"truncation flag did not block: {msgs!r}"
+    assert "UNVERIFIED" in trunc[0].message
+
+
+def test_check_tirith_truncated_payload_strict_exit_is_nonzero(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """--strict exit code (ValidationReport.exit_code_strict) is non-zero for a truncated payload, on the truncation alone."""
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(_schema5("large.json")), exit_code=1)
+    assert report.exit_code_strict() != EXIT_OK
+    # Isolate the truncation finding: downgrade every parsed finding to info so only it can block.
+    data = _schema5("large.json")
+    for item in data["priority_findings"]:
+        item["severity"] = "info"
+    report2 = _run_with_shim(monkeypatch, tmp_path / "info-only", _compact(data), exit_code=1)
+    assert report2.exit_code_strict() == EXIT_MAJOR, [(r.level, r.message) for r in report2.results]
+
+
+def test_check_tirith_count_mismatch_without_truncation_flags_keeps_canary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A plain total_findings mismatch with every truncation flag false still fires the old canary and no truncation finding."""
+    data = _schema5("small.json")
+    data["total_findings"] = 5
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(data), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert any("total_findings" in m and "UNVERIFIED" in m for m in msgs), f"canary lost: {msgs!r}"
+    assert _truncation_results(report) == []
+
+
+def test_check_tirith_priority_findings_go_through_the_gitignore_filter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """priority_findings items hit the same post-parse gitignore filter as files[].findings[]: gitignored dropped, tracked kept."""
+    plugin = tmp_path / "plugin"
+    (plugin / "ignored").mkdir(parents=True)
+    (plugin / "src").mkdir()
+    (plugin / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    items = [
+        {"path": str(plugin / "ignored" / "a.md"), "rule_id": "rule_ignored", "severity": "HIGH", "title": "t", "description": "d"},
+        {"path": str(plugin / "src" / "b.md"), "rule_id": "rule_tracked", "severity": "HIGH", "title": "t", "description": "d"},
+    ]
+    data = {"schema_version": 5, "total_findings": 2, "priority_findings": items, "priority_findings_omitted": 0}
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    _write_shim(bin_dir, "tirith", _compact(data), 1)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    report = ValidationReport()
+    validate_security.check_tirith_scanner(plugin, report)
+    msgs = [r.message for r in report.results]
+    assert any("tirith rule_tracked" in m for m in msgs), msgs
+    assert not any("tirith rule_ignored" in m for m in msgs), msgs
+
+
+def test_check_tirith_truncation_blocks_when_every_priority_finding_is_dev_scratch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Every priority finding under a dev-scratch path is filtered out, yet the truncation MAJOR still blocks --strict."""
+    data = _schema5("large.json")
+    data["priority_findings"] = [
+        {"path": "reports_dev/x.md", "rule_id": "rule_dev_scratch", "severity": "HIGH", "title": "t", "description": "d"}
+    ]
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(data), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert not any("tirith rule_dev_scratch" in m for m in msgs), f"dev-scratch finding not filtered: {msgs!r}"
+    trunc = _truncation_results(report)
+    assert len(trunc) == 1 and trunc[0].level == "MAJOR", msgs
+    assert report.exit_code_strict() == EXIT_MAJOR
+    assert not any(r.level == "PASSED" and "tirith" in r.message for r in report.results)
+
+
+def test_check_tirith_both_shapes_count_each_finding_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A complete payload with files[] AND priority_findings counts a shared finding once; a priority-only item still shows."""
+    data = _schema5("small.json")
+    shared = dict(data["files"][0]["findings"][0], path=data["files"][0]["path"])
+    shared.pop("evidence", None)
+    extra = {"path": "small/other.md", "rule_id": "rule_priority_only", "severity": "HIGH", "title": "t", "description": "d"}
+    data["priority_findings"] = [shared, extra]
+    data["priority_findings_omitted"] = 0
+    data["total_findings"] = 2
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(data), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert sum("tirith zero_width_chars" in m for m in msgs) == 1, f"shared finding counted twice: {msgs!r}"
+    assert any("tirith rule_priority_only" in m for m in msgs), f"priority-only item dropped: {msgs!r}"
+    assert not any("UNVERIFIED" in m for m in msgs), f"canary or truncation fired: {msgs!r}"
 
 
 def test_check_tirith_unavailable_emits_one_warning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
