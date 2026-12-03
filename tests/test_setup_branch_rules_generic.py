@@ -130,11 +130,13 @@ class TestBuildRuleset:
         types = {r["type"] for r in ruleset["rules"]}
         assert "deletion" in types
 
-    def test_includes_non_fast_forward_block(self):
-        """Rules include 'non_fast_forward' (blocks force-push)."""
+    def test_allows_history_rewrite(self):
+        """No `non_fast_forward` rule (owner rulings 2026-08-27, 2026-11-29: history rewrite
+        must be allowed in every ruleset); every other rule is kept."""
         ruleset = generic.build_ruleset("x", ["CI / test"], [])
         types = {r["type"] for r in ruleset["rules"]}
-        assert "non_fast_forward" in types
+        assert "non_fast_forward" not in types
+        assert types == {"deletion", "pull_request", "required_status_checks"}
 
     def test_pull_request_review_count_zero(self):
         """No manual approval required — bots & admins can merge without review."""

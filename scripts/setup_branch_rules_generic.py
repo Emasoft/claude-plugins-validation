@@ -14,7 +14,8 @@ invoke it via uvx without installing:
 What the ruleset enforces
     - Required status checks — each --check flag becomes a required status context
     - Block default-branch deletion
-    - Block non-fast-forward (force-push)
+    - (no force-push block: history rewrite must stay allowed — USER rulings
+      2026-08-27 and 2026-11-29)
     - Require a pull request for every change (no manual approval required)
     - Auto-merge friendly: strict policy OFF so GitHub can auto-merge when CI
       turns green without forcing a rebase loop
@@ -160,7 +161,15 @@ def build_ruleset(
     check_contexts: list[str],
     bypass_actors: list[BypassActor],
 ) -> dict:
-    """Build the full ruleset payload for the POST/PUT call."""
+    """Build the full ruleset payload for the POST/PUT call.
+
+    It carries NO `non_fast_forward` rule. USER Tier-3 ruling 2026-08-27: "i
+    already told you that history rewrite is allowed and must be allowed in all
+    rulesets of all github repos. the janitor must ensure of that. decide the
+    rest by yourself." USER confirmation 2026-11-29: "yes. history rewrite must
+    be allowed, since very often can happen to commit secrets by mistake. it
+    should be possible to remove them immediately from the history."
+    """
     return {
         "name": name,
         "target": "branch",
@@ -174,7 +183,8 @@ def build_ruleset(
         "rules": [
             # Protect the default branch itself
             {"type": "deletion"},
-            {"type": "non_fast_forward"},
+            # DELIBERATELY NO non_fast_forward: owner rulings 2026-08-27 and 2026-11-29
+            # say history rewrite must be allowed in all rulesets of all repos.
             # Require a pull request (but NOT a manual approval)
             {
                 "type": "pull_request",

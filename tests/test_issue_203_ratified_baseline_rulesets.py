@@ -49,6 +49,10 @@ LEGACY = sbr.LEGACY_RULESET_NAME
 
 
 def _history_protect_body(ruleset_id: int = 101, *, rules: list[dict] | None = None) -> dict:
+    """A STALE pre-ruling baseline-history-protect (non_fast_forward, no bypass), on purpose.
+
+    Tests that need "a repo already on the baseline" use it as the thing a re-apply REPAIRS.
+    """
     return {
         "id": ruleset_id,
         "name": HISTORY,
@@ -89,14 +93,14 @@ def _pr_and_checks_body(
 
 
 def _tag_protect_body(ruleset_id: int = 103) -> dict:
-    """A ratified baseline this file has never heard of, on a tag target."""
+    """The RULED baseline-tag-protect as GitHub returns it: deletion + update, admin bypass."""
     return {
         "id": ruleset_id,
         "name": "baseline-tag-protect",
         "target": "tag",
         "enforcement": "active",
-        "rules": [{"type": "deletion"}, {"type": "non_fast_forward"}],
-        "bypass_actors": [],
+        "rules": [{"type": "deletion"}, {"type": "update"}],
+        "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
     }
 
 
@@ -255,10 +259,11 @@ class TestBaselineHistoryProtectPayload:
         assert payload["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"]
         assert payload["conditions"]["ref_name"]["exclude"] == []
 
-    def test_rules_are_exactly_deletion_and_non_fast_forward(self):
-        """History protection carries those two rules and nothing else."""
+    def test_rules_are_exactly_deletion(self):
+        """History protection carries `deletion` and nothing else: no non_fast_forward
+        (USER rulings 2026-08-27 and 2026-11-29: history rewrite must be allowed)."""
         payload = sbr.build_baseline_history_protect_ruleset()
-        assert {r["type"] for r in payload["rules"]} == {"deletion", "non_fast_forward"}
+        assert {r["type"] for r in payload["rules"]} == {"deletion"}
 
     def test_never_carries_required_linear_history(self):
         """required_linear_history was removed by owner ruling and must never return.
@@ -272,7 +277,7 @@ class TestBaselineHistoryProtectPayload:
     def test_bypass_actors_is_admin_only(self):
         """The OWNER (admin role) bypasses history-protect — USER Tier-3 ruling
         2026-08-13. The pre-ruling `[]` was a lock with no key on solo-owner
-        repos; every NON-admin actor is still bound by deletion/non_fast_forward."""
+        repos; `deletion` still binds every NON-admin actor."""
         assert sbr.build_baseline_history_protect_ruleset()["bypass_actors"] == [
             {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
         ]
@@ -703,7 +708,7 @@ class TestDriftReporting:
         current = _history_protect_body(rules=[{"type": "deletion"}, {"type": "required_linear_history"}])
         notes = sbr.ruleset_drift_notes(current, sbr.build_baseline_history_protect_ruleset())
         assert "rule removed: required_linear_history" in notes
-        assert "rule added: non_fast_forward" in notes
+        assert "rule added: non_fast_forward" not in notes
 
     def test_reports_an_enforcement_downgrade(self):
         """A ruleset switched to 'evaluate' is reported as returning to 'active'."""
@@ -845,22 +850,131 @@ class TestStaleByContentRepoIsPatchedToRatifiedShape:
         ]
         assert "bypass actor added: RepositoryRole id=5" in captured.err
 
-    def test_non_admin_actors_remain_refused_deletion_and_non_fast_forward(self):
-        """Post-apply property: the rules bind everyone, and the ONLY bypass is
-        the admin repository role — so any non-admin actor is still refused
-        deletion and non_fast_forward."""
+    def test_non_admin_actors_remain_refused_deletion_only_history_rewrite_allowed(self):
+        """Post-apply property: `deletion` binds everyone but the admin owner, and
+        there is NO non_fast_forward — owner rulings 2026-08-27 and 2026-11-29:
+        history rewrite must be allowed in every ruleset."""
         payload = sbr.build_baseline_history_protect_ruleset()
-        assert {r["type"] for r in payload["rules"]} == {"deletion", "non_fast_forward"}
+        assert [r["type"] for r in payload["rules"]] == ["deletion"]
+        assert "non_fast_forward" not in json.dumps(payload)
         for actor in payload["bypass_actors"]:
             assert actor["actor_type"] == "RepositoryRole"
             assert actor["actor_id"] == sbr.RATIFIED_ADMIN_BYPASS_ROLE_ID
 
-    def test_tag_protect_has_no_bypass_and_blocks_repoint(self):
-        """tag-protect: no bypass at all; deletion + update (update also blocks a
-        fast-forward repoint, the hole non_fast_forward alone would leave)."""
+    def test_tag_protect_has_owner_bypass_and_blocks_repoint(self):
+        """tag-protect: ratified admin bypass (owner can move tags after a permitted
+        history rewrite); deletion + update (update also blocks a fast-forward
+        repoint by everyone else, the hole non_fast_forward alone would leave)."""
         payload = sbr.build_baseline_tag_protect_ruleset()
-        assert payload["bypass_actors"] == []
+        assert payload["bypass_actors"] == [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
         assert [r["type"] for r in payload["rules"]] == ["deletion", "update"]
+        assert "non_fast_forward" not in json.dumps(payload)
+
+    def test_all_three_builders_carry_the_literal_admin_bypass(self):
+        """History, pr-and-checks and tag-protect each carry exactly the admin entry,
+        written out literally here so a change to the shared helper cannot hide."""
+        admin = [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+        assert sbr.build_baseline_history_protect_ruleset()["bypass_actors"] == admin
+        assert sbr.build_baseline_pr_and_checks_ruleset(["Validate"])["bypass_actors"] == admin
+        assert sbr.build_baseline_tag_protect_ruleset()["bypass_actors"] == admin
+
+    def test_admin_bypass_helper_and_its_old_name_alias(self):
+        """The helper feeds all three rulesets; the old pr-and-checks-only name is an alias."""
+        expected = [a.to_dict() for a in sbr.ratified_admin_bypass_actors()]
+        assert expected == [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+        assert sbr.ratified_pr_and_checks_bypass_actors is sbr.ratified_admin_bypass_actors
+        assert sbr.build_baseline_tag_protect_ruleset()["bypass_actors"] == expected
+        assert sbr.build_baseline_history_protect_ruleset()["bypass_actors"] == expected
+
+    def test_stale_non_fast_forward_history_protect_is_repaired_and_named(self, monkeypatch, capsys):
+        """A repo still on the pre-ruling shape is PUT back WITHOUT non_fast_forward,
+        and the run names the removal instead of calling the ruled state drift."""
+        fake = FakeGh([_history_protect_body(101), _tag_protect_body(103)])
+        rc = _run_main(fake, ["Emasoft/plugin"], monkeypatch)
+        err = capsys.readouterr().err
+        assert rc == 0
+        payload = next(p for _, _, p in fake.writes if p["name"] == HISTORY)
+        assert [r["type"] for r in payload["rules"]] == ["deletion"]
+        assert f"{HISTORY}: rule removed: non_fast_forward" in err
+
+    def test_ruled_state_reports_no_drift(self):
+        """Two-sided: the ruled tag-protect body is NOT drift against the builder."""
+        ratified = sbr.build_baseline_tag_protect_ruleset()
+        assert sbr.ruleset_drift_notes(_tag_protect_body(103), ratified) == []
+
+
+# ── Pinned to real outputs: janitor 3.10.0 code and the GitHub-accepted live state ──
+
+FIXTURES = REPO_ROOT / "tests" / "fixtures"
+
+
+def _normalise(value):
+    """Key-sorted JSON round trip, so only content (not key order) is compared."""
+    return json.loads(json.dumps(value, sort_keys=True))
+
+
+class TestPinnedToJanitorAndLiveBaseline:
+    """History and tag payloads equal (a) the janitor 3.10.0 code output and (b) the
+    GitHub-accepted state of a janitor-applied repo, both stored as fixtures.
+
+    janitor_baseline_3_10_0.json was GENERATED once by running the installed janitor
+    3.10.0 `baseline_ruleset_payloads("main", [Lint, Validate, Test],
+    require_pull_request=False)` (header holds the version and the sha256 of
+    branch_protection_lib.py). github_ruleset_baseline_live.json holds ONLY name,
+    target, enforcement, conditions, rules and bypass_actors of the live
+    baseline-history-protect / baseline-tag-protect rulesets of a janitor-applied
+    repo (no ids, links, node ids or timestamps). These tests never import the janitor.
+    """
+
+    @staticmethod
+    def _load(name: str) -> dict:
+        return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+    def test_janitor_fixture_header_names_version_and_hash(self):
+        header = self._load("janitor_baseline_3_10_0.json")["_header"]
+        assert header["janitor_version"] == "3.10.0"
+        assert len(header["branch_protection_lib_sha256"]) == 64
+        # Provenance: every janitor file the generating call loaded is hashed in the header.
+        loaded = header["janitor_files_loaded_by_the_call_sha256"]
+        assert set(loaded) == {"branch_protection_lib.py", "exe_path.py", "state.py"}
+        assert all(len(h) == 64 for h in loaded.values())
+        assert loaded["branch_protection_lib.py"] == header["branch_protection_lib_sha256"]
+
+    @pytest.mark.parametrize(
+        ("name", "builder"),
+        [
+            (HISTORY, lambda: sbr.build_baseline_history_protect_ruleset()),
+            (
+                PR_CHECKS,
+                lambda: sbr.build_baseline_pr_and_checks_ruleset(
+                    ["Lint", "Validate", "Test"], require_pull_request=False
+                ),
+            ),
+            (TAG_PROTECT, lambda: sbr.build_baseline_tag_protect_ruleset()),
+        ],
+    )
+    def test_payload_equals_janitor_3_10_0(self, name, builder):
+        """Compares the builder OUTPUT with the fixture (never fixture with fixture)."""
+        janitor = self._load("janitor_baseline_3_10_0.json")["payloads"][name]
+        assert _normalise(builder()) == _normalise(janitor)
+
+    def test_live_fixture_has_a_header_and_exactly_the_two_rulesets(self):
+        fixture = self._load("github_ruleset_baseline_live.json")
+        assert "janitor-applied" in fixture["_header"]["source"]
+        assert set(fixture) - {"_header"} == {HISTORY, TAG_PROTECT}
+
+    @pytest.mark.parametrize(
+        ("name", "builder"),
+        [
+            (HISTORY, lambda: sbr.build_baseline_history_protect_ruleset()),
+            (TAG_PROTECT, lambda: sbr.build_baseline_tag_protect_ruleset()),
+        ],
+    )
+    def test_payload_equals_live_github_state(self, name, builder):
+        """The "_header" key is skipped by indexing the fixture by ruleset name."""
+        live = self._load("github_ruleset_baseline_live.json")[name]
+        assert set(live) == {"name", "target", "enforcement", "conditions", "rules", "bypass_actors"}
+        assert _normalise(builder()) == _normalise(live)
 
 
 class TestRequirePullRequestFor:
