@@ -5587,7 +5587,7 @@ def _open_https_only(http_request, timeout):
     """Open ``http_request`` through an opener that can only speak https.
 
     WHY (issue #287): urllib.request.urlopen accepts ANY scheme (file:, ftp:,
-    data:), which is what a dynamic-urllib-use detector flags. This
+    data:), which is what semgrep dynamic-urllib-use-detected flags. This
     opener registers only the proxy, https, redirect and HTTP-error handlers;
     no file, ftp or data handler exists, so a non-https URL cannot be opened
     at all. build_opener is not used because it re-adds those scheme handlers

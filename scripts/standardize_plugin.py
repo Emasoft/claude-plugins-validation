@@ -3825,6 +3825,7 @@ _CSPELL_BASE_WORDS: tuple[str, ...] = (
     # `git ls-remote --symref` flag. Every one is the CORRECT spelling for what
     # it names, so the dictionary carries it rather than the comment dodging it.
     "pushurl",
+    "semgrep",
     "subshell",
     "symref",
     "userinfo",
