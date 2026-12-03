@@ -47,13 +47,17 @@ class FakeResult:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+        self.tool = "fake"
+        self.rows: list = []
+        self.argv: list[str] | None = None
+        self.spawned = 1
 
 
 def _make_run(*results: FakeResult):
     """Return a ``_run_linter`` mock yielding each FakeResult in turn."""
     queue = list(results)
 
-    def fake_run(cmd, **kwargs):  # noqa: ANN001, ANN003, ARG001 — parity with subprocess.run
+    def fake_run(tool, mirror, files, **kwargs):  # noqa: ANN001, ANN003, ARG001 — parity with subprocess.run
         if not queue:
             return FakeResult(0, "", "")
         return queue.pop(0)
@@ -86,7 +90,7 @@ class TestSurface1LintPython:
         )
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=_ruff_present):
-            with patch("cpv_lint_engine._run_linter", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
+            with patch("cpv_lint_sandbox.run_tool", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
                 ok = lint_python(tmp_path, [bad], report)
 
         assert ok is False
@@ -122,7 +126,7 @@ class TestSurface1LintPython:
         )
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=_ruff_present):
-            with patch("cpv_lint_engine._run_linter", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
+            with patch("cpv_lint_sandbox.run_tool", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
                 ok = lint_python(tmp_path, [a, b], report)
 
         assert ok is False
@@ -144,7 +148,7 @@ class TestSurface1LintPython:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), FakeResult(0, "", "")),
             ):
                 ok = lint_python(tmp_path, [good], report)
@@ -164,7 +168,7 @@ class TestSurface1LintPython:
         ruff_stdout = f"{bad}:5:2: lowercase-noncode some unusual diagnostic text\n"
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=_ruff_present):
-            with patch("cpv_lint_engine._run_linter", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
+            with patch("cpv_lint_sandbox.run_tool", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
                 ok = lint_python(tmp_path, [bad], report)
         assert ok is False
         majors = [r for r in report.results if r.level == "MAJOR"]
@@ -193,7 +197,7 @@ class TestSurface2LintSubcommand:
         # main() routes through lint_repo -> lint_python; mock the seam so no
         # real ruff is needed and only python is "detected".
         with patch("cpv_lint_engine._resolve", side_effect=_ruff_present):
-            with patch("cpv_lint_engine._run_linter", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
+            with patch("cpv_lint_sandbox.run_tool", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
                 rc = main([str(tmp_path)])
 
         out = capsys.readouterr().out
@@ -216,7 +220,7 @@ class TestSurface2LintSubcommand:
         good.write_text("x = 1\n")
         with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), FakeResult(0, "", "")),
             ):
                 rc = main([str(tmp_path)])

@@ -51,14 +51,20 @@ def test_eslint_uses_cpv_config_without_losing_diagnostics(tmp_path: Path, monke
         files = mirror.paths()
         assert len(files) == 1 and Path(files[0]).name == source.name
         assert mirror.excluded == [local.name]
+        # WHY unmeasured HERE: eslint is measured in production since commit B3, and this test covers the
+        # unmeasured path (spec 2b) by un-measuring it locally.
+        monkeypatch.setitem(sb.TOOL_POLICY, "eslint", replace(policy, measured=False))
         refusal = sb.run_tool("eslint", mirror, files, target_root=target, timeout=10.0)
         assert refusal.spawned == 0 and refusal.returncode is None
         assert [row.code for row in refusal.rows] == ["tool-not-verified"]
-        # Exercise the actual policy argument tuple without promoting this tool in production.
-        monkeypatch.setitem(sb.TOOL_POLICY, "eslint", replace(policy, measured=True))
+        monkeypatch.setitem(sb.TOOL_POLICY, "eslint", policy)
         result = sb.run_tool("eslint", mirror, files, target_root=target, timeout=10.0)
         assert result.spawned == 1 and result.returncode == 1 and not result.rows, result
-        assert result.argv == [str(launcher), "--config", str(sb.config_path("eslint")), str(files[0])]
+        assert result.argv == [
+            str(launcher),
+            *policy.no_discovery_args,
+            str(files[0]),
+        ], result.argv
         assert "no-undef" in result.stdout and "Extra semicolon" not in result.stdout, result
         assert str(source) in result.stdout and str(mirror.root) not in result.stdout, result
     assert not mirror.root.exists()

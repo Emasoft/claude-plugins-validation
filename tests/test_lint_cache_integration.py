@@ -58,7 +58,7 @@ def _patched_lints(call_log: list[str]) -> dict:
     """
 
     def make(name: str):
-        def fn(plugin_root, files, report, *, strict_missing_tools: bool = True):  # noqa: ARG001
+        def fn(plugin_root, files, report, *, strict_missing_tools: bool = True, own_repo=False, allow_compile=False):  # noqa: ARG001
             call_log.append(name)
             report.passed(f"{name}: ok")
             return True

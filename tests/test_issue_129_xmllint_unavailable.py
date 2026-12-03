@@ -65,6 +65,10 @@ class FakeResult:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+        self.tool = "fake"
+        self.rows: list = []
+        self.argv: list[str] | None = None
+        self.spawned = 1
 
 
 # ---------------------------------------------------------------------------
@@ -190,7 +194,7 @@ class TestLintXmlGracefulWhenUnavailable:
         bad = FakeResult(returncode=1, stderr="broken.xml:2: parser error : Premature end of data")
         with (
             patch("cpv_lint_engine._resolve", return_value=["/usr/bin/xmllint"]),
-            patch("cpv_lint_engine._run_linter", return_value=bad),
+            patch("cpv_lint_sandbox.run_tool", return_value=bad),
         ):
             ok = lint_xml(tmp_path, [f], report, strict_missing_tools=True)
         assert ok is False
@@ -204,7 +208,7 @@ class TestLintXmlGracefulWhenUnavailable:
         good = FakeResult(returncode=0)
         with (
             patch("cpv_lint_engine._resolve", return_value=["/usr/bin/xmllint"]),
-            patch("cpv_lint_engine._run_linter", return_value=good),
+            patch("cpv_lint_sandbox.run_tool", return_value=good),
         ):
             ok = lint_xml(tmp_path, [f], report, strict_missing_tools=True)
         assert ok is True
@@ -242,7 +246,7 @@ class TestLintXmlDockerFallbackStderrTriage:
         report = ValidationReport()
         with (
             patch("cpv_lint_engine._resolve", return_value=["docker", "run", "alpine"]),
-            patch("cpv_lint_engine._run_linter", return_value=fake),
+            patch("cpv_lint_sandbox.run_tool", return_value=fake),
         ):
             ok = lint_xml(tmp_path, [f], report, strict_missing_tools=True)
         return report, ok
@@ -318,7 +322,7 @@ class TestLintXmlDockerFallbackStderrTriage:
         )
         with (
             patch("cpv_lint_engine._resolve", return_value=["/usr/bin/xmllint"]),
-            patch("cpv_lint_engine._run_linter", return_value=bad),
+            patch("cpv_lint_sandbox.run_tool", return_value=bad),
         ):
             ok = lint_xml(tmp_path, [f], report, strict_missing_tools=True)
         assert ok is False

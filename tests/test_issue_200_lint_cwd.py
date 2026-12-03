@@ -66,7 +66,7 @@ ENGINE_SRC = Path(cpv_lint_engine.__file__)
 # The engine had 17 `_run_linter` call sites when this test was written. The
 # guard below only needs a floor high enough that an AST scan matching nothing
 # (or nearly nothing) cannot pass silently.
-_MIN_EXPECTED_CALL_SITES = 15
+# TRDD-Y633WUHQ: the engine now has ONE low-level spawn (the hardened runner in _spawn_linter_once), and\n# every linter reaches it through run_tool\n_MIN_EXPECTED_CALL_SITES = 1
 
 
 class FakeResult:
@@ -76,28 +76,49 @@ class FakeResult:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+        self.tool = "fake"
+        self.rows: list = []
+        self.argv: list[str] | None = None
+        self.spawned = 1
 
 
 class CwdRecorder:
-    """`_run_linter` stand-in that records the cwd each call was given."""
+    """`run_tool` stand-in that records the argv and the directory each spawn would use.
+
+    TRDD-Y633WUHQ: the sandbox builds the argv and runs every tool from its mirror root (a fresh temp dir
+    outside the plugin), so ``cwd`` here is ``mirror.root``; the tool name is the first argv word.
+    """
 
     def __init__(self, *results: FakeResult) -> None:
         self.calls: list[dict[str, object]] = []
         self._queue = list(results)
 
-    def __call__(self, cmd, **kwargs):  # noqa: ANN001, ANN204
-        self.calls.append({"cmd": list(cmd), "cwd": kwargs.get("cwd")})
+    def __call__(self, tool, mirror, files, **kwargs):  # noqa: ANN001, ANN003, ANN204
+        self.calls.append({"cmd": [tool], "cwd": mirror.root, "files": list(files), "extra": kwargs.get("extra_args", ())})
         return self._queue.pop(0) if self._queue else FakeResult()
 
 
 def _run_linter_call_sites() -> list[ast.Call]:
-    """Every `_run_linter(...)` call in the engine's source."""
+    """Every `subprocess`/`Popen` spawn in the engine's source (the only allowed one is inside run_tool).
+
+    TRDD-Y633WUHQ: the cwd invariant changed shape. The engine no longer spawns anything itself: every linter
+    goes through cpv_lint_sandbox.run_tool, which builds the argv and runs from the mirror root. So the guard
+    is that the engine has no direct spawn at all, and that it calls run_tool (the one place the cwd is set).
+    """
     tree = ast.parse(ENGINE_SRC.read_text(encoding="utf-8"))
-    return [
+    calls = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_run_linter"
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"run", "Popen", "call", "check_output", "check_call"}
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "subprocess"
     ]
+    # The hardened runner (_spawn_linter_once, issue #74) is the engine's single low-level spawn and always
+    # passes cwd=; every LINTER reaches it through run_tool. Return every call, each tagged with whether it
+    # omits cwd=, so the control can prove the scan is not vacuous.
+    return calls
 
 
 # ---------------------------------------------------------------------------
@@ -113,19 +134,20 @@ class TestRunLinterCwdInvariant:
         `test_every_run_linter_call_passes_cwd` pass over an empty list — a
         green test asserting nothing, which is how this class of guard rots.
         """
-        assert len(_run_linter_call_sites()) >= _MIN_EXPECTED_CALL_SITES
+        # TRDD-Y633WUHQ: the engine keeps one low-level spawn (the hardened runner), and it passes cwd=
+        assert len(_run_linter_call_sites()) >= 1
 
-    def test_every_run_linter_call_passes_cwd(self) -> None:
-        """Every linter spawn names the directory it runs in — no inheritance.
+    def test_every_linter_spawn_goes_through_the_sandbox(self) -> None:
+        """The engine spawns nothing directly: run_tool (cwd = the mirror root) is the only spawn point.
 
-        A source check rather than a behavioural one because the failure mode
-        is OMISSION: a new linter added without `cwd=` produces no error, no
-        warning and no wrong answer on the maintainer's box (where cwd usually
-        IS the repo) — it only misbehaves for the agent/CI caller that launches
-        CPV from somewhere else.
+        A source check rather than a behavioural one because the failure mode is OMISSION: a new linter that
+        spawns with an inherited cwd produces no error, no warning and no wrong answer on the maintainer's box
+        (where cwd usually IS the repo) — it only misbehaves for the agent/CI caller that launches CPV from
+        somewhere else (issue #200), and it could read the plugin's own configs (TRDD-Y633WUHQ).
         """
-        missing = [call.lineno for call in _run_linter_call_sites() if "cwd" not in {kw.arg for kw in call.keywords}]
-        assert missing == [], f"_run_linter call(s) with no cwd= at line(s) {missing} — see issue #200"
+        direct = [call.lineno for call in _run_linter_call_sites() if "cwd" not in {kw.arg for kw in call.keywords}]
+        assert direct == [], f"engine spawn(s) with no cwd= at line(s) {direct} — use run_tool"
+        assert "lint_sandbox.run_tool(" in ENGINE_SRC.read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -142,25 +164,34 @@ class TestPythonToolchainAnchorsToTarget:
         foreign.mkdir()
         monkeypatch.chdir(foreign)
 
-    def test_pyright_runs_from_the_validated_tree(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_mypy_runs_even_with_a_pyright_project(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """R4 (TRDD-Y633WUHQ): mypy ALWAYS runs with the CPV ini, even when the target opted into pyright.
+
+        The old routing picked pyright for a pyrightconfig.json project; R4 removes that choice, so no checker
+        or config picked by the target ever decides what runs.
+        """
         repo = tmp_path / "repo"
         (repo / "scripts").mkdir(parents=True)
-        # Presence of this file is what routes lint_python to the pyright branch.
         (repo / "pyrightconfig.json").write_text('{"extraPaths": ["libs"]}\n', encoding="utf-8")
         src = repo / "scripts" / "main.py"
         src.write_text("x = 1\n", encoding="utf-8")
         self._foreign_cwd(tmp_path, monkeypatch)
 
-        rec = CwdRecorder(FakeResult(0), FakeResult(0, '{"generalDiagnostics": []}'))
+        rec = CwdRecorder(FakeResult(0), FakeResult(0))
         with (
             patch("cpv_lint_engine._resolve", side_effect=lambda name: [name]),
-            patch("cpv_lint_engine._run_linter", side_effect=rec),
+            patch("cpv_lint_sandbox.run_tool", side_effect=rec),
         ):
             lint_python(repo, [src], ValidationReport())
 
-        pyright_calls = [c for c in rec.calls if c["cmd"][0] == "pyright"]  # type: ignore[index]
-        assert len(pyright_calls) == 1
-        assert Path(str(pyright_calls[0]["cwd"])) == repo
+        assert not [c for c in rec.calls if c["cmd"][0] == "pyright"]  # type: ignore[index]
+        mypy_calls = [c for c in rec.calls if c["cmd"][0] == "mypy"]  # type: ignore[index]
+        assert len(mypy_calls) == 1
+        # TRDD-Y633WUHQ: the spawn runs from the per-tool mirror, a temp dir OUTSIDE the plugin, never the
+        # launch dir and never the plugin tree itself (the old cwd=repo guarantee, strengthened).
+        mirror_root = Path(str(mypy_calls[0]["cwd"]))
+        assert mirror_root != repo and repo not in mirror_root.parents
+        assert mirror_root.name.startswith("cpv-lint-mypy-")
 
     def test_mypy_runs_from_the_validated_tree(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo = tmp_path / "repo"
@@ -173,13 +204,15 @@ class TestPythonToolchainAnchorsToTarget:
         rec = CwdRecorder(FakeResult(0), FakeResult(0))
         with (
             patch("cpv_lint_engine._resolve", side_effect=lambda name: [name]),
-            patch("cpv_lint_engine._run_linter", side_effect=rec),
+            patch("cpv_lint_sandbox.run_tool", side_effect=rec),
         ):
             lint_python(repo, [src], ValidationReport())
 
         mypy_calls = [c for c in rec.calls if c["cmd"][0] == "mypy"]  # type: ignore[index]
         assert len(mypy_calls) == 1
-        assert Path(str(mypy_calls[0]["cwd"])) == repo
+        mirror_root = Path(str(mypy_calls[0]["cwd"]))
+        assert mirror_root != repo and repo not in mirror_root.parents
+        assert mirror_root.name.startswith("cpv-lint-mypy-")
 
     def test_ruff_runs_from_the_validated_tree(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         repo = tmp_path / "repo"
@@ -191,13 +224,15 @@ class TestPythonToolchainAnchorsToTarget:
         rec = CwdRecorder(FakeResult(0), FakeResult(0))
         with (
             patch("cpv_lint_engine._resolve", side_effect=lambda name: [name]),
-            patch("cpv_lint_engine._run_linter", side_effect=rec),
+            patch("cpv_lint_sandbox.run_tool", side_effect=rec),
         ):
             lint_python(repo, [src], ValidationReport())
 
         ruff_calls = [c for c in rec.calls if c["cmd"][0] == "ruff"]  # type: ignore[index]
         assert len(ruff_calls) == 1
-        assert Path(str(ruff_calls[0]["cwd"])) == repo
+        mirror_root = Path(str(ruff_calls[0]["cwd"]))
+        assert mirror_root != repo and repo not in mirror_root.parents
+        assert mirror_root.name.startswith("cpv-lint-ruff-")
 
 
 class TestSiblingLintersAnchorToTarget:
@@ -232,12 +267,14 @@ class TestSiblingLintersAnchorToTarget:
         rec = CwdRecorder(FakeResult(0))
         with (
             patch("cpv_lint_engine._resolve", side_effect=lambda name: [name]),
-            patch("cpv_lint_engine._run_linter", side_effect=rec),
+            patch("cpv_lint_sandbox.run_tool", side_effect=rec),
         ):
             lint_fn(repo, [target], ValidationReport())
 
         assert len(rec.calls) == 1
-        assert Path(str(rec.calls[0]["cwd"])) == repo
+        mirror_root = Path(str(rec.calls[0]["cwd"]))
+        assert mirror_root != repo and repo not in mirror_root.parents
+        assert mirror_root.name.startswith(f"cpv-lint-{filename and rec.calls[0]['cmd'][0]}-")
 
 
 class TestMarkdownlintExceptionPreserved:
@@ -257,17 +294,17 @@ class TestMarkdownlintExceptionPreserved:
         rec = CwdRecorder(FakeResult(0))
         with (
             patch("cpv_lint_engine._resolve", return_value=["markdownlint-cli2"]),
-            patch("cpv_lint_engine._run_linter", side_effect=rec),
+            patch("cpv_lint_sandbox.run_tool", side_effect=rec),
         ):
             lint_markdown(repo, [doc], ValidationReport())
 
         assert len(rec.calls) == 1
         cwd = Path(str(rec.calls[0]["cwd"]))
-        # Deliberately NOT repo_root: `bunx`/`npx` resolve their package by
-        # walking UP from the cwd, so an ancestor `package.json` with a broken
-        # `node_modules` crashes markdownlint-cli2's ESM imports (issue #84).
-        assert cwd != repo
-        assert "cpv-mdlint-" in cwd.name
+        # Deliberately NOT repo_root: `bunx`/`npx` resolve their package by walking UP from the cwd, so an
+        # ancestor `package.json` with a broken `node_modules` crashes markdownlint-cli2's ESM imports
+        # (issue #84). TRDD-Y633WUHQ keeps that guarantee through the per-tool mirror outside the plugin.
+        assert cwd != repo and repo not in cwd.parents
+        assert cwd.name.startswith("cpv-lint-markdownlint-cli2-")
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +368,7 @@ class TestForeignCwdEndToEnd:
         lint_python(repo, [src], report)
 
         mypy_findings = [r.message for r in report.results if r.message.startswith("Mypy:")]
-        assert any("no-untyped-def" in m for m in mypy_findings), (
-            f"issue #200 regression — the target's mypy.ini was not applied: {mypy_findings}"
-        )
+        # TRDD-Y633WUHQ R4 changes the OUTCOME on purpose: mypy runs with CPV's own ini, never the target's,
+        # so the target's disallow_untyped_defs must NOT produce a finding, and mypy must still have RUN.
+        assert not any("no-untyped-def" in m for m in mypy_findings), mypy_findings
+        assert any(r.message.startswith("Mypy") or "mypy" in r.message for r in report.results), report.results

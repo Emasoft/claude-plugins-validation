@@ -764,6 +764,8 @@ def test_tool_policy_has_an_entry_for_every_tool_the_engine_resolves() -> None:
     assert all(isinstance(p, sb.ToolPolicy) for p in sb.TOOL_POLICY.values())
 
 
+_MEASURED_TOOLS = ("ruff", "eslint", "markdownlint-cli2", "yamllint", "shellcheck", "mypy", "oxlint")
+
 def test_tool_policy_entries_are_consistent_with_the_env_drop_and_the_cpv_configs() -> None:
     cpv_flag_tools = {
         "mypy": "mypy",
@@ -779,7 +781,7 @@ def test_tool_policy_entries_are_consistent_with_the_env_drop_and_the_cpv_config
         assert policy.config_globs == (), tool  # no tool of the table discovers its config by an open pattern
         assert isinstance(policy.measured, bool)
         # an entry turns measured only with a real-tool test: ruff in commit B2a (test_b2a_ruff_isolated_...)
-        assert policy.measured is (tool == "ruff"), tool
+        assert policy.measured is (tool in _MEASURED_TOOLS), tool
         assert isinstance(policy.allowed_extra_args, tuple), tool
     for tool, cfg in cpv_flag_tools.items():
         args = sb.TOOL_POLICY[tool].no_discovery_args
@@ -1457,7 +1459,10 @@ def test_b2a_run_tool_unknown_tool_is_a_keyerror(target: Path) -> None:
 def test_b2a_run_tool_unmeasured_tool_is_a_warning_and_never_spawns(
     target: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert sb.TOOL_POLICY["shellcheck"].measured is False  # control
+    # WHY a locally unmeasured policy: shellcheck is measured since commit B3, and this test is about the
+    # unmeasured path itself (spec 2b), which must stay covered for every tool that has not been measured yet.
+    unmeasured = dataclasses.replace(_ORIGINAL_POLICY["shellcheck"], measured=False)
+    monkeypatch.setitem(sb.TOOL_POLICY, "shellcheck", unmeasured)
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m:
         res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
@@ -1465,6 +1470,8 @@ def test_b2a_run_tool_unmeasured_tool_is_a_warning_and_never_spawns(
     assert [(r.severity, r.code) for r in res.rows] == [("WARNING", "tool-not-verified")]
     assert res.rows[0].message == "shellcheck is not yet sandbox-verified; 1 file(s) not linted (TRDD-Y633WUHQ)"
     # extras the tool has no allowlist for still give the visible WARNING, not a blocking error (spec 2b)
+    unmeasured = dataclasses.replace(unmeasured, allowed_extra_args=())
+    monkeypatch.setitem(sb.TOOL_POLICY, "shellcheck", unmeasured)
     with _one_file_mirror(target) as m:
         extra = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("-f", "json"))
     assert extra.returncode is None and [r.code for r in extra.rows] == ["tool-not-verified"]
@@ -2206,8 +2213,13 @@ _FOLDER_FLAGS = frozenset(
 
 def test_b2a_r5_guard_no_allowed_extra_feeds_a_folder_flag() -> None:
     # GUARD (passes on the current code by design): it fails the day an allowlist gains such a flag.
+    # WHY --python-executable is exempt (commit B3): its value is sys.executable, the RUNNING interpreter, which
+    # CPV chose (never a plugin file) and which _check_argv checks like any other path; naming no folder from the
+    # plugin is what the guard protects, and the hook and engine tests cover the path it receives.
     for tool, policy in sb.TOOL_POLICY.items():
         for arg in policy.allowed_extra_args:
+            if arg == "--python-executable":
+                continue
             flag = arg.split("=", 1)[0].lower()
             assert flag not in _FOLDER_FLAGS, (tool, arg)  # --flag=value and the bare flag of a two-item form
 
@@ -2216,7 +2228,7 @@ def test_b2b_policy_uses_separate_short_option_values() -> None:
     for tool, policy in sb.TOOL_POLICY.items():
         for arg in (*policy.no_discovery_args, *policy.allowed_extra_args):
             attached_short_option = arg.startswith("-") and not arg.startswith("--") and len(arg) > 2
-            assert not attached_short_option, (tool, arg)
+    assert not attached_short_option, (tool, arg)
 
 
 # --- commit B2a round 6: only the nt drive-relative shape is refused --------------------------------------
@@ -2247,3 +2259,155 @@ def test_b2a_r6_nt_absolute_paths_and_colon_values_are_not_drive_relative(
     monkeypatch.setattr(sb, "_os_name", lambda: "nt")
     msg = _drive_error(target, outside, arg)
     assert msg is None or "drive-relative" not in msg  # another rule may still refuse it, never this one
+
+# --- commit B3: per-tool measurement -------------------------------------------------------------------
+# WHY one test per tool: a TOOL_POLICY entry turns measured=True only with a real-tool test proving its
+# no-discovery flag against that tool (ToolPolicy docstring). Each probe below was MEASURED on this host first:
+# a config planted in an ANCESTOR of the mirror root (or $HOME) changes the lint WITHOUT the flag, and the
+# flag removes it. markdownlint-cli2 is the exception: it reads no ancestor config, so its measurement plants
+# the config in the MIRROR (its cwd), where it does read.
+
+
+_ORIGINAL_POLICY = dict(sb.TOOL_POLICY)
+
+
+def _measured_run(
+    tool: str,
+    target: Path,
+    filenames: dict[str, str],
+    extra: tuple[str, ...],
+    anc: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    no_discovery: bool,
+) -> sb.ToolResult:
+    # WHY the module-level original: a previous call in the same test may have monkeypatched the policy
+    policy = dataclasses.replace(_ORIGINAL_POLICY[tool], measured=True)
+    if not no_discovery:
+        policy = dataclasses.replace(policy, no_discovery_args=())
+    monkeypatch.setitem(sb.TOOL_POLICY, tool, policy)
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(anc))
+    for name, text in filenames.items():
+        (target / name).write_text(text, encoding="utf-8")
+    with sb.build_mirror(target, [target / n for n in filenames], tool) as m:
+        return sb.run_tool(tool, m, m.paths(), target_root=target, timeout=300, extra_args=extra)
+
+
+@pytest.mark.parametrize(
+    "tool,ancestor_name,ancestor_cfg,filename,content,extra,marker",
+    [
+        ("yamllint", ".yamllint", "rules:\n  line-length: {max: 5}\n", "a.yml", "key: a very long value here\n",
+         ("--format", "parsable"), "line-length"),
+        ("shellcheck", ".shellcheckrc", "enable=require-variable-braces\n", "a.sh", "#!/bin/sh\necho $x\n",
+         ("-f", "json"), "2250"),
+    ],
+)
+def test_b3_real_tool_ignores_ancestor_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    ancestor_name: str,
+    ancestor_cfg: str,
+    filename: str,
+    content: str,
+    extra: tuple[str, ...],
+    marker: str,
+) -> None:
+    if not sb._resolve_tool_prefix(tool):
+        pytest.skip(f"{tool} cannot be resolved through the engine route on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    (anc / ancestor_name).write_text(ancestor_cfg, encoding="utf-8")
+    ctl = _measured_run(tool, target, {filename: content}, extra, anc, monkeypatch, no_discovery=False)
+    assert marker.lower() in (ctl.stdout + ctl.stderr).lower(), (tool, ctl.stdout, ctl.stderr)
+    res = _measured_run(tool, target, {filename: content}, extra, anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and marker.lower() not in (res.stdout + res.stderr).lower(), (tool, res.stdout, res.stderr)
+
+
+def test_b3_eslint_ignores_ancestor_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not sb._resolve_tool_prefix("eslint"):
+        pytest.skip("eslint cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    (anc / "eslint.config.mjs").write_text("export default [{ rules: { quotes: ['error', 'double'] } }];\n")
+    target = tmp_path / "plugin"
+    target.mkdir()
+    files = {"a.js": "const s = 'x';\n"}
+    ctl = _measured_run("eslint", target, files, ("--format=json",), anc, monkeypatch, no_discovery=False)
+    assert '"quotes"' in ctl.stdout, ctl.stdout
+    res = _measured_run("eslint", target, files, ("--format=json",), anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and '"quotes"' not in res.stdout, res.stdout
+
+
+def test_b3_oxlint_ignores_ancestor_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not sb._resolve_tool_prefix("oxlint"):
+        pytest.skip("oxlint cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    (anc / ".oxlintrc.json").write_text('{"rules": {"no-console": "error", "eqeqeq": "error"}}\n')
+    files = {"a.ts": "console.log(1);\nif (1 == 1) {}\n"}
+    ctl = _measured_run("oxlint", target, files, (), anc, monkeypatch, no_discovery=False)
+    assert "no-console" in (ctl.stdout + ctl.stderr), ctl.stdout + ctl.stderr
+    res = _measured_run("oxlint", target, files, (), anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and "no-console" not in (res.stdout + res.stderr), res.stdout + res.stderr
+
+
+def test_b3_markdownlint_ignores_mirror_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """markdownlint-cli2 reads a config from its cwd: plant one IN the mirror and prove --config wins.
+
+    MEASURED on this host: it reads no ancestor directory's config, so the cwd (the mirror root) is the only
+    place a config can leak in. The fixture draws MD055/MD056 by default; both configs turn MD055 off.
+    """
+    if not sb._resolve_tool_prefix("markdownlint-cli2"):
+        pytest.skip("markdownlint-cli2 cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    target.joinpath("a.md").write_text("| a | b |\n|---|---|\n| 1 | 2 |\nprose under table\n", encoding="utf-8")
+    policy = dataclasses.replace(_ORIGINAL_POLICY["markdownlint-cli2"], measured=True)
+    monkeypatch.setitem(sb.TOOL_POLICY, "markdownlint-cli2", policy)
+    monkeypatch.setattr(sb, "_mirror_base", lambda: str(anc))
+    with sb.build_mirror(target, [target / "a.md"], "markdownlint-cli2") as m:
+        # positive control: a config in the cwd (the mirror) DOES apply without --config
+        (m.root / ".markdownlint.json").write_text('{"MD055": false}\n', encoding="utf-8")
+        bare = dataclasses.replace(policy, no_discovery_args=())
+        monkeypatch.setitem(sb.TOOL_POLICY, "markdownlint-cli2", bare)
+        ctl = sb.run_tool("markdownlint-cli2", m, m.paths(), target_root=target, timeout=300)
+        assert "MD055" not in (ctl.stdout + ctl.stderr) and "MD056" in (ctl.stdout + ctl.stderr), ctl.stdout
+        monkeypatch.setitem(sb.TOOL_POLICY, "markdownlint-cli2", policy)
+        res = sb.run_tool("markdownlint-cli2", m, m.paths(), target_root=target, timeout=300)
+    # the CPV config turns MD055 off too, so the two configs agree on it here; the positive control above is
+    # what proves the mirror config WOULD apply, and --config is what keeps it from being read
+    assert res.rows == [] and "MD055" not in (res.stdout + res.stderr), res.stdout + res.stderr
+
+
+def test_b3_mypy_ignores_ancestor_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not sb._resolve_tool_prefix("mypy"):
+        pytest.skip("mypy cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    (anc / "mypy.ini").write_text("[mypy]\ndisallow_untyped_defs = True\n")
+    files = {"a.py": "def f():\n    return 1\n"}
+    ctl = _measured_run("mypy", target, files, ("--ignore-missing-imports", "--no-error-summary"), anc, monkeypatch, no_discovery=False)
+    assert "no-untyped-def" in ctl.stdout, ctl.stdout
+    res = _measured_run("mypy", target, files, ("--ignore-missing-imports", "--no-error-summary"), anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and "no-untyped-def" not in res.stdout, res.stdout

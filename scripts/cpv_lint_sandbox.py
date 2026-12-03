@@ -598,15 +598,34 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
     "ruff": ToolPolicy(
         config_names=("ruff.toml", ".ruff.toml", "pyproject.toml"),
         no_discovery_args=("--isolated",),
-        allowed_extra_args=("check", "--select=E,F,W,I", "--ignore=E501,E402", "--output-format=concise"),
+        allowed_extra_args=(
+            "check",
+            "--select=E,F,W,I",
+            "--ignore=E501,E402",
+            "--output-format=concise",
+            "--output-format=json",
+        ),
         measured=True,
     ),
     "pyright": ToolPolicy(config_names=("pyrightconfig.json", "pyproject.toml")),
+    # measured=True (commit B3): test_b3_mypy_ignores_ancestor_config. allowed_extra_args: the engine's own mypy
+    # arguments (lint_python) and the hook linter's (validate_hook); --python-executable names the RUNNING
+    # interpreter, chosen by CPV, never a plugin file.
     "mypy": ToolPolicy(
         config_names=("mypy.ini", ".mypy.ini", "pyproject.toml", "setup.cfg"),
         env_vars=("MYPYPATH",),
         no_discovery_args=("--config-file", str(config_path("mypy"))),
+        allowed_extra_args=(
+            "--ignore-missing-imports",
+            "--exclude",
+            "scripts_dev|docs_dev|builds_dev|tests_dev|tests/fixtures",
+            "--python-executable",
+            "--no-error-summary",
+        ),
+        measured=True,
     ),
+    # measured=True (commit B3): test_b3_eslint_ignores_ancestor_config. --no-config-lookup: eslint 10 no longer
+    # discovers a config above the cwd when -c is given, but the flag states the intent and older versions need it.
     "eslint": ToolPolicy(
         config_names=(
             "eslint.config.js",
@@ -627,8 +646,12 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             *_BIOME_NAMES,
         ),
         env_vars=("ESLINT_USE_FLAT_CONFIG", *_NODE_ENV),
-        no_discovery_args=("--config", str(config_path("eslint"))),
+        no_discovery_args=("--no-config-lookup", "--config", str(config_path("eslint"))),
+        allowed_extra_args=("--format=json",),
+        measured=True,
     ),
+    # measured=True (commit B3): test_b3_oxlint_ignores_ancestor_config. NOTE oxlint 1.51 rejects
+    # --no-config-lookup, so only -c is passed, from a cwd outside the plugin (the mirror root).
     "oxlint": ToolPolicy(
         config_names=(
             ".oxlintrc.json",
@@ -644,11 +667,16 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             *_BIOME_NAMES,
         ),
         no_discovery_args=("--config", str(config_path("oxlint"))),
+        measured=True,
     ),
+    # measured=True (commit B3): test_b3_real_tool_ignores_ancestor_config[shellcheck]. allowed_extra_args: the
+    # engine's and the hook linter's shellcheck arguments.
     "shellcheck": ToolPolicy(
         config_names=(".shellcheckrc", "shellcheckrc"),
         env_vars=("SHELLCHECK_OPTS",),
         no_discovery_args=("--norc",),
+        allowed_extra_args=("-f", "json", "-x"),
+        measured=True,
     ),
     "gofmt": ToolPolicy(),
     "go": ToolPolicy(
@@ -663,6 +691,7 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         config_names=("rustfmt.toml", ".rustfmt.toml", *_RUST_TOOLCHAIN_NAMES),
         no_discovery_args=("--config-path", str(config_path("rustfmt"))),
     ),
+    # measured=True (commit B3): test_b3_real_tool_ignores_ancestor_config[markdownlint-cli2].
     "markdownlint-cli2": ToolPolicy(
         config_names=(
             ".markdownlint-cli2.jsonc",
@@ -680,11 +709,16 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         ),
         env_vars=_NODE_ENV,
         no_discovery_args=("--config", str(config_path("markdownlint"))),
+        measured=True,
     ),
+    # measured=True (commit B3): test_b3_real_tool_ignores_ancestor_config[yamllint]. allowed_extra_args: the
+    # engine's own yamllint arguments.
     "yamllint": ToolPolicy(
         config_names=(".yamllint", ".yamllint.yaml", ".yamllint.yml"),
         env_vars=("YAMLLINT_CONFIG_FILE",),
         no_discovery_args=("--config-file", str(config_path("yamllint"))),
+        allowed_extra_args=("-d", "relaxed", "--format", "parsable"),
+        measured=True,
     ),
     "hadolint": ToolPolicy(config_names=(".hadolint.yaml", ".hadolint.yml")),
     "xmllint": ToolPolicy(),
@@ -1392,6 +1426,8 @@ def _check_argv(
             raise SandboxError(f"file argument {item!r} is not a mirror path; refusing to spawn")
         file_set.add(real_item)
     configs = {_real(CONFIG_DIR / name) for name in _CONFIG_FILES.values()}
+    # WHY sys.executable: --python-executable names the RUNNING interpreter (R4), chosen by CPV, not a plugin file.
+    configs.add(_real(sys.executable))
     pathmod = _pathmod()
     for arg in argv[1:]:
         flag_form = arg.startswith("-") and "=" in arg
@@ -1617,9 +1653,18 @@ def run_tool(
     # nothing to lint. Only for a measured tool (spec 2b): an unmeasured tool spawns nothing, so its extras cannot
     # matter yet and its visible WARNING must not turn into a blocking error while its allowlist is still empty.
     if policy.measured:
+        # WHY the flag/value pair check: an allowlisted FLAG may take a value chosen at run time
+        # (--python-executable sys.executable is the running interpreter, never a plugin file), so the flag is
+        # checked and its value is checked by _check_argv like any other argument.
+        _valued = {"--python-executable"}
+        skip = False
         for arg in extra_args:
+            if skip:
+                skip = False
+                continue
             if arg not in policy.allowed_extra_args:
                 raise SandboxError(f"extra argument {arg!r} is not on the {tool} allowlist; refusing to spawn")
+            skip = arg in _valued
     if n == 0:
         return ToolResult(tool, 0)  # WHY (round 2, item 8): nothing to lint, so nothing is spawned or lost
     if not policy.measured:

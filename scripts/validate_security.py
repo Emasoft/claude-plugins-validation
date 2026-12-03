@@ -325,7 +325,10 @@ def _git_tracked_relpaths(root: Path) -> frozenset[str]:
     tracked: frozenset[str] = frozenset()
     try:
         proc = subprocess.run(
-            ["git", "ls-files", "-z"],
+            # WHY -c core.fsmonitor=false: the target .git/config may point fsmonitor at a hook, and git would
+            # run it (TRDD-Y633WUHQ G1: git against the target must never execute target code). Same guard as
+            # cpv_validation_common._git_run.
+            ["git", "-c", "core.fsmonitor=false", "ls-files", "-z"],
             cwd=key,
             capture_output=True,
             text=True,

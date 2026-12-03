@@ -61,6 +61,10 @@ class FakeResult:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+        self.tool = "fake"
+        self.rows: list = []
+        self.argv: list[str] | None = None
+        self.spawned = 1
 
 
 def _make_run(*results: FakeResult, capture_argv: list[list[str]] | None = None):
@@ -73,9 +77,9 @@ def _make_run(*results: FakeResult, capture_argv: list[list[str]] | None = None)
     """
     queue = list(results)
 
-    def fake_run(cmd, **kwargs):  # noqa: ARG001 — kwargs accepted for parity
+    def fake_run(tool, mirror, files, **kwargs):  # noqa: ARG001 — kwargs accepted for parity
         if capture_argv is not None:
-            capture_argv.append(list(cmd))
+            capture_argv.append([str(tool), *kwargs.get('extra_args', ()), *files])
         if not queue:
             return FakeResult(0, "", "")
         return queue.pop(0)
@@ -224,7 +228,7 @@ class TestLintPython:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), FakeResult(0, "", "")),
             ):
                 ok = lint_python(tmp_path, [tmp_path / "main.py"], report)
@@ -238,7 +242,7 @@ class TestLintPython:
         ruff_stdout = f"{bad}:1:1: F401 unused import\n{bad}:1:1: E401 another error\n"
         with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t] if t == "ruff" else None):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, ruff_stdout, "")),
             ):
                 ok = lint_python(tmp_path, [bad], report)
@@ -263,18 +267,21 @@ class TestLintPython:
     def test_filtered_files_passed_to_ruff_not_repo_root(self, tmp_path: Path) -> None:
         """Regression v2.63.1: ruff must receive the file list, not str(repo_root)."""
         files = [tmp_path / "a.py", tmp_path / "b.py"]
+        for f in files:
+            f.write_text("x = 1\n")
         captured: list[list[str]] = []
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t] if t == "ruff" else None):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), capture_argv=captured),
             ):
                 lint_python(tmp_path, files, report)
         assert captured, "subprocess.run was never called"
         ruff_argv = captured[0]
-        assert str(tmp_path / "a.py") in ruff_argv
-        assert str(tmp_path / "b.py") in ruff_argv
+        # TRDD-Y633WUHQ: the sandbox lints MIRROR paths, so the file names (never the plugin root) are asserted.
+        assert any(p.endswith("a.py") for p in ruff_argv)
+        assert any(p.endswith("b.py") for p in ruff_argv)
         # repo_root MUST NOT appear as a positional after the fix
         assert str(tmp_path) not in ruff_argv
 
@@ -285,35 +292,47 @@ class TestLintPython:
 
 
 class TestLintJavascript:
-    def test_skipped_when_no_eslint_config(self, tmp_path: Path) -> None:
+    def test_no_target_eslint_config_is_needed(self, tmp_path: Path) -> None:
+        # TRDD-Y633WUHQ R5: the CPV-owned flat config always applies (--no-config-lookup -c), so a target with
+        # no eslint config is linted instead of skipped.
         report = ValidationReport()
-        files = [tmp_path / "app.ts"]
-        files[0].write_text("export const x = 1;\n")
+        files = [tmp_path / "app.js"]
+        files[0].write_text("const x = 1;\n")
+        captured: list[list[str]] = []
         with patch("cpv_lint_engine._resolve", return_value=["/bin/eslint"]):
-            ok = lint_javascript(tmp_path, files, report)
+            with patch(
+                "cpv_lint_sandbox.run_tool",
+                side_effect=_make_run(FakeResult(0, "[]", ""), capture_argv=captured),
+            ):
+                ok = lint_javascript(tmp_path, files, report)
         assert ok is True
-        assert any(r.level == "INFO" and "eslint config" in r.message for r in report.results)
+        assert captured, "eslint must run without a target config"
+        assert not any(r.level == "INFO" and "eslint config" in r.message for r in report.results)
 
     def test_filtered_files_passed_to_eslint(self, tmp_path: Path) -> None:
         (tmp_path / "eslint.config.js").write_text("export default [];\n")
-        files = [tmp_path / "a.ts", tmp_path / "b.tsx"]
+        files = [tmp_path / "a.js", tmp_path / "b.jsx"]
+        for f in files:
+            f.write_text("const x = 1;\n")
         captured: list[list[str]] = []
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/eslint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "[]", ""), capture_argv=captured),
             ):
                 lint_javascript(tmp_path, files, report)
         assert captured
         argv = captured[0]
-        assert str(tmp_path / "a.ts") in argv
-        assert str(tmp_path / "b.tsx") in argv
+        # TRDD-Y633WUHQ: the sandbox lints MIRROR paths, so the file names (never the plugin root) are asserted.
+        assert any(p.endswith("a.js") for p in argv)
+        assert any(p.endswith("b.jsx") for p in argv)
         assert "." not in argv
 
     def test_eslint_error_severity_2_becomes_major(self, tmp_path: Path) -> None:
         (tmp_path / "eslint.config.js").write_text("export default [];\n")
-        files = [tmp_path / "bad.ts"]
+        files = [tmp_path / "bad.js"]
+        files[0].write_text("const a = 1;\n")
         report = ValidationReport()
         eslint_json = (
             '[{"filePath": "' + str(files[0]) + '", '
@@ -322,7 +341,7 @@ class TestLintJavascript:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/eslint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, eslint_json, "")),
             ):
                 ok = lint_javascript(tmp_path, files, report)
@@ -331,7 +350,7 @@ class TestLintJavascript:
 
     def test_missing_eslint_strict_mode_fails(self, tmp_path: Path) -> None:
         report = ValidationReport()
-        files = [tmp_path / "app.ts"]
+        files = [tmp_path / "app.js"]
         files[0].write_text("\n")
         with patch("cpv_lint_engine._resolve", return_value=None):
             ok = lint_javascript(tmp_path, files, report, strict_missing_tools=True)
@@ -351,7 +370,7 @@ class TestLintShell:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/shellcheck"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", "")),
             ):
                 ok = lint_shell(tmp_path, [f], report)
@@ -367,7 +386,7 @@ class TestLintShell:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/shellcheck"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, sc_json, "")),
             ):
                 ok = lint_shell(tmp_path, [f], report)
@@ -391,17 +410,19 @@ class TestLintShell:
 class TestLintGo:
     def test_gofmt_receives_file_list_not_dot(self, tmp_path: Path) -> None:
         files = [tmp_path / "main.go"]
+        files[0].write_text("package main\n")
         captured: list[list[str]] = []
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/gofmt"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), capture_argv=captured),
             ):
                 lint_go(tmp_path, files, report)
         assert captured
         gofmt_argv = captured[0]
-        assert str(tmp_path / "main.go") in gofmt_argv
+        # TRDD-Y633WUHQ: the sandbox lints MIRROR paths, so the file name (never the plugin root) is asserted.
+        assert any(p.endswith("main.go") for p in gofmt_argv)
         assert "." not in gofmt_argv[2:]
 
     def test_go_vet_skipped_without_go_mod(self, tmp_path: Path) -> None:
@@ -411,7 +432,7 @@ class TestLintGo:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), capture_argv=captured),
             ):
                 lint_go(tmp_path, files, report)
@@ -431,14 +452,14 @@ class TestLintGo:
 
         with patch("cpv_lint_engine._resolve", side_effect=resolve_mock):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(
                     FakeResult(0, "", ""),
                     FakeResult(0, "", ""),
                     capture_argv=captured,
                 ),
             ):
-                lint_go(tmp_path, files, report)
+                lint_go(tmp_path, files, report, allow_compile=True)
         # Expect a gofmt -l invocation AND a go vet invocation
         assert any("gofmt" in argv[0] for argv in captured)
         assert any(argv[0].endswith("go") and "vet" in argv for argv in captured)
@@ -449,7 +470,7 @@ class TestLintGo:
         gofmt_stdout = str(files[0]) + "\n"
         with patch("cpv_lint_engine._resolve", return_value=["/bin/gofmt"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, gofmt_stdout, "")),
             ):
                 ok = lint_go(tmp_path, files, report)
@@ -493,12 +514,12 @@ class TestLintRust:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/cargo"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", ""), FakeResult(0, "", "")),
             ):
                 ok = lint_rust(tmp_path, files, report)
         assert ok is False
-        assert any(r.level == "MAJOR" and "cargo fmt" in r.message for r in report.results)
+        assert any(r.level == "MAJOR" and "rustfmt" in r.message for r in report.results)
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +542,7 @@ class TestLintMarkdown:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", "")),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -541,7 +562,7 @@ class TestLintMarkdown:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", stderr)),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -576,7 +597,7 @@ class TestLintMarkdown:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", stderr)),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -605,7 +626,7 @@ class TestLintMarkdown:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", stderr)),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -628,7 +649,7 @@ class TestLintMarkdown:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", stderr)),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -646,7 +667,7 @@ class TestLintMarkdown:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(3, "", "")),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -679,7 +700,7 @@ class TestLintMarkdown:
             return FakeResult(0, "", "")
 
         with patch("cpv_lint_engine._resolve", return_value=["/bin/markdownlint-cli2"]):
-            with patch("cpv_lint_engine._run_linter", side_effect=fake_run):
+            with patch("cpv_lint_sandbox.run_tool", side_effect=fake_run):
                 lint_markdown(tmp_path, [f], report)
         # Either we found a bundled config (--config flag present) OR the
         # CPV install genuinely lacks one (in which case markdownlint runs
@@ -723,7 +744,7 @@ class TestLintYaml:
         stdout = "a.yml:1:5: [error] syntax error\n"
         with patch("cpv_lint_engine._resolve", return_value=["/bin/yamllint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, stdout, "")),
             ):
                 ok = lint_yaml(tmp_path, [f], report)
@@ -746,7 +767,7 @@ class TestLintDockerfile:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["/bin/hadolint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", "")),
             ):
                 ok = lint_dockerfile(tmp_path, [f], report)
@@ -800,7 +821,7 @@ class TestLintHtml:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/htmlhint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, stdout, "")),
             ):
                 ok = lint_html(tmp_path, [f], report)
@@ -828,7 +849,7 @@ class TestLintHtml:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/htmlhint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, stdout, "")),
             ):
                 ok = lint_html(tmp_path, [f], report)
@@ -853,7 +874,7 @@ class TestLintHtml:
         )
         with patch("cpv_lint_engine._resolve", return_value=["/bin/htmlhint"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, stdout, "")),
             ):
                 ok = lint_html(tmp_path, [f], report)
@@ -954,7 +975,7 @@ class TestLintRepoOrchestration:
         assert ok is True
 
     def test_strict_missing_tool_fails_overall(self, tmp_path: Path) -> None:
-        (tmp_path / "app.ts").write_text("export const x = 1;\n")
+        (tmp_path / "app.js").write_text("const x = 1;\n")
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=None):
             ok = lint_repo(tmp_path, report, strict_missing_tools=True)
@@ -962,7 +983,7 @@ class TestLintRepoOrchestration:
         assert any(r.level == "MAJOR" and "javascript" in r.message and "eslint" in r.message for r in report.results)
 
     def test_soft_missing_tool_passes_overall(self, tmp_path: Path) -> None:
-        (tmp_path / "app.ts").write_text("export const x = 1;\n")
+        (tmp_path / "app.js").write_text("const x = 1;\n")
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=None):
             ok = lint_repo(tmp_path, report, strict_missing_tools=False)
@@ -1065,3 +1086,70 @@ class TestRealToolSmoke:
         ok = lint_python(tmp_path, [f], report, strict_missing_tools=False)
         # Real ruff should pass on a single trivial assignment
         assert ok is True
+
+
+
+# --- F5 (TRDD-Y633WUHQ, commit B3): end-to-end severity and the strict exit code ------------------------
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="symlinks need a POSIX host")
+def test_f5_a_symlinked_shipped_file_blocks_strict(tmp_path: Path) -> None:
+    """One symlinked shipped file makes lint_python fail: a skipped input is never a clean 0.
+
+    WHY end to end through lint_python: the sandbox row for a symlink is SKIP_SEVERITY, and this is the test
+    that the ENGINE's mapping of that row keeps it blocking (a mapping that silently downgraded it to a
+    warning would still pass every unit test of the sandbox itself). The symlink is passed explicitly because
+    detect_languages never lists one (GitignoreFilter rglob skips symlinks by design).
+    """
+    import cpv_lint_engine as cle
+
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    (plugin / "ok.py").write_text("x = 1\n")
+    (plugin / "link.py").symlink_to(plugin / "ok.py")
+    report = ValidationReport()
+    passed = cle.lint_python(plugin, [plugin / "ok.py", plugin / "link.py"], report)
+    rows = [r for r in report.results if "symlink" in r.message.lower()]
+    assert rows, f"expected a symlink row, got {[r.message for r in report.results]}"
+    assert rows[0].level == "MINOR", rows[0]
+    assert passed is False, f"a symlink row must block, lint_python returned {passed}"
+
+
+def test_f5_an_unreadable_shipped_file_blocks_strict(tmp_path: Path) -> None:
+    """An unreadable shipped file blocks: the engine reports the mirror's SKIP_SEVERITY row as a blocking MINOR."""
+    import cpv_lint_engine as cle
+
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    ok = plugin / "ok.py"
+    ok.write_text("x = 1\n")
+    secret = plugin / "secret.py"
+    secret.write_text("y = 2\n")
+    secret.chmod(0)
+    try:
+        report = ValidationReport()
+        cle.lint_python(plugin, [ok, secret], report)
+    finally:
+        secret.chmod(0o644)
+    rows = [r for r in report.results if "cannot be opened" in r.message]
+    assert rows and rows[0].level == "MINOR", [r.message for r in report.results]
+
+
+def test_f5_unmapped_sandbox_severity_raises() -> None:
+    """A SandboxRow severity outside the map is a CPV bug: the engine raises instead of defaulting to warning."""
+    import cpv_lint_engine as cle
+    import cpv_lint_sandbox as sbm
+
+    row = sbm.SandboxRow("BOGUS", "x", "message", None, "ruff")
+    with pytest.raises(KeyError):
+        cle._report_sandbox_row(ValidationReport(), row)
+
+
+def test_f5_timed_out_row_is_a_warning() -> None:
+    """A timeout is the one row that is a WARNING by design (never a blocking MINOR)."""
+    import cpv_lint_engine as cle
+    import cpv_lint_sandbox as sbm
+
+    report = ValidationReport()
+    cle._report_sandbox_row(report, sbm.SandboxRow(sbm.SKIP_SEVERITY, "timed-out", "ruff timed out", None, "ruff"))
+    assert [r.level for r in report.results] == ["WARNING"]

@@ -210,6 +210,11 @@ class TestHangingLinterIsSkippedNotHung:
         def _fake_resolve(tool: str) -> list[str] | None:
             return sleeper if tool == "ruff" else None
 
+        # TRDD-Y633WUHQ: the spawn goes through cpv_lint_sandbox.run_tool, which resolves the binary itself,
+        # so the slow "ruff" is planted at the sandbox's resolver (and the engine's for its presence check).
+        import cpv_lint_sandbox
+
+        monkeypatch.setattr(cpv_lint_sandbox, "_resolve_tool_prefix", _fake_resolve)
         monkeypatch.setattr(cpv_lint_engine, "_resolve", _fake_resolve)
         monkeypatch.setattr(cpv_lint_engine, "_LINTER_TIMEOUT_DEFAULT", 0.5)
         monkeypatch.setenv("PLUGIN_REPO_LINT_TIMEOUT", "1")

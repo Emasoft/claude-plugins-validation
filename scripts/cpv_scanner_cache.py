@@ -443,33 +443,30 @@ def _probe_lock_for(scanner_name: str) -> threading.Lock:
         return lock
 
 
-def get_scanner_version(scanner_name: str) -> str:
+def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] | None = None) -> str:
     """Run ``<scanner_name> --version`` and return a normalised string.
 
-    Cached per process (subsequent calls for the same scanner are
-    O(1)). Returns ``"unknown"`` if the scanner is not on PATH or its
-    ``--version`` invocation fails — the cache key still partitions
-    correctly, just with less granularity.
+    Cached per process (subsequent calls for the same scanner are O(1)). Returns ``"unknown"`` if the scanner
+    is not on PATH or its ``--version`` invocation fails - the cache key still partitions correctly, just with
+    less granularity.
 
-    Concurrency (audit NIT #12): the cheap cache hit is checked under the
-    fast ``_VERSION_LOCK``; on a miss we acquire a PER-SCANNER probe lock
-    and DOUBLE-CHECK the cache before spawning, so the same tool's
+    TRDD-Y633WUHQ: when ``target_root`` is given, the probe spawns through ``cpv_lint_sandbox.run_tool`` on a
+    per-scanner mirror holding one CPV-written probe file, so a plugin under validation can never steer it (a
+    ``.npmrc`` node-options, a bunfig preload, a tool wrapper in the target's node_modules). validate_security
+    passes no target: its scanners are resolved from PATH and the probe only reads a version string.
+
+    Concurrency (audit NIT #12): the cheap cache hit is checked under the fast ``_VERSION_LOCK``; on a miss we
+    acquire a PER-SCANNER probe lock and DOUBLE-CHECK the cache before spawning, so the same tool's
     ``--version`` runs at most once even under the Phase-B ThreadPoolExecutor.
 
-    Special-cased scanners that don't accept a flat ``--version``:
-      - go's ``go version``
-      - none others currently
+    Special-cased scanners that don't accept a flat ``--version``: go's ``go version``.
     """
     with _VERSION_LOCK:
         if scanner_name in _VERSION_CACHE:
             return _VERSION_CACHE[scanner_name]
 
-    # Serialize the probe for THIS scanner so two threads can't both spawn
-    # ``<tool> --version``. Different tools hold different locks → still
-    # concurrent.
+    # Serialize the probe for THIS scanner so two threads can't both spawn ``<tool> --version``.
     with _probe_lock_for(scanner_name):
-        # Double-check: another thread may have populated the cache while
-        # we waited for the probe lock.
         with _VERSION_LOCK:
             if scanner_name in _VERSION_CACHE:
                 return _VERSION_CACHE[scanner_name]
@@ -479,40 +476,61 @@ def get_scanner_version(scanner_name: str) -> str:
                 _VERSION_CACHE[scanner_name] = "unknown"
             return "unknown"
 
-        # Most CPV scanners accept --version; ``go`` uses ``go version``
-        # without a flag prefix. The fall-through after a non-zero exit
-        # also catches edge cases like cargo (which emits its version on
-        # the FIRST line of stderr only when stdout is a TTY).
+        # Most CPV scanners accept --version; ``go`` uses ``go version`` without a flag prefix.
         if scanner_name == "go":
             argv = ["go", "version"]
         else:
             argv = [scanner_name, "--version"]
 
-        try:
-            result = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            version = "unknown"
+        raw = ""
+        if target_root is not None:
+            raw = _probe_version_sandboxed(scanner_name, argv, target_root)
         else:
-            # Prefer stdout; fall back to stderr (some tools — notably
-            # gofmt — print --version to stderr instead).
-            raw = (result.stdout or result.stderr or "").strip()
-            # Take only the first non-empty line; trim whitespace.
-            first = ""
-            for line in raw.splitlines():
-                stripped = line.strip()
-                if stripped:
-                    first = stripped
-                    break
-            version = first or "unknown"
+            try:
+                result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+            except (subprocess.TimeoutExpired, OSError):
+                raw = ""
+            else:
+                # Prefer stdout; fall back to stderr (gofmt prints --version to stderr).
+                raw = (result.stdout or result.stderr or "").strip()
+        # Take only the first non-empty line; trim whitespace.
+        version = "unknown"
+        for line in raw.splitlines():
+            stripped = line.strip()
+            if stripped:
+                version = stripped
+                break
 
         with _VERSION_LOCK:
             _VERSION_CACHE[scanner_name] = version
         return version
+
+
+def _probe_version_sandboxed(scanner_name: str, argv: list[str], target_root: str | os.PathLike[str]) -> str:
+    """``<scanner> --version`` through the lint sandbox; "" when the sandbox refuses or the tool is unknown.
+
+    WHY one CPV-written probe file: run_tool spawns nothing for an empty file list, and the file is written by
+    CPV into the private mirror, never copied from the plugin, so the probe cannot read plugin content.
+    """
+    import cpv_lint_sandbox as lint_sandbox
+
+    if scanner_name not in lint_sandbox.TOOL_POLICY:
+        return ""
+    try:
+        with lint_sandbox.build_mirror(target_root, [], scanner_name, label="version") as mirror:
+            probe = mirror.root / "cpv-version-probe.txt"
+            probe.write_text("probe\n", encoding="utf-8")
+            result = lint_sandbox.run_tool(
+                scanner_name,
+                mirror,
+                [probe],
+                target_root=target_root,
+                timeout=10,
+                extra_args=tuple(argv[1:]) or ("--version",),
+            )
+    except (lint_sandbox.SandboxError, OSError):
+        return ""
+    return "\n".join(p for p in (result.stdout, result.stderr) if p).strip()
 
 
 def reset_version_cache() -> None:

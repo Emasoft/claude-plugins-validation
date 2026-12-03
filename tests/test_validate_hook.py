@@ -3242,7 +3242,10 @@ def test_linter_subprocess_oserror_is_soft_minor(tmp_path: Path, monkeypatch) ->
     def _raise_oserror(*_a, **_k):
         raise OSError("simulated spawn failure")
 
-    monkeypatch.setattr(vh.subprocess, "run", _raise_oserror)
+    # TRDD-Y633WUHQ: the hook linter spawns through cpv_lint_sandbox.run_tool, so that is the boundary to break
+    import cpv_lint_sandbox
+
+    monkeypatch.setattr(cpv_lint_sandbox, "run_tool", _raise_oserror)
     r = ValidationReport()
     vh.lint_python_script(script, r)
     assert any(res.level == "MINOR" and "error" in res.message for res in r.results)
@@ -3263,7 +3266,9 @@ def test_linter_internal_bug_propagates(tmp_path: Path, monkeypatch) -> None:
     def _raise_typeerror(*_a, **_k):
         raise TypeError("simulated CPV-internal bug")
 
-    monkeypatch.setattr(vh.subprocess, "run", _raise_typeerror)
+    import cpv_lint_sandbox
+
+    monkeypatch.setattr(cpv_lint_sandbox, "run_tool", _raise_typeerror)
     r = ValidationReport()
     import pytest
 
@@ -3280,7 +3285,6 @@ def test_linter_timeout_retried_once_then_reports_warning_not_minor(tmp_path: Pa
     with text that says the result is UNKNOWN — never MINOR, which reads as a
     finding and blocks --strict.
     """
-    import subprocess
 
     import validate_hook as vh
 
@@ -3290,11 +3294,18 @@ def test_linter_timeout_retried_once_then_reports_warning_not_minor(tmp_path: Pa
     calls: list[int] = []
 
     def _always_timeout(*_a, **_k):
+        # the sandbox reports a timeout as a "timed-out" row, never as an exception
         calls.append(1)
-        raise subprocess.TimeoutExpired(cmd="ruff", timeout=30)
+        import cpv_lint_sandbox
+
+        return cpv_lint_sandbox.ToolResult(
+            "shellcheck", None, rows=[cpv_lint_sandbox.SandboxRow("WARNING", "timed-out", "timed out", None, "shellcheck")]
+        )
+
+    import cpv_lint_sandbox
 
     monkeypatch.setattr(vh, "resolve_tool_command", lambda name: [name])
-    monkeypatch.setattr(vh.subprocess, "run", _always_timeout)
+    monkeypatch.setattr(cpv_lint_sandbox, "run_tool", _always_timeout)
 
     r = ValidationReport()
     vh.lint_bash_script(script, r)
@@ -3310,7 +3321,6 @@ def test_linter_timeout_retried_once_then_reports_warning_not_minor(tmp_path: Pa
 
 def test_linter_timeout_once_then_succeeds_reports_no_timeout_finding(tmp_path: Path, monkeypatch) -> None:
     """Issue #221: a linter that times out ONCE then succeeds on retry reports no timeout finding at all."""
-    import subprocess
 
     import validate_hook as vh
 
@@ -3321,12 +3331,18 @@ def test_linter_timeout_once_then_succeeds_reports_no_timeout_finding(tmp_path: 
 
     def _timeout_then_succeed(*_a, **_k):
         calls.append(1)
+        import cpv_lint_sandbox
+
         if len(calls) == 1:
-            raise subprocess.TimeoutExpired(cmd="shellcheck", timeout=30)
-        return subprocess.CompletedProcess(args=["shellcheck"], returncode=0, stdout="", stderr="")
+            return cpv_lint_sandbox.ToolResult(
+                "shellcheck", None, rows=[cpv_lint_sandbox.SandboxRow("WARNING", "timed-out", "timed out", None, "shellcheck")]
+            )
+        return cpv_lint_sandbox.ToolResult("shellcheck", 0, "", "")
+
+    import cpv_lint_sandbox
 
     monkeypatch.setattr(vh, "resolve_tool_command", lambda name: [name])
-    monkeypatch.setattr(vh.subprocess, "run", _timeout_then_succeed)
+    monkeypatch.setattr(cpv_lint_sandbox, "run_tool", _timeout_then_succeed)
 
     r = ValidationReport()
     vh.lint_bash_script(script, r)
