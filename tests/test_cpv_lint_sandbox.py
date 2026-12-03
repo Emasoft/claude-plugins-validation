@@ -2110,6 +2110,13 @@ def test_b2a_r5_guard_no_allowed_extra_feeds_a_folder_flag() -> None:
             flag = arg.split("=", 1)[0].lower()
             assert flag not in _FOLDER_FLAGS, (tool, arg)  # --flag=value and the bare flag of a two-item form
 
+def test_b2b_policy_uses_separate_short_option_values() -> None:
+    # Path checking does not split attached short options; keep policy values in separate argv entries.
+    for tool, policy in sb.TOOL_POLICY.items():
+        for arg in (*policy.no_discovery_args, *policy.allowed_extra_args):
+            attached_short_option = arg.startswith("-") and not arg.startswith("--") and len(arg) > 2
+            assert not attached_short_option, (tool, arg)
+
 
 # --- commit B2a round 6: only the nt drive-relative shape is refused --------------------------------------
 def _drive_error(target: Path, outside: Path, arg: str) -> str | None:

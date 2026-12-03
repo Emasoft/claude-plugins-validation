@@ -3347,18 +3347,15 @@ def test_lint_timeout_scale_rejects_non_numeric(monkeypatch) -> None:
         vh._lint_timeout_scale()
 
 
-def test_lint_timeout_scale_rejects_non_positive(monkeypatch) -> None:
-    """Issue #221: CPV_LINT_TIMEOUT_SCALE=0 (and negative) fail fast rather than disabling the budget."""
+def test_lint_timeout_scale_rejects_invalid_numeric(monkeypatch) -> None:
+    """Invalid and non-positive CPV_LINT_TIMEOUT_SCALE values fail fast."""
     import pytest
     import validate_hook as vh
 
-    monkeypatch.setenv("CPV_LINT_TIMEOUT_SCALE", "0")
-    with pytest.raises(SystemExit):
-        vh._lint_timeout_scale()
-
-    monkeypatch.setenv("CPV_LINT_TIMEOUT_SCALE", "-2")
-    with pytest.raises(SystemExit):
-        vh._lint_timeout_scale()
+    for value in ("0", "-2", "nan", "inf", "-inf"):
+        monkeypatch.setenv("CPV_LINT_TIMEOUT_SCALE", value)
+        with pytest.raises(SystemExit):
+            vh._lint_timeout_scale()
 
 
 def test_lint_timeout_scale_defaults_to_one(monkeypatch) -> None:

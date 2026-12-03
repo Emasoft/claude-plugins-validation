@@ -2697,16 +2697,15 @@ def reconcile_python_runtime_deps(
 
 
 def _lint_timeout_scale() -> float:
-    """Read the CPV_LINT_TIMEOUT_SCALE override (issue #221).
+    """Read CPV_LINT_TIMEOUT_SCALE; callers may extend, not shorten CPV lint budgets.
 
-    A per-file linter timeout is a measurement of *host load at that moment*,
-    not a property of the plugin being validated -- so a single fixed budget
-    either false-blocks a slow/loaded CI runner or is too generous everywhere
-    else. One multiplier applied to all four linter budgets (shellcheck/ruff/
-    mypy/eslint) lets a caller widen (or narrow) them without CPV inventing a
-    separate env var per tool. Fails fast on a non-positive/non-numeric value
-    instead of silently ignoring it -- a caller who mistypes the override
-    would otherwise believe it took effect.
+    A per-file linter timeout is a measurement of host load at that moment,
+    not a property of the plugin being validated. A single fixed budget either
+    false-blocks a slow/loaded CI runner or is too generous everywhere else.
+    One multiplier applied to all four linter budgets (shellcheck/ruff/mypy/
+    eslint) lets a caller extend them without CPV inventing a separate env var
+    per tool. Invalid numeric values fail fast instead of silently ignoring
+    them, so a mistyped override cannot be mistaken for an effective setting.
     """
     raw = os.environ.get("CPV_LINT_TIMEOUT_SCALE")
     if raw is None or raw.strip() == "":
@@ -2717,7 +2716,10 @@ def _lint_timeout_scale() -> float:
         raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} is not a valid number") from e
     if scale <= 0:
         raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} must be a positive number")
-    return scale
+    if not scale < float("inf"):
+        raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} must be finite")
+    # The caller may extend the budget, not shorten CPV\x27s chance to check the file.
+    return max(1.0, scale)
 
 
 def _run_lint_with_timeout_retry(
