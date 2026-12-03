@@ -2898,7 +2898,7 @@ def lint_python_script(script_path: Path, report: ValidationReport) -> None:
                 script_path,
                 report,
                 timeout=30,
-                extra_args=("check", "--output-format=json"),
+                extra_args=("check", "--select=E,F,W,I", "--ignore=E501,E402", "--output-format=json"),
                 tool_name="ruff",
             )
             if result is not None and result.returncode == 0:
