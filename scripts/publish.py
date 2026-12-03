@@ -589,6 +589,36 @@ _PUSH_TIMEOUT_SEC = _CPV_TIMEOUT_SEC + 2 * _TEST_SUITE_TIMEOUT_SEC + 1800.0
 _PUSH_MAX_ATTEMPTS = 3
 
 
+def _open_https_only(http_request: Any, timeout: float) -> Any:
+    """Open `http_request` through an opener that can only speak https.
+
+    WHY (issue #287): urllib.request.urlopen accepts ANY scheme (file:, ftp:,
+    data:), which is what semgrep dynamic-urllib-use-detected flags. This
+    opener registers only the proxy, https, redirect and HTTP-error handlers;
+    no file, ftp or data handler exists, so a non-https URL cannot be opened
+    at all. build_opener is not used because it re-adds those scheme handlers
+    and would only hide the finding.
+    """
+    import urllib.error  # noqa: PLC0415 - stdlib, imported only on this path
+    import urllib.request  # noqa: PLC0415 - stdlib, imported only on this path
+
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    resp = opener.open(http_request, timeout=timeout)
+    if resp is None:
+        # OpenerDirector.open returns None, not an error, when no handler
+        # claims the URL scheme; surface it as the URLError urlopen would raise.
+        raise urllib.error.URLError("only https URLs can be opened")
+    return resp
+
+
 def fetch_latest_canon_version() -> str | None:
     """The newest canon version per the canon repo's manifest, or None.
 
@@ -604,7 +634,7 @@ def fetch_latest_canon_version() -> str | None:
         headers={"User-Agent": "cpv-publish-canon-version"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=CANON_FETCH_TIMEOUT_S) as resp:  # noqa: S310
+        with _open_https_only(req, CANON_FETCH_TIMEOUT_S) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception:  # noqa: BLE001 - any failure means "unknown", by design
         return None
@@ -4410,7 +4440,7 @@ def _resolve_marketplace_name(plugin_root: Path) -> str | None:
             url = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/.claude-plugin/marketplace.json"
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "cpv-publish-install-smoke"})  # noqa: S310
-                with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+                with _open_https_only(req, 10) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
             except Exception:  # noqa: BLE001 - unreachable manifest → SKIP, not a guess
                 continue

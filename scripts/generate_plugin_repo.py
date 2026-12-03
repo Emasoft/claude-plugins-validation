@@ -5583,6 +5583,36 @@ CANON_LATEST_URL = "https://raw.githubusercontent.com/Emasoft/claude-plugins-val
 CANON_FETCH_TIMEOUT_S = 6
 
 
+def _open_https_only(http_request, timeout):
+    """Open ``http_request`` through an opener that can only speak https.
+
+    WHY (issue #287): urllib.request.urlopen accepts ANY scheme (file:, ftp:,
+    data:), which is what semgrep dynamic-urllib-use-detected flags. This
+    opener registers only the proxy, https, redirect and HTTP-error handlers;
+    no file, ftp or data handler exists, so a non-https URL cannot be opened
+    at all. build_opener is not used because it re-adds those scheme handlers
+    and would only hide the finding.
+    """
+    import urllib.error
+    import urllib.request
+
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    resp = opener.open(http_request, timeout=timeout)  # nosec B310
+    if resp is None:
+        # OpenerDirector.open returns None, not an error, when no handler
+        # claims the URL scheme; surface it as the URLError urlopen would raise.
+        raise urllib.error.URLError("only https URLs can be opened")
+    return resp
+
+
 def fetch_latest_canon_version():
     """Newest canon version per the canon repo's manifest, or None.
 
@@ -5606,7 +5636,7 @@ def fetch_latest_canon_version():
         # to catch a scheme an attacker can choose (file:/, custom); no
         # caller-supplied value reaches this URL at all, so the finding cannot
         # apply here.
-        with urllib.request.urlopen(req, timeout=CANON_FETCH_TIMEOUT_S) as resp:  # nosec B310
+        with _open_https_only(req, CANON_FETCH_TIMEOUT_S) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
