@@ -1947,7 +1947,12 @@ _GIT_INDEX_PATHS: dict[str, Path] = {}
 _GIT_INDEX_NEGATIVE: dict[str, None] = {}
 
 
-def _git_run(root_str: str, *args: str, timeout: int) -> subprocess.CompletedProcess[bytes] | None:
+def _git_run(
+    root_str: str,
+    *args: str,
+    timeout: int,
+    input: bytes | str | None = None,  # noqa: A002 - mirrors subprocess.run's own name
+) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in ``root_str`` with an environment the caller cannot steer.
 
     Every ``GIT_*`` variable is dropped (GIT_INDEX_FILE, GIT_DIR, GIT_WORK_TREE ...
@@ -1955,12 +1960,25 @@ def _git_run(root_str: str, *args: str, timeout: int) -> subprocess.CompletedPro
     make tracked files look untracked), and ``core.fsmonitor`` is forced off so
     a repo-configured fsmonitor hook is never executed. Returns None on any
     launch failure (callers then skip nothing).
+
+    TRDD-HD4ANIV5: this is the ONLY way CPV may run git against a plugin under
+    validation. A target can carry its own ``.git`` (an archive or a local path,
+    not a fresh clone), and the repository's own configuration can make a plain
+    ``git`` call run a command (``core.fsmonitor``, ``core.hooksPath`` and the
+    pager are the known ones) — so a bare ``subprocess.run(["git", ...])`` on the
+    target tree is a code-execution route, not a style choice.
+
+    ``input`` feeds git's stdin as BYTES (``check-attr --stdin``, ``check-ignore
+    --stdin``). Output is always bytes: callers that want text decode with
+    ``errors="surrogateescape"`` so a non-UTF-8 path survives round-trip.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         return subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", root_str, *args],
+            # --no-pager: the pager is a repository/user-configured program too.
+            ["git", "--no-pager", "-c", "core.fsmonitor=false", "-C", root_str, *args],
             capture_output=True,
+            input=input,
             env=env,
             timeout=timeout,
         )
@@ -5886,15 +5904,11 @@ def get_gitignored_files(root_path: Path) -> set[str]:
 
     # Try using git check-ignore for accuracy (respects .gitignore hierarchy)
     try:
-        result = subprocess.run(
-            ["git", "ls-files", "--ignored", "--exclude-standard", "--others", "--directory"],
-            cwd=root_path,
-            capture_output=True,
-            text=True,
-            timeout=30,
+        result = _git_run(
+            str(root_path), "ls-files", "--ignored", "--exclude-standard", "--others", "--directory", timeout=30
         )
-        if result.returncode == 0:
-            for line in result.stdout.strip().split("\n"):
+        if result is not None and result.returncode == 0:
+            for line in result.stdout.decode("utf-8", "surrogateescape").strip().split("\n"):
                 if line:
                     ignored.add(line.rstrip("/"))
             return ignored
@@ -5946,19 +5960,18 @@ def gitignored_unshipped_paths(plugin_root: Path) -> set[str] | None:
     so a force-added tracked file under an ignored dir stays scannable).
     """
     try:
-        result = subprocess.run(
-            ["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"],
-            cwd=plugin_root,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
+        result = _git_run(
+            str(plugin_root), "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", timeout=30
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
-    if result.returncode != 0:
+    if result is None or result.returncode != 0:
         return None
-    return {line.rstrip("/") for line in result.stdout.splitlines() if line.strip()}
+    return {
+        line.rstrip("/")
+        for line in result.stdout.decode("utf-8", "surrogateescape").splitlines()
+        if line.strip()
+    }
 
 
 def path_is_unshipped(rel_posix: str, unshipped: set[str]) -> bool:
@@ -5990,19 +6003,16 @@ def tracked_but_gitignored_paths(plugin_root: Path) -> list[str] | None:
     tracked files that match the active ignore rules.
     """
     try:
-        result = subprocess.run(
-            ["git", "ls-files", "--cached", "--ignored", "--exclude-standard"],
-            cwd=plugin_root,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
+        result = _git_run(
+            str(plugin_root), "ls-files", "--cached", "--ignored", "--exclude-standard", timeout=30
         )
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
         return None
-    if result.returncode != 0:
+    if result is None or result.returncode != 0:
         return None
-    return sorted({line.strip() for line in result.stdout.splitlines() if line.strip()})
+    return sorted(
+        {line.strip() for line in result.stdout.decode("utf-8", "surrogateescape").splitlines() if line.strip()}
+    )
 
 
 def parse_gitignore(gitignore_path: Path) -> list[str]:
@@ -6985,32 +6995,18 @@ def resolve_project_root(anchor: Path | None = None) -> Path:
     start = (anchor or Path.cwd()).resolve()
 
     try:
-        wt = subprocess.run(
-            ["git", "worktree", "list", "--porcelain"],
-            cwd=str(start),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        if wt.returncode == 0:
-            for line in wt.stdout.splitlines():
+        wt = _git_run(str(start), "worktree", "list", "--porcelain", timeout=5)
+        if wt is not None and wt.returncode == 0:
+            for line in wt.stdout.decode("utf-8", "surrogateescape").splitlines():
                 if line.startswith("worktree "):
                     return Path(line[len("worktree ") :].strip()).resolve()
     except (FileNotFoundError, subprocess.SubprocessError):
         pass
 
     try:
-        top = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=str(start),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
-        )
-        if top.returncode == 0 and top.stdout.strip():
-            return Path(top.stdout.strip()).resolve()
+        top = _git_run(str(start), "rev-parse", "--show-toplevel", timeout=5)
+        if top is not None and top.returncode == 0 and top.stdout.strip():
+            return Path(top.stdout.decode("utf-8", "surrogateescape").strip()).resolve()
     except (FileNotFoundError, subprocess.SubprocessError):
         pass
 

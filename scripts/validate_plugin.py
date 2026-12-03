@@ -76,6 +76,7 @@ from cpv_mod_register_scan import scan_types_contract
 from cpv_validation_common import (
     COLORS,
     ValidationReport,
+    _git_run,
     _is_vendored_root_dir,
     check_remote_execution_guard,
     emit_phase_done,
@@ -2629,17 +2630,22 @@ def check_lfs_shipped_files(plugin_root: Path, report: ValidationReport) -> None
     Not a git repo / git unavailable → no finding (tracked-ness is unknowable).
     """
     try:
-        tracked = subprocess.run(
-            ["git", "-C", str(plugin_root), "ls-files", "-z"],
-            capture_output=True, text=True, timeout=30, check=True,
-        ).stdout.split("\0")
-        tracked = [p for p in tracked if p]
+        # TRDD-HD4ANIV5: git on the TARGET tree goes through the hardened helper.
+        tracked_proc = _git_run(str(plugin_root), "ls-files", "-z", timeout=30)
+        if tracked_proc is None or tracked_proc.returncode != 0:
+            return
+        tracked = [p for p in tracked_proc.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
         if not tracked:
             return
-        attrs = subprocess.run(
-            ["git", "-C", str(plugin_root), "check-attr", "-z", "--stdin", "filter"],
-            input="\0".join(tracked), capture_output=True, text=True, timeout=30, check=True,
-        ).stdout.split("\0")
+        attrs_proc = _git_run(
+            str(plugin_root),
+            "check-attr", "-z", "--stdin", "filter",
+            timeout=30,
+            input=b"\0".join(os.fsencode(p) for p in tracked),
+        )
+        if attrs_proc is None or attrs_proc.returncode != 0:
+            return
+        attrs = attrs_proc.stdout.decode("utf-8", "surrogateescape").split("\0")
     except (OSError, subprocess.SubprocessError):
         return
     # -z output is a flat path, attribute, value triplet stream.
@@ -5092,14 +5098,10 @@ def _claude_dir_has_tracked_content(plugin_root: Path) -> bool:
     dir" case still fires.
     """
     try:
-        result = subprocess.run(
-            ["git", "ls-files", "--", ".claude/"],
-            cwd=plugin_root,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
+        result = _git_run(str(plugin_root), "ls-files", "--", ".claude/", timeout=15)
     except (OSError, subprocess.SubprocessError):
+        return False
+    if result is None:
         return False
     # `git ls-files` exits 0 with an empty stdout when nothing is tracked, and
     # exits 128 when not a git repo — both → no tracked content → keep the check.
@@ -5144,15 +5146,14 @@ def _gitignore_covers_category(plugin_root: Path, patterns: list[str], lines: li
         # candidates git exits 128 ("--quiet is only valid with a single
         # pathname"), which silently sent every multi-candidate category to
         # the substring fallback. --stdin takes any number of paths.
-        result = subprocess.run(
-            ["git", "check-ignore", "-q", "-z", "--stdin"],
-            input=b"".join(os.fsencode(candidate) + b"\0" for candidate in candidates),
-            cwd=plugin_root,
-            capture_output=True,
+        result = _git_run(
+            str(plugin_root),
+            "check-ignore", "-q", "-z", "--stdin",
             timeout=15,
+            input=b"".join(os.fsencode(candidate) + b"\0" for candidate in candidates),
         )
         # git returns 128 when not a git repo / other fatal error -> fall back.
-        if result.returncode in (0, 1):
+        if result is not None and result.returncode in (0, 1):
             return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
         pass
@@ -7547,19 +7548,12 @@ def _git_tags(plugin_root: Path) -> list[str] | None:
     if not (plugin_root / ".git").exists():
         return None
     try:
-        r = subprocess.run(
-            ["git", "tag", "--list"],
-            capture_output=True,
-            text=True,
-            cwd=str(plugin_root),
-            check=False,
-            timeout=10,
-        )
+        r = _git_run(str(plugin_root), "tag", "--list", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
-    if r.returncode != 0:
+    if r is None or r.returncode != 0:
         return None
-    return [t.strip() for t in r.stdout.splitlines() if t.strip()]
+    return [t.strip() for t in r.stdout.decode("utf-8", "surrogateescape").splitlines() if t.strip()]
 
 
 def check_dependency_resolution_tags(plugin_root: Path, report: ValidationReport) -> None:
