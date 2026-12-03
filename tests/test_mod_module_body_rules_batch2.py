@@ -17,7 +17,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from cpv_mod_register_scan import _EVENT_NAMES, _EVENT_NAMESPACES, scan_module_body, scan_types_contract  # noqa: E402
+from cpv_mod_register_scan import (  # noqa: E402
+    _EVENT_NAMES,
+    _EVENT_NAMESPACES,
+    scan_module_body,
+    scan_types_contract,
+)
 from cpv_validation_common import ValidationReport  # noqa: E402
 from validate_hook import HookValidationReport, validate_hooks_data  # noqa: E402
 from validate_plugin import validate_manifest  # noqa: E402

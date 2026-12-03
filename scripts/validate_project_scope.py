@@ -391,7 +391,9 @@ def _flag_malformed_permission_rules(data: dict[str, Any], report: ValidationRep
     ``cpv_validation_common.check_permission_rule_syntax`` for the full
     rationale and severity discipline.
     """
-    from cpv_validation_common import check_permission_rule_syntax  # lazy to avoid cycle
+    from cpv_validation_common import (
+        check_permission_rule_syntax,  # lazy to avoid cycle
+    )
 
     permissions = data.get("permissions")
     if not isinstance(permissions, dict):

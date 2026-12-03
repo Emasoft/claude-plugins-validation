@@ -192,7 +192,10 @@ class TestD1WiredIntoSkillAndCommandValidators:
         assert not any("Duplicate top-level frontmatter key" in m for m in _messages(report, "MAJOR"))
 
     def test_command_validator_reports_duplicate_key(self):
-        from validate_command import CommandValidationReport, validate_frontmatter_exists  # noqa: PLC0415
+        from validate_command import (  # noqa: PLC0415
+            CommandValidationReport,
+            validate_frontmatter_exists,
+        )
 
         content = (
             "---\nname: my-command\ndescription: Use when testing duplicates.\n"
@@ -203,7 +206,10 @@ class TestD1WiredIntoSkillAndCommandValidators:
         assert any("Duplicate top-level frontmatter key" in m for m in _messages(report, "MAJOR"))
 
     def test_command_validator_clean_frontmatter_has_no_duplicate_finding(self):
-        from validate_command import CommandValidationReport, validate_frontmatter_exists  # noqa: PLC0415
+        from validate_command import (  # noqa: PLC0415
+            CommandValidationReport,
+            validate_frontmatter_exists,
+        )
 
         content = "---\nname: my-command\ndescription: Use when testing the clean path.\nallowed-tools: Read\n---\n\nBody.\n"
         report = CommandValidationReport()

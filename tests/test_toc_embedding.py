@@ -20,7 +20,11 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_validation_common import ValidationReport, extract_toc_headings, validate_toc_embedding  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    extract_toc_headings,
+    validate_toc_embedding,
+)
 
 
 class TestExtractTocHeadings:

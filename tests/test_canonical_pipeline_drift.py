@@ -247,7 +247,11 @@ def test_drift_recommendation_text_only_claims_features_the_templates_emit() -> 
     """
     import re as _re
 
-    from generate_plugin_repo import gen_ci_yml, gen_notify_marketplace_yml, gen_release_yml
+    from generate_plugin_repo import (
+        gen_ci_yml,
+        gen_notify_marketplace_yml,
+        gen_release_yml,
+    )
 
     src = (REPO_ROOT / "scripts" / "validate_plugin.py").read_text(encoding="utf-8")
     # The full recommendation text is what the validator can put after

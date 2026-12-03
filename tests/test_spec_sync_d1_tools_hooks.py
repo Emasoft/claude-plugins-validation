@@ -31,7 +31,11 @@ from cpv_validation_common import (
     is_valid_model,
     is_valid_plugin_env_var,
 )
-from validate_agent import AgentValidationReport, validate_model_field, validate_tools_field
+from validate_agent import (
+    AgentValidationReport,
+    validate_model_field,
+    validate_tools_field,
+)
 from validate_hook import COMMON_TOOL_NAMES, extract_script_paths, validate_command_hook
 
 # ---------------------------------------------------------------------------

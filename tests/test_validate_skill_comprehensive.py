@@ -1344,7 +1344,10 @@ class TestFieldWhitelistDeprecated:
 
     def test_when_to_use_is_not_flagged_as_deprecated(self):
         """when_to_use is an official v2.1.98+ field, NOT deprecated."""
-        from validate_skill_comprehensive import DEPRECATED_FIELDS, validate_field_whitelist
+        from validate_skill_comprehensive import (
+            DEPRECATED_FIELDS,
+            validate_field_whitelist,
+        )
 
         report = ValidationReport(skill_path="test")
         frontmatter = {"name": "test", "when_to_use": "always"}
@@ -1377,7 +1380,10 @@ class TestTokenBudgetBranches:
         isolates the body-token MAJOR from the line-count MAJOR.
         """
         from cpv_token_estimate import estimate_tokens
-        from validate_skill_comprehensive import SKILL_BODY_TOKEN_LIMIT, validate_token_budget
+        from validate_skill_comprehensive import (
+            SKILL_BODY_TOKEN_LIMIT,
+            validate_token_budget,
+        )
 
         body = " ".join(f"token{i}" for i in range(8000))
         # Sanity-pin the fixture: clearly over the token limit, clearly under the line limit.
@@ -1416,7 +1422,10 @@ class TestTokenBudgetBranches:
         body-token MAJOR (TRDD-021250b5).
         """
         from cpv_token_estimate import estimate_tokens
-        from validate_skill_comprehensive import SKILL_BODY_TOKEN_LIMIT, validate_token_budget
+        from validate_skill_comprehensive import (
+            SKILL_BODY_TOKEN_LIMIT,
+            validate_token_budget,
+        )
 
         # Chinese prose repeated until clearly over the token budget, on one line.
         body = "这是一个用于测试令牌预算的中文段落。" * 2000

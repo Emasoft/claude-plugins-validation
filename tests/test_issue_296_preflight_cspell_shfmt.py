@@ -9,7 +9,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from cpv_ci_preflight import _CSPELL_LINTER_ID, PreflightResult, _gate_cspell, _gate_shfmt, _shfmt_shell_paths
+from cpv_ci_preflight import (
+    _CSPELL_LINTER_ID,
+    PreflightResult,
+    _gate_cspell,
+    _gate_shfmt,
+    _shfmt_shell_paths,
+)
 
 # Mega-Linter v8.8.0, megalinter/descriptors/bash.megalinter-descriptor.yml. BASH_SHFMT has no
 # file filter of its own, so it inherits the BASH descriptor's:

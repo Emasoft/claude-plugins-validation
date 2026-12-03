@@ -117,7 +117,9 @@ from validate_hook import (
 from validate_hook import (
     validate_hooks as validate_hook_file,
 )
-from validate_hook_precedence import validate_hook_precedence as validate_hook_precedence_file
+from validate_hook_precedence import (
+    validate_hook_precedence as validate_hook_precedence_file,
+)
 from validate_lsp import validate_plugin_lsp
 from validate_mcp import validate_plugin_mcp
 from validate_rules import validate_rules_directory
@@ -2499,7 +2501,9 @@ def validate_structure(plugin_root: Path, report: ValidationReport, marketplace_
                 has_extra_kn_mp = "extraKnownMarketplaces" in settings_data
                 has_strict_kn_mp = "strictKnownMarketplaces" in settings_data
                 if has_extra_kn_mp or has_strict_kn_mp:
-                    from validate_settings_marketplace import validate_settings_marketplace_file
+                    from validate_settings_marketplace import (
+                        validate_settings_marketplace_file,
+                    )
 
                     sm_report = validate_settings_marketplace_file(settings_path)
                     report.merge(sm_report)

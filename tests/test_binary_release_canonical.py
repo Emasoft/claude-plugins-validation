@@ -157,7 +157,10 @@ def test_empty_text_is_not_canonical() -> None:
 
 def test_req1_canonical_clears_sha_pin() -> None:
     """(a) Canonical: every third-party `uses:` is SHA-pinned → requirement met."""
-    from cpv_pipeline_profile import BR_REQ_SHA_PINNED_ACTIONS, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_SHA_PINNED_ACTIONS,
+        is_binary_release_canonical_shape,
+    )
 
     _, missing = is_binary_release_canonical_shape(_CANONICAL_RELEASE_YML)
     assert BR_REQ_SHA_PINNED_ACTIONS not in missing
@@ -165,7 +168,10 @@ def test_req1_canonical_clears_sha_pin() -> None:
 
 def test_req1_floating_third_party_tag_warns() -> None:
     """(b) A third-party action pinned to a floating @v1 → requirement MISSING."""
-    from cpv_pipeline_profile import BR_REQ_SHA_PINNED_ACTIONS, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_SHA_PINNED_ACTIONS,
+        is_binary_release_canonical_shape,
+    )
 
     text = _CANONICAL_RELEASE_YML.replace(
         "dtolnay/rust-toolchain@9f6943f63d2af49b34a2851b35d4a9ce93a9c3a1",
@@ -178,7 +184,10 @@ def test_req1_floating_third_party_tag_warns() -> None:
 
 def test_req1_unpinned_third_party_bare_owner_action_warns() -> None:
     """A bare `owner/action` (no @ref at all) is unpinned → requirement MISSING."""
-    from cpv_pipeline_profile import BR_REQ_SHA_PINNED_ACTIONS, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_SHA_PINNED_ACTIONS,
+        is_binary_release_canonical_shape,
+    )
 
     text = _CANONICAL_RELEASE_YML.replace(
         "dtolnay/rust-toolchain@9f6943f63d2af49b34a2851b35d4a9ce93a9c3a1",
@@ -190,7 +199,10 @@ def test_req1_unpinned_third_party_bare_owner_action_warns() -> None:
 
 def test_req1_actions_org_major_tag_is_accepted() -> None:
     """A first-party `actions/<x>@v4` major tag is accepted (not a miss)."""
-    from cpv_pipeline_profile import BR_REQ_SHA_PINNED_ACTIONS, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_SHA_PINNED_ACTIONS,
+        is_binary_release_canonical_shape,
+    )
 
     # The canonical fixture already uses `actions/checkout@v4`; assert it does
     # NOT trip the SHA-pin requirement on its own.
@@ -212,7 +224,10 @@ def test_req1_local_action_is_accepted() -> None:
 
 def test_req2_canonical_clears_least_privilege() -> None:
     """(a) Canonical: build job contents:read + exactly one contents:write → met."""
-    from cpv_pipeline_profile import BR_REQ_LEAST_PRIVILEGE, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_LEAST_PRIVILEGE,
+        is_binary_release_canonical_shape,
+    )
 
     _, missing = is_binary_release_canonical_shape(_CANONICAL_RELEASE_YML)
     assert BR_REQ_LEAST_PRIVILEGE not in missing
@@ -220,7 +235,10 @@ def test_req2_canonical_clears_least_privilege() -> None:
 
 def test_req2_build_job_with_write_warns() -> None:
     """(b) Build job granted contents:write (two write jobs) → requirement MISSING."""
-    from cpv_pipeline_profile import BR_REQ_LEAST_PRIVILEGE, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_LEAST_PRIVILEGE,
+        is_binary_release_canonical_shape,
+    )
 
     # Flip the build job's `contents: read` to `contents: write` → 2 writes.
     text = _CANONICAL_RELEASE_YML.replace(
@@ -235,7 +253,10 @@ def test_req2_build_job_with_write_warns() -> None:
 
 def test_req2_no_write_job_warns() -> None:
     """A workflow with NO contents:write (no release-upload job) → requirement MISSING."""
-    from cpv_pipeline_profile import BR_REQ_LEAST_PRIVILEGE, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_LEAST_PRIVILEGE,
+        is_binary_release_canonical_shape,
+    )
 
     text = _CANONICAL_RELEASE_YML.replace(
         "    permissions:\n      contents: write",
@@ -248,7 +269,10 @@ def test_req2_no_write_job_warns() -> None:
 
 def test_req2_no_read_job_warns() -> None:
     """A workflow with NO contents:read (build job not least-priv) → requirement MISSING."""
-    from cpv_pipeline_profile import BR_REQ_LEAST_PRIVILEGE, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_LEAST_PRIVILEGE,
+        is_binary_release_canonical_shape,
+    )
 
     text = _CANONICAL_RELEASE_YML.replace(
         "    permissions:\n      contents: read",
@@ -305,7 +329,10 @@ def test_req3_per_asset_sha256_alone_satisfies() -> None:
 
 def test_req4_canonical_clears_matrix() -> None:
     """(a) Canonical: a matrix over rust targets → requirement met."""
-    from cpv_pipeline_profile import BR_REQ_BUILD_MATRIX, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_BUILD_MATRIX,
+        is_binary_release_canonical_shape,
+    )
 
     _, missing = is_binary_release_canonical_shape(_CANONICAL_RELEASE_YML)
     assert BR_REQ_BUILD_MATRIX not in missing
@@ -313,7 +340,10 @@ def test_req4_canonical_clears_matrix() -> None:
 
 def test_req4_no_matrix_warns() -> None:
     """(b) A single-target workflow (no matrix, no target tokens) → requirement MISSING."""
-    from cpv_pipeline_profile import BR_REQ_BUILD_MATRIX, is_binary_release_canonical_shape
+    from cpv_pipeline_profile import (
+        BR_REQ_BUILD_MATRIX,
+        is_binary_release_canonical_shape,
+    )
 
     # Strip the matrix block AND every target token the target-regex keys on.
     text = (

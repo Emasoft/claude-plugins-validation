@@ -137,7 +137,10 @@ def test_remote_validation_shape_detected(tmp_path: Path) -> None:
 def test_remote_gate_but_vendored_validator_is_standard(tmp_path: Path) -> None:
     """A plugin that invokes the remote gate BUT keeps a vendored validator is
     `standard` — it has a local validator, so it is not de-vendored."""
-    from cpv_pipeline_profile import is_remote_validation_shape, resolve_pipeline_profile
+    from cpv_pipeline_profile import (
+        is_remote_validation_shape,
+        resolve_pipeline_profile,
+    )
 
     p = _mk_plugin(tmp_path, name="hybrid")
     _write_remote_validation_publish(p)
@@ -195,7 +198,11 @@ def test_submodule_build_shape_detected(tmp_path: Path) -> None:
 
 def test_dev_tests_submodule_is_not_submodule_build(tmp_path: Path) -> None:
     """A strip-dev-parts `dev/tests` submodule is NOT a build-source submodule."""
-    from cpv_pipeline_profile import has_build_source_submodule, is_submodule_build_shape, resolve_pipeline_profile
+    from cpv_pipeline_profile import (
+        has_build_source_submodule,
+        is_submodule_build_shape,
+        resolve_pipeline_profile,
+    )
 
     p = _mk_plugin(tmp_path, name="dev-sub")
     (p / ".gitmodules").write_text('[submodule "tests"]\n\tpath = dev/tests\n\turl = u\n')
@@ -236,7 +243,10 @@ def test_classify_submodules_no_gitmodules_is_empty(tmp_path: Path) -> None:
 
 def test_empty_bin_dir_does_not_trip_submodule_build(tmp_path: Path) -> None:
     """A bin/ holding only hidden files (.gitkeep) is not a prebuilt-artifact dir."""
-    from cpv_pipeline_profile import has_committed_bin_artifacts, is_submodule_build_shape
+    from cpv_pipeline_profile import (
+        has_committed_bin_artifacts,
+        is_submodule_build_shape,
+    )
 
     p = _mk_plugin(tmp_path, name="empty-bin")
     _write_build_source_submodule(p)
@@ -522,7 +532,10 @@ def test_detect_pipeline_profile_notes_standard_plus_compiled(tmp_path: Path) ->
     """A standard plugin that ALSO ships a compiled component keeps the `standard`
     profile, and the fact is exposed via standard_profile_ships_compiled (the real
     consumer of plugin_ships_compiled inside detect_pipeline_profile)."""
-    from cpv_pipeline_profile import detect_pipeline_profile, standard_profile_ships_compiled
+    from cpv_pipeline_profile import (
+        detect_pipeline_profile,
+        standard_profile_ships_compiled,
+    )
 
     p = _mk_plugin(tmp_path, name="std-compiled")
     (p / "scripts" / "publish.py").write_text("# python publish\n")
@@ -534,7 +547,10 @@ def test_detect_pipeline_profile_notes_standard_plus_compiled(tmp_path: Path) ->
 def test_detect_pipeline_profile_bare_standard_not_noted(tmp_path: Path) -> None:
     """A bare (pure-python) standard plugin resolves standard and is NOT noted as
     shipping compiled — the note fires only when a compiled component is present."""
-    from cpv_pipeline_profile import detect_pipeline_profile, standard_profile_ships_compiled
+    from cpv_pipeline_profile import (
+        detect_pipeline_profile,
+        standard_profile_ships_compiled,
+    )
 
     p = _mk_plugin(tmp_path, name="std-bare")
     (p / "scripts" / "publish.py").write_text("# python only\n")
@@ -545,7 +561,10 @@ def test_detect_pipeline_profile_bare_standard_not_noted(tmp_path: Path) -> None
 def test_standard_profile_ships_compiled_is_standard_only(tmp_path: Path) -> None:
     """A submodule-build plugin ships compiled but is NOT `standard`, so the
     standard-only NOTE helper returns False (the profile str contract is intact)."""
-    from cpv_pipeline_profile import detect_pipeline_profile, standard_profile_ships_compiled
+    from cpv_pipeline_profile import (
+        detect_pipeline_profile,
+        standard_profile_ships_compiled,
+    )
 
     p = _mk_plugin(tmp_path, name="sub-build")
     _write_build_source_submodule(p)

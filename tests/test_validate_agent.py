@@ -1339,7 +1339,10 @@ class TestValidatePluginShippedRestrictionsUnit:
         negative control (a still-unlisted known field keeps its MINOR) lives
         in test_cc_spec_sync_2_1_281_common.py.
         """
-        from validate_agent import KNOWN_FRONTMATTER_FIELDS, PLUGIN_SHIPPED_AGENT_ALLOWED_FIELDS
+        from validate_agent import (
+            KNOWN_FRONTMATTER_FIELDS,
+            PLUGIN_SHIPPED_AGENT_ALLOWED_FIELDS,
+        )
 
         for field in ("experimental", "color", "omitClaudeMd"):
             assert field in KNOWN_FRONTMATTER_FIELDS, field

@@ -4064,7 +4064,10 @@ def validate_dependency_cascade(marketplace_dir: Path) -> list[ValidationResult]
     ``validate_plugin.py`` uses.
     """
     try:
-        from validate_dependencies import build_marketplace_context, validate_dependencies
+        from validate_dependencies import (
+            build_marketplace_context,
+            validate_dependencies,
+        )
     except ImportError as e:
         return [
             ValidationResult(

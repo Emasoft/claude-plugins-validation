@@ -106,7 +106,10 @@ class TestSourceShapeContract:
     """The validator requires source to be a nested object, not flat siblings."""
 
     def _validate_entry(self, entry: dict):
-        from validate_marketplace import _validate_known_entry_fields, validate_plugin_source
+        from validate_marketplace import (
+            _validate_known_entry_fields,
+            validate_plugin_source,
+        )
 
         marketplace_dir = Path("/tmp")
         results = []

@@ -215,7 +215,10 @@ def test_splice_refuses_when_an_anchor_is_missing() -> None:
     success — the stage would be defined and never called. Both anchors fail loud.
     """
     import pytest
-    from generate_plugin_repo import _PUBLISH_MAIN_GUARD, _splice_submodule_build_section
+    from generate_plugin_repo import (
+        _PUBLISH_MAIN_GUARD,
+        _splice_submodule_build_section,
+    )
 
     call = "    stage_commit_and_push(root, new_ver, args.dry_run)\n"
     ok = f"def main() -> int:\n{call}    return 0\n\n\n{_PUBLISH_MAIN_GUARD}"

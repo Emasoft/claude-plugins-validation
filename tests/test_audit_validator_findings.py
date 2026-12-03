@@ -221,7 +221,10 @@ class TestDocLinkBalancedParens:
     """doc #5 — a link target with balanced parens is not truncated."""
 
     def test_link_with_parens_not_broken(self, tmp_path):
-        from validate_documentation import DocumentationValidationReport, validate_broken_links
+        from validate_documentation import (
+            DocumentationValidationReport,
+            validate_broken_links,
+        )
 
         (tmp_path / ".claude-plugin").mkdir()
         (tmp_path / ".claude-plugin" / "plugin.json").write_text('{"name": "p"}', encoding="utf-8")
@@ -239,7 +242,10 @@ class TestSkillProseQualityWarnings:
     """agent #7 — heuristic prose quality-opinions are advisory WARNING, not MINOR."""
 
     def test_time_sensitive_info_is_warning_not_minor(self):
-        from validate_skill_comprehensive import ComprehensiveSkillReport, validate_time_sensitive_info
+        from validate_skill_comprehensive import (
+            ComprehensiveSkillReport,
+            validate_time_sensitive_info,
+        )
 
         # Production passes the comprehensive report subclass (its warning()/minor()
         # accept the `category` kwarg these checks use).

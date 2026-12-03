@@ -35,7 +35,13 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from cpv_mod_register_scan import _ESCAPED_STRING_MARK, JSX_SUFFIXES, Tok, _Lexer, _Undecided
+from cpv_mod_register_scan import (
+    _ESCAPED_STRING_MARK,
+    JSX_SUFFIXES,
+    Tok,
+    _Lexer,
+    _Undecided,
+)
 
 Severity = Literal["info", "warning", "major"]
 

@@ -92,7 +92,9 @@ class TestSelfCredentialsPathEscape:
     self-credentials path (it can escape home)."""
 
     def _safe(self, expr: str) -> bool:
-        from _skillaudit_python_context import _path_chain_has_home_anchor_and_safe_basename
+        from _skillaudit_python_context import (
+            _path_chain_has_home_anchor_and_safe_basename,
+        )
 
         return _path_chain_has_home_anchor_and_safe_basename(ast.parse(expr, mode="eval").body)
 

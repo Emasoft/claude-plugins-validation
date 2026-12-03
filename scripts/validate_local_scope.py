@@ -271,7 +271,9 @@ def _flag_malformed_permission_rules_local(data: dict[str, Any], report: Validat
     same shared checker, same severity discipline; see
     ``cpv_validation_common.check_permission_rule_syntax`` for the rationale.
     """
-    from cpv_validation_common import check_permission_rule_syntax  # lazy to avoid cycle
+    from cpv_validation_common import (
+        check_permission_rule_syntax,  # lazy to avoid cycle
+    )
 
     permissions = data.get("permissions")
     if not isinstance(permissions, dict):

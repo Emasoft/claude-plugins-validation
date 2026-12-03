@@ -134,7 +134,10 @@ class TestMarketplaceValidationReport:
 
     def test_add_marketplace_result(self):
         """add_marketplace_result() must create MarketplaceValidationResult with category/suggestion."""
-        from validate_marketplace import MarketplaceValidationReport, MarketplaceValidationResult
+        from validate_marketplace import (
+            MarketplaceValidationReport,
+            MarketplaceValidationResult,
+        )
 
         r = MarketplaceValidationReport()
         r.add_marketplace_result(
