@@ -3819,6 +3819,15 @@ _CSPELL_BASE_WORDS: tuple[str, ...] = (
     "unconfigured",
     "unpushed",
     "unrunnable",
+    # -- Measured 2026-12-03 on a fresh scaffold (the wave-2 cspell gate): the
+    # generated pre-push hook's own words. `userinfo`/`pushurl` are git config
+    # keys and url parts, `subshell` a shell concept, `symref` the
+    # `git ls-remote --symref` flag. Every one is the CORRECT spelling for what
+    # it names, so the dictionary carries it rather than the comment dodging it.
+    "pushurl",
+    "subshell",
+    "symref",
+    "userinfo",
 )
 
 # A plugin-term token must be ≥ this long to be worth listing (cspell's default

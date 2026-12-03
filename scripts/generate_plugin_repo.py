@@ -3045,7 +3045,7 @@ def run_gate(root: Path) -> int:
     local_ver = get_current_version(root)
     if local_ver:
         gate_remote = _publish_remote(root)
-        # TRDD-D348LE41: fetch first (local tracking refs may be stale) and tell "no remote
+        # Remote state: fetch first (local tracking refs may be stale) and tell "no remote
         # state exists" (skip) apart from "remote state exists but is unreadable" (unknown).
         _g1_unknown = ""
         _g1_checkable = _remote_configured(root, gate_remote)
@@ -3092,9 +3092,9 @@ def run_gate(root: Path) -> int:
             _g1_unknown = (f"the branch on publish remote '{gate_remote}' exists but its "
                            f".claude-plugin/plugin.json could not be read")
         if _g1_unknown:
-            # WHY (TRDD-D348LE41): with the remote state UNKNOWN, "skip the check" would render
+            # WHY (remote state unknown): with the remote state UNKNOWN, "skip the check" would render
             # "we could not look" as "nothing to compare". In a push context (or unknown
-            # ancestry) that lets an unbumped version through, so BLOCK; a standalone run
+            # ancestry) that lets a version that was never bumped through, so BLOCK; a standalone run
             # pushes nothing, so it warns and continues.
             if push_ctx is False:
                 cprint(f"  {YELLOW}WARNING: {_g1_unknown}: the remote version is UNKNOWN, version-bump check SKIPPED (standalone run, no push to protect).{NC}")
@@ -4159,7 +4159,7 @@ _FETCH_RETRY_BACKOFF_SEC: tuple[float, ...] = (2.0, 5.0)
 _FETCH_PROBE_TIMEOUT_SEC = 60
 # (repo root, remote) pairs fetched successfully in this process. Only SUCCESS is
 # memoised: a failed fetch exits the pipeline right away, so there is no stale
-# failure to remember (TRDD-E4BTHVZO).
+# failure to remember (remote fetch failure, fail-closed).
 _remote_fetched: set[tuple[str, str]] = set()
 
 
@@ -4263,11 +4263,11 @@ def _read_remote_version(plugin_root: Path) -> str | None:
     WHY fail closed: on 2026-11-28 a failed fetch (`--tags` on stale local tags) fell back
     to the local plugin.json (already 5.31.0, origin at 5.30.0), so CPV's own
     publish double-bumped to 5.32.0 and pushed with the remote state unknown
-    (TRDD-VCHYLHCV). A fallback to the local baseline is only correct when
+    (bump-baseline fallback). A fallback to the local baseline is only correct when
     there is provably no remote state to be in sync with. Both readers of the
     baseline (main and stage_bump) go through this, and detect_bump_type takes
     main's result as a parameter, so every pipeline profile gets the same
-    behavior (TRDD-E4BTHVZO).
+    behavior (remote fetch failure, fail-closed).
     """
     remote = _publish_remote(plugin_root)
     if not _remote_configured(plugin_root, remote):
@@ -4296,8 +4296,8 @@ def _read_remote_version(plugin_root: Path) -> str | None:
             return v
     # WHY a second fail-closed check: the fetch can succeed while `git show` fails
     # or times out (15 s) on every ref under host load. Returning None here would
-    # make the caller bump from the local version, exactly like the unfetchable
-    # remote. Fall back only when NO remote branch ref exists at all.
+    # make the caller bump from the local version, exactly like a remote that
+    # cannot be fetched. Fall back only when NO remote branch ref exists at all.
     if _remote_branch_ref_exists(plugin_root, remote):
         cprint(f"  {RED}The branch on publish remote '{remote}' exists but its "
                f".claude-plugin/plugin.json could not be read: the remote version is UNKNOWN, "
@@ -4311,7 +4311,7 @@ def _read_remote_version(plugin_root: Path) -> str | None:
 def _interrupted_first_publish(root: Path, local: str) -> str | None:
     """Pre-bump version when HEAD is the unpushed bump commit of an interrupted first publish, else None.
 
-    WHY (TRDD-ZEC9BPZF): with no remote branch (empty remote, or no remote
+    WHY (first-publish resume, fail-closed): with no remote branch (empty remote, or no remote
     configured) there is no remote baseline, so a first publish whose bump commit
     landed locally but whose push failed would, on re-run, bump again from the
     already-bumped local version and lose one version. The bump commit at HEAD
@@ -4348,7 +4348,7 @@ def _resolve_release_version(
     """Return (current, new_ver) for the release: the bump baseline and the version it targets.
 
     `remote` is the publish remote's version (None: no remote or an empty one).
-    WHY a separate function (TRDD-ZEC9BPZF): main() and the tests share the one
+    WHY a separate function (first-publish resume, fail-closed): main() and the tests share the one
     baseline decision, including the resume of an interrupted first publish,
     which must target the already-bumped local version without bumping again.
     """
@@ -4365,7 +4365,7 @@ def _resolve_release_version(
             # resuming would try to create it again, so refuse and let a human look.
             remote_name = _publish_remote(root)
             if _remote_configured(root, remote_name):
-                # WHY (TRDD-ZEC9BPZF): "remote did not answer" must not read as "tag absent".
+                # WHY (first-publish resume, fail-closed): "remote did not answer" must not read as "tag absent".
                 # _remote_tag_exists maps None to False, so an unreachable remote would let
                 # the resume proceed with the remote state unknown; refuse on None instead.
                 tag_state = _remote_tag_state(root, f"v{local}")
@@ -4591,9 +4591,9 @@ def stage_bump(root: Path, new_ver: str, dry_run: bool) -> None:
     """
     cprint(f"\n{BOLD}[11/15] Bumping version...{NC}")
     current = get_current_version(root)
-    # Exits 1 itself when a configured remote cannot be read (TRDD-E4BTHVZO).
+    # Exits 1 itself when a configured remote cannot be read (remote fetch failure, fail-closed).
     remote = _read_remote_version(root)
-    # No `remote and` guard (TRDD-ZEC9BPZF): current == new_ver can only mean the bump
+    # No `remote and` guard (first-publish resume, fail-closed): current == new_ver can only mean the bump
     # already happened. With a remote baseline the target differs from the remote;
     # with a local baseline (no remote branch) and no resume the target differs from
     # local, and a resumed first publish targets the local bump itself.
@@ -4661,7 +4661,7 @@ def detect_bump_type(root: Path, baseline: str) -> str:
     `baseline` to determine major/minor/patch. `baseline` is the version main()
     already read through `_read_remote_version` (remote when there is one, else
     local); this function never reads the remote itself, so it cannot fall back
-    to the local version on its own when the remote is unknown (TRDD-E4BTHVZO).
+    to the local version on its own when the remote is unknown (remote fetch failure, fail-closed).
     Falls back to 'patch' on any git-cliff failure (missing, repo empty, parse
     error) so the cornerstone rule — every push is a bump — is never violated.
 
@@ -4945,7 +4945,7 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     # stdout, and git passes a hook's stdout through on its own stdout (measured
     # on git 2.56.1; a git that routes it to stderr is covered by the echo too):
     # echoing stderr alone left only "failed to push some refs" and lost the
-    # reason (TRDD-ZEC9BPZF). On the fallback git_with_retry nothing is
+    # reason (first-publish resume, fail-closed). On the fallback git_with_retry nothing is
     # captured, both attributes are None, and the hook's output has already
     # reached the terminal.
     try:
@@ -5587,7 +5587,7 @@ def _open_https_only(http_request, timeout):
     """Open ``http_request`` through an opener that can only speak https.
 
     WHY (issue #287): urllib.request.urlopen accepts ANY scheme (file:, ftp:,
-    data:), which is what semgrep dynamic-urllib-use-detected flags. This
+    data:), which is what a dynamic-urllib-use detector flags. This
     opener registers only the proxy, https, redirect and HTTP-error handlers;
     no file, ftp or data handler exists, so a non-https URL cannot be opened
     at all. build_opener is not used because it re-adds those scheme handlers
@@ -5749,16 +5749,16 @@ def main() -> int:
     # bumping recomputes the SAME target as the original interrupted run,
     # and stage_bump's "already-at-target" guard then skips the bump. With no
     # remote branch at all (first publish) there is no remote baseline: the resume
-    # case is read from the bump commit at HEAD instead (TRDD-ZEC9BPZF).
+    # case is read from the bump commit at HEAD instead (first-publish resume, fail-closed).
     local = get_current_version(root)
     if not local:
         cprint(f"{RED}Cannot read version from .claude-plugin/plugin.json{NC}")
         return 1
     # _read_remote_version exits 1 when a configured publish remote is unreadable
-    # (TRDD-E4BTHVZO), so None here means no remote is configured or the remote is
+    # (remote fetch failure, fail-closed), so None here means no remote is configured or the remote is
     # empty. Local is then the baseline UNLESS HEAD is the bump commit of an
     # interrupted first publish: _resolve_release_version resumes from the pre-bump
-    # version instead of bumping again (TRDD-ZEC9BPZF).
+    # version instead of bumping again (first-publish resume, fail-closed).
     remote = _read_remote_version(root)
     current, new_ver = _resolve_release_version(root, local, remote, args.bump)
 
@@ -6319,7 +6319,7 @@ def gen_pre_push_hook(p: PluginParams) -> str:
       default-branch tip only while ``git ls-remote`` on the PUSH url ($2) confirms
       it (same tip, or a tip this clone has that descends from it); else the whole
       branch is scanned with a NOTE, so a remote history rewrite that purged a
-      secret cannot leave the stale tip as the scan start (TRDD-S17CN875).
+      secret cannot leave the stale tip as the scan start (credential-safe target).
 
     Server-side branch rulesets still gate the default branch behind PR +
     required checks, so a shared feature branch can never reach the default
@@ -6535,7 +6535,7 @@ run_release_gate() {
 # The push url is never printed: it can carry credentials.
 tracking_tip_ask() {
 	ct_tip="$1"
-	# TRDD-S17CN875 / TRDD-XFDWU3M6: ask the PUSH url only. With none (empty $2) nobody is asked: `git ls-remote <name>`
+	# ask the PUSH url only (credential-safe target). With none (empty $2) nobody is asked: `git ls-remote <name>`
 	# reads remote.<name>.url, the FETCH url, and a stale fetch mirror could confirm an old tip. Unconfirmed -> whole scan.
 	ct_target="$push_url"
 	# A target starting with '-' could be read as an option: never ask it.
@@ -6694,7 +6694,7 @@ while read -r localref localsha remoteref remotesha; do
 	# other id is unclassifiable and is NEVER skipped: it is gated as a release and
 	# secret-scanned first, and the scan refuses a malformed id (fails closed).
 	if ! is_hex_oid "$localsha" || ! is_hex_oid "$remotesha"; then
-		echo "NOTE: the ref line for '$remoteref' carries an unrecognised object id;" >&2
+		echo "NOTE: the ref line for '$remoteref' carries an object id of unknown form;" >&2
 		echo "      it is gated as a RELEASE push and secret-scanned first." >&2
 		release_push=1
 		secret_scan_range "$localsha" "$remotesha" "${remoteref#refs/heads/}" || {
