@@ -55,7 +55,7 @@ def _sleeper_lint(sleep_s: float, marker: str) -> Callable[..., bool]:
     merged. Its absence does not prove the linter never started.
     """
 
-    def _fn(plugin_root: Path, files: list[Path], report: ValidationReport, *, strict_missing_tools: bool = True) -> bool:
+    def _fn(plugin_root: Path, files: list[Path], report: ValidationReport, *, strict_missing_tools: bool = True, own_repo=False, allow_compile=False) -> bool:
         time.sleep(sleep_s)
         report.info(marker)
         return True
