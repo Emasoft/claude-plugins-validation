@@ -13,7 +13,7 @@ malicious sibling still FIRES (verified through the real scanner).
 
 Classes 7 (Python list-form `subprocess.Popen` — already non-blocking `info`)
 and 8 (`.md` doc command examples — prose demotes to NIT, executable-fence stays
-CRITICAL by design, audit-consent sentinel is the escape hatch) require NO change
+CRITICAL by design; the audit-consent sentence is inert since TRDD-X5C04JIC) require NO
 and are not exercised here.
 """
 

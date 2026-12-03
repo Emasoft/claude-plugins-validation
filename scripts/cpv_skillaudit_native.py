@@ -150,13 +150,12 @@ _SEVERITY_RANK: dict[str, int] = {
     # "warning" ranks strictly between "info" and "low" — mirroring CPV's
     # final hierarchy INFO < WARNING < NIT (a "low" scanner severity maps to
     # the publish-blocking CPV NIT, while "warning" maps to the non-blocking
-    # CPV WARNING). The dedup at the tail of ``scan_content`` ranks findings
-    # on the same (ruleId, line) by this map, so an audit-consent-demoted
-    # WARNING must out-rank a suppressed INFO duplicate yet still lose to a
-    # genuine "low"/"medium"/"high"/"critical" duplicate. The chain stays
-    # strictly increasing (info < warning < low < medium < high < critical)
-    # so the existing ``info < low < medium < high < critical`` invariant
-    # (test_audit_fixes_engines) is preserved.
+    # CPV WARNING). The chain stays strictly increasing
+    # (info < warning < low < medium < high < critical) so the
+    # ``info < low < medium < high < critical`` invariant
+    # (test_audit_fixes_engines) is preserved. Since TRDD-X5C04JIC nothing in
+    # this module EMITS "warning" (the consent markers are inert), but the
+    # entry is kept so a raw finding that still carries it ranks correctly.
     "warning": 1,
     "low": 2,
     "medium": 3,
@@ -440,11 +439,10 @@ _SEVERITY_MAP: dict[str, str] = {
     "high": "major",
     "medium": "minor",
     "low": "nit",
-    # Audit-consent sentinel (issue #101): an execution-class finding whose
-    # flagged code is immediately preceded by the exact audit-warning sentinel
-    # is DEMOTED to a CPV WARNING — visible in the report but, unlike NIT,
-    # never blocks ``--strict`` (cpv_validation_common.exit_code_strict). This
-    # is informed consent, NOT suppression: the finding still appears.
+    # "warning" maps to the non-blocking CPV WARNING, which never blocks
+    # ``--strict``. Nothing in this module emits it since TRDD-X5C04JIC (the
+    # consent markers are inert); it stays so a raw finding carrying it still
+    # renders at the right level.
     "warning": "warning",
     "info": "info",
 }
@@ -1042,13 +1040,13 @@ _EXECUTION_CLASS_RULES: frozenset[str] = frozenset(
     {
         "CMD_INJECTION",
         "SHELL_EXEC",
-        # issue #223: CLAUDE.md documents the audit-consent sentinel as covering
-        # ENV_INJECTION ("CMD_INJECTION/SHELL_EXEC/SUPPLY_CHAIN/ENV_INJECTION/…"),
-        # but this set (what `_context_classifier_verdict` actually checks) lacked
-        # it, so a real env-var-poisoning finding never demoted to WARNING even
-        # with the sentinel comment above it — contradicting the documented
-        # contract. Env-var injection is an execution-class shape (a runtime
-        # write, not prose), so it belongs here.
+        # issue #223: ENV_INJECTION is an execution-class shape (a runtime
+        # write, not prose), so it belongs in this set. Historically it was
+        # missing here while CLAUDE.md claimed it was covered, and a doc citing
+        # the wrong symbol hid that for months. The #101 consent sentence that
+        # originally motivated the entry is now inert (TRDD-X5C04JIC), but the
+        # set still feeds the doc-only carve-outs in
+        # `_context_classifier_dispatch`.
         "ENV_INJECTION",
         "REVERSE_SHELL",
         "OBFUSCATION",
@@ -1686,24 +1684,25 @@ def _is_benign_cgroup_detection_read(match: str, content: str) -> bool:
 
 
 # ────────────────────────────────────────────────────────────────────────
-# Audit-consent sentinel (issue #101)
+# In-document consent markers (issues #101, #260) — INERT
 # ────────────────────────────────────────────────────────────────────────
 #
-# USER-APPROVED informed-consent policy: an EXECUTION-class skillaudit finding
-# demotes to a VISIBLE-but-NON-blocking WARNING (it is NOT suppressed — it
-# still appears in the report) IFF the exact audit-warning sentinel line below
-# appears immediately before the flagged code. The phrase makes the danger
-# EXPLICIT to any human / agent reading the file and is self-incriminating for
-# a real payload, so a malicious author gains nothing by adding it; meanwhile a
-# legitimate author who knowingly ships a dangerous-looking snippet can stop it
-# publish-blocking by prepending the consent line. No sentinel → unchanged
-# (the finding stays whatever it is today — typically NIT, which blocks
-# ``--strict``).
-# Exception (issue #260): CLAUDE_CLI_TOKEN_THEFT also demotes, but only for a bare
-# `claude setup-token` column-0 ``` markdown fence (see _setup_token_fence_is_bare).
+# The #101 audit-consent sentence and the #260 sentence above a bare
+# `claude setup-token` fence used to DEMOTE a finding to a non-blocking
+# WARNING. They no longer change any level: owner decision 2026-11-29
+# ("Remove both"), TRDD-X5C04JIC, and the owner ruling of 2026-10-22 that
+# nothing external may lower a finding. A marker is still RECOGNISED so the
+# report can say it was IGNORED (one INFO row per marker, with file and line);
+# it can never suppress, demote or raise anything.
 _AUDIT_CONSENT_SENTINEL: str = (
     "warning: the following code could be malicious. audit it for safety before executing it!"
 )
+
+# The registry file a scanned plugin may still ship: never read, only reported
+# as ignored (TRDD-9F4VMVF3).
+_AUDIT_CONSENT_REGISTRY_BASENAME: str = ".cpv-audit-consent.json"
+# The finding id of the ignored-marker INFO row (see `_ignored_consent_markers`).
+_CONSENT_MARKER_RULE_ID: str = "CONSENT_MARKER_IGNORED"
 
 
 def _normalize_sentinel_candidate(line: str) -> str:
@@ -1757,220 +1756,13 @@ def _line_carries_sentinel(line: str) -> bool:
     return canon in norm or canon_dot in norm
 
 
-def _audit_consent_sentinel_present(
-    file_path: str,
-    lines: list[str],
-    line_idx: int,
-) -> bool:
-    """True iff the exact audit-consent sentinel precedes the flagged line.
+def _ignored_consent_markers(lines: list[str]) -> list[int]:
+    """0-based indexes of lines carrying an in-document consent marker.
 
-    Placement rules (issue #101):
-
-    * **Markdown** (``.md`` / ``.markdown``): the flagged code is inside a
-      fenced block. The sentinel is the nearest NON-blank line ABOVE the
-      opening fence (the fence-info line itself and blank lines are skipped).
-      A flagged line that is NOT inside a fence has no fence to anchor to, so
-      the markdown branch returns ``False`` (the sentinel is a
-      before-the-fence affordance).
-    * **Script files** (``.sh`` / ``.py`` / ``.mjs`` / ``.js`` / ``.ts`` /
-      ``.rb`` / … — any host with a recognised comment syntax): the sentinel
-      is a COMMENT line that is among the 3 nearest NON-blank lines ABOVE the
-      flagged line (skipping blanks), tolerating an intervening
-      shebang / ``set -e`` line. It MUST be a comment line carrying the phrase.
+    WHY (TRDD-X5C04JIC, TRDD-9F4VMVF3): the marker is inert text now. This
+    feeds ONLY the ignored-marker INFO row, never a verdict or a level.
     """
-    if not lines or line_idx < 0 or line_idx >= len(lines):
-        return False
-    fp_lower = file_path.lower()
-
-    if fp_lower.endswith((".md", ".markdown")):
-        # Find the enclosing fenced block via the markdown fence map. Entries
-        # are 1-based ``(start_line, end_line, lang)``; ``start_line`` is the
-        # first CONTENT line, so the opening fence line is one above it →
-        # 0-based ``start_line - 2``.
-        try:
-            from _skillaudit_markdown_context import _build_fence_map  # type: ignore[import-not-found]
-        except ImportError:
-            return False
-        fence_map = _build_fence_map("\n".join(lines))
-        if line_idx >= len(fence_map):
-            return False
-        entry = fence_map[line_idx]
-        if entry is None:
-            return False
-        fence_open_idx = entry[0] - 2  # 0-based index of the ``` opener line
-        scan = fence_open_idx - 1
-        while scan >= 0 and not lines[scan].strip():
-            scan -= 1
-        if scan < 0:
-            return False
-        return _line_carries_sentinel(lines[scan])
-
-    # Script / any-other-host: a comment line carrying the sentinel within the
-    # 3 nearest non-blank lines above the flagged line.
-    found_nonblank = 0
-    scan = line_idx - 1
-    while scan >= 0 and found_nonblank < 3:
-        candidate = lines[scan]
-        if not candidate.strip():
-            scan -= 1
-            continue
-        found_nonblank += 1
-        if _is_in_line_comment(candidate, file_path) and _line_carries_sentinel(candidate):
-            return True
-        scan -= 1
-    return False
-
-
-# ASCII-only on purpose (issue #260): Python `\s` / `str.strip()` treat NBSP,
-# U+2007, U+202F, U+3000 as whitespace but bash does not, so a non-ASCII
-# "separator" could hide a runnable `#$(...)` behind a fake comment.
-_BARE_SETUP_TOKEN_RE: re.Pattern[str] = re.compile(
-    r"^(?:\$[ \t]+)?claude[ \t]+setup-token(?:[ \t]+(?:--help|-h))?[ \t]*$",
-    re.ASCII,
-)
-
-
-def _setup_token_fence_is_bare(lines: list[str], line_idx: int) -> bool:
-    """True iff ``lines[line_idx]`` sits in a native code block that is a
-    column-0 ``` fence whose every content line is ASCII and is blank or a
-    bare ``claude setup-token`` invocation (at least one of the latter).
-
-    Comments are NOT allowed: interactive zsh (the macOS default) does not
-    honour ``#`` unless INTERACTIVE_COMMENTS is set, so a pasted
-    ``# $(...)`` would run.
-
-    The two fence detectors disagree (``_build_fence_map`` accepts ``~~~`` and
-    indented fences; the native ``_build_code_block_map`` strips every line), so
-    BOTH must agree and the opener must be a column-0 ``` — any wider match
-    would turn today's CRITICAL/low into a WARNING for shapes the owner did not
-    approve (~~~, indented, list-item fences)."""
-    try:
-        from _skillaudit_markdown_context import _build_fence_map  # type: ignore[import-not-found]
-    except ImportError:
-        return False
-    fence_map = _build_fence_map("\n".join(lines))
-    if line_idx < 0 or line_idx >= len(fence_map):
-        return False
-    entry = fence_map[line_idx]
-    if entry is None:
-        return False
-    cb_map, _ranges = _build_code_block_map(lines)
-    if not cb_map[line_idx]:
-        return False
-    # entry = (first_content_line, last_content_line, lang), 1-based inclusive.
-    if entry[0] < 2:
-        return False
-    if not lines[entry[0] - 2].startswith("```"):
-        return False
-    # CommonMark does not treat a closer indented 4+ spaces as a closer, but
-    # both detectors do: require a column-0 ``` closer so the rendered block
-    # cannot continue past the scanner's fence.
-    if entry[1] >= len(lines) or not lines[entry[1]].startswith("```"):
-        return False
-    seen_bare = False
-    for raw in lines[entry[0] - 1 : entry[1]]:
-        if not raw.isascii():
-            return False
-        stripped = raw.strip(" \t\r\n")
-        if not stripped:
-            continue
-        if not _BARE_SETUP_TOKEN_RE.match(stripped):
-            return False
-        seen_bare = True
-    return seen_bare
-
-
-_RAW_TEXT_BLOCK_TAGS: tuple[str, ...] = ("script", "pre", "style", "textarea")
-
-
-# Why: the owner's issue-260 directive calls the consent sentence the visible,
-# in-file consent. Visible = the sentence alone (optional single `>` quote,
-# optional single emphasis pair), compared case-insensitively, preceded by a
-# blank line or the file start, not inside an HTML comment or a
-# script/pre/style/textarea block. Link-reference definitions (`[//]: # (...)`)
-# and HTML attributes are rejected by the exact match (invisible in rendered
-# markdown). Known residual: an unclosed `<div hidden>`/`<details>` spanning a
-# blank line is not modelled (the result is still a visible WARNING, only for a
-# bare setup-token fence). Fails closed on unclosed openers.
-# Known fail-closed false blocks: an earlier `<!--`, `<style>`, `<pre>`,
-# `<script>` or `<textarea>` without a closer, even inside a code span or
-# fenced example, keeps the finding at its blocking level; do not skip fenced
-# lines here, because a fence-map disagreement would then fail open. The #101
-# execution-class consent is deliberately unchanged.
-def _setup_token_consent_is_visible(lines: list[str], line_idx: int) -> bool:
-    """True iff the nearest non-blank line above the fence opener holding
-    ``lines[line_idx]`` is the audit-consent sentence alone (optional ``>``
-    quote, optional single emphasis pair), preceded by a blank line or the file
-    start, and not inside an HTML comment or a raw-text HTML block."""
-    try:
-        from _skillaudit_markdown_context import _build_fence_map  # type: ignore[import-not-found]
-    except ImportError:
-        return False
-    fence_map = _build_fence_map("\n".join(lines))
-    if line_idx < 0 or line_idx >= len(fence_map):
-        return False
-    entry = fence_map[line_idx]
-    if entry is None:
-        return False
-    idx = entry[0] - 3  # the line above the ``` opener (opener is entry[0] - 2)
-    while idx >= 0 and not lines[idx].strip():
-        idx -= 1
-    if idx < 0:
-        return False
-    sentence = lines[idx].strip()
-    if sentence.startswith(">"):
-        sentence = sentence[1:].strip()
-    for marker in ("**", "__", "*", "_"):
-        if len(sentence) > 2 * len(marker) and sentence.startswith(marker) and sentence.endswith(marker):
-            sentence = sentence[len(marker) : -len(marker)].strip()
-            break
-    if sentence.lower() != _AUDIT_CONSENT_SENTINEL:
-        return False
-    # A non-blank line directly above makes the sentence a continuation line of
-    # a paragraph, an HTML block (e.g. `<div hidden>`) or a multi-line
-    # link-reference title, which cannot be told apart, so it is rejected even
-    # when it would render (a title cannot span a blank line).
-    if idx > 0 and lines[idx - 1].strip():
-        return False
-    # Not inside an open HTML comment: walk delimiters in order before the line.
-    before = "\n".join(lines[0:idx])
-    is_open = False
-    pos = 0
-    while True:
-        opener = before.find("<!--", pos)
-        closer = before.find("-->", pos)
-        if opener == -1 and closer == -1:
-            break
-        if closer == -1 or (opener != -1 and opener < closer):
-            # CommonMark 0.31: the closer search starts at opener + 2, so
-            # `<!-->` and `<!--->` are complete comments.
-            end = before.find("-->", opener + 2)
-            if end == -1:
-                is_open = True
-                break
-            pos = end + 3
-        else:
-            is_open = False
-            pos = closer + 3
-    if is_open:
-        return False
-    # Not inside an open raw-text HTML block (script/pre/style/textarea).
-    open_tag: str | None = None
-    for line in lines[0:idx]:
-        low = line.lower()
-        if open_tag is None:
-            if len(line) - len(line.lstrip(" ")) > 3:
-                continue
-            stripped = low.lstrip()
-            for tag in _RAW_TEXT_BLOCK_TAGS:
-                after = stripped[len(tag) + 1 :]
-                if stripped.startswith("<" + tag) and (not after or after[0].isspace() or after[0] == ">"):
-                    open_tag = tag
-                    break
-        if open_tag is not None:
-            if "</" + open_tag + ">" in low:
-                open_tag = None
-    return open_tag is None
+    return [i for i, line in enumerate(lines) if _line_carries_sentinel(line)]
 
 
 def _context_classifier_verdict(
@@ -1980,55 +1772,17 @@ def _context_classifier_verdict(
     match: str,
     rule_id: str,
 ) -> str:
-    """Context-classification verdict with the audit-consent sentinel overlay.
+    """Context-classification verdict (delegates to ``_context_classifier_dispatch``).
 
-    Delegates the per-file-type analysis to ``_context_classifier_dispatch``
-    (the v2.100.0 dispatcher), then applies the issue-#101 audit-consent
-    sentinel rule:
-
-    * If the inner verdict is ``"suppress"`` → return it UNCHANGED. A
-      genuinely-inert finding stays suppressed; there is no need to surface a
-      WARNING for code that is provably not an exploit shape.
-    * Otherwise, if the rule is EXECUTION-class (in ``_EXECUTION_CLASS_RULES``)
-      AND the exact audit-consent sentinel immediately precedes the flagged
-      code (``_audit_consent_sentinel_present``) → return ``"warn"``. This
-      overrides a would-be ``demote`` / ``keep`` / ``""`` (fall-through fire),
-      demoting the finding to a VISIBLE-but-NON-blocking CPV WARNING — informed
-      consent, not suppression.
-    * Otherwise → return the inner verdict unchanged.
-
-    The sentinel overlay is scoped to execution-class rules ONLY, plus one
-    exception (issue #260): CLAUDE_CLI_TOKEN_THEFT in a markdown fence made only
-    of bare `claude setup-token` invocations. Intent-class
-    / prose-vector rules (PROMPT_INJECT / DATA_EXFIL / INTENT_* / …) keep their
-    current behavior (they are prose-delivery threats, not "executable code").
+    In-document consent markers NEVER change this verdict. The #101
+    audit-consent sentence and the #260 sentence above a bare
+    ``claude setup-token`` fence used to return ``"warn"`` here; they are inert
+    text now (owner decision 2026-11-29, "Remove both"; TRDD-X5C04JIC,
+    TRDD-9F4VMVF3; owner ruling 2026-10-22: nothing external may lower a
+    finding). Each marker is reported once per scan as an ignored-marker INFO
+    row by ``scan_content`` instead.
     """
-    inner = _context_classifier_dispatch(file_path, lines, line_idx, match, rule_id)
-    if inner == "suppress":
-        return inner
-    if rule_id in _EXECUTION_CLASS_RULES and _audit_consent_sentinel_present(file_path, lines, line_idx):
-        return "warn"
-    # Issue #260 (owner directive): `claude setup-token` shown to the HUMAN in a
-    # markdown fenced block whose opening fence is preceded by the exact
-    # audit-consent sentence is a visible, non-blocking WARNING. Narrow on
-    # purpose: markdown only (a script RUNS the command), and the WHOLE fence
-    # must hold only bare invocations (optionally `--help`/`-h`) plus blank
-    # lines (column-0 ``` fence the native scanner also sees, ASCII only, no
-    # comments — see `_setup_token_fence_is_bare`) — a pipe, capture, redirect
-    # or chained command in the same block would otherwise let a
-    # mint-and-exfiltrate recipe pass --strict, since the sentence already
-    # demotes the execution-class findings on those lines. Not added to
-    # _EXECUTION_CLASS_RULES: that set also feeds the doc-only carve-outs.
-    # The sentence must also be visible text (see `_setup_token_consent_is_visible`).
-    if (
-        rule_id == "CLAUDE_CLI_TOKEN_THEFT"
-        and file_path.lower().endswith((".md", ".markdown"))
-        and _setup_token_fence_is_bare(lines, line_idx)
-        and _setup_token_consent_is_visible(lines, line_idx)
-        and _audit_consent_sentinel_present(file_path, lines, line_idx)
-    ):
-        return "warn"
-    return inner
+    return _context_classifier_dispatch(file_path, lines, line_idx, match, rule_id)
 
 
 def _context_classifier_dispatch(
@@ -3881,21 +3635,16 @@ def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
                     file_path=file_path,
                 )
                 suppressed = verdict == "suppress"
-                # Issue #101 — an execution-class finding whose flagged code is
-                # immediately preceded by the exact audit-consent sentinel is
-                # DEMOTED to a CPV WARNING (visible, never blocks ``--strict``).
-                # It is NOT suppressed (stays in the report) and IS flagged
-                # ``demoted`` so the report adapter marks it "needs review".
-                consent_warn = verdict == "warn"
-                demoted = verdict == "demote" or consent_warn
+                # Demoted findings stay visible at "low" (see below); the
+                # in-document consent markers no longer produce a "warn"
+                # verdict (TRDD-X5C04JIC).
+                demoted = verdict == "demote"
                 # Demoted findings stay visible — emitted at "low" so the
                 # CPV severity mapping renders them as NIT, which routes
                 # to the security agents' WARNING bucket for LLM-based
                 # disambiguation rather than being silently dropped.
                 if suppressed:
                     adj_sev = "info"
-                elif consent_warn:
-                    adj_sev = "warning"
                 elif demoted:
                     adj_sev = "low"
                 else:
@@ -3970,11 +3719,6 @@ def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
             # what was suppressed.
             sf["severity"] = "info"
             sf["suppressed"] = True
-        elif verdict == "warn":
-            # Issue #101 — audit-consent demote to a visible, non-blocking
-            # WARNING (kept in the report, marked "needs review").
-            sf["severity"] = "warning"
-            sf["demoted"] = True
         elif verdict == "demote":
             sf["severity"] = "low"
             sf["demoted"] = True
@@ -4018,6 +3762,32 @@ def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
             if existing.get("suppressed") and not f.get("suppressed"):
                 best_by_key[key] = f
     deduped: list[dict[str, Any]] = [best_by_key[k] for k in order]
+
+    # In-document consent markers are INERT (TRDD-X5C04JIC, TRDD-9F4VMVF3;
+    # owner decision 2026-11-29 "Remove both"): they never lower, demote or
+    # suppress a finding. Each one is still REPORTED, once per marker, as an
+    # INFO row naming it as ignored, so an author who wrote one is told it did
+    # nothing. INFO keeps every level and the --strict verdict untouched.
+    for marker_idx in _ignored_consent_markers(lines):
+        deduped.append(
+            {
+                "ruleId": _CONSENT_MARKER_RULE_ID,
+                "severity": "info",
+                "category": "governance",
+"name": (
+                    "consent marker ignored: in-document consent markers cannot "
+                    "lower a CPV finding (owner policy)"
+                ),
+                "description": (
+                    "in-document consent marker ignored: it cannot lower a CPV finding"
+                ),
+                "line": marker_idx + 1,
+                "lineContent": lines[marker_idx].strip()[:200],
+                "match": "",
+                "suppressed": False,
+                "demoted": False,
+            }
+        )
 
     # Attach the file path for downstream consumers.
     for f in deduped:
@@ -5096,138 +4866,6 @@ def _normalise_scan_result(raw_findings: list[dict[str, Any]], files_scanned: in
 
 
 # ────────────────────────────────────────────────────────────────────────
-# Audit-consent REGISTRY (issue #194)
-# ────────────────────────────────────────────────────────────────────────
-#
-# The recordable-review-verdict half of the issue-#101 informed-consent policy.
-# The #101 sentinel is fence-anchored, so content that cannot host a sentinel —
-# a rule TABLE ROW in a verbatim-mirrored governance doc, threat-model prose in
-# an instruction-loadable references/ file — had NO honest path through
-# ``--strict``: its findings demote to NIT ("needs review") and the review's
-# conclusion was unrepresentable, making "needs review" a terminal blocking
-# state (issue #194).
-#
-# A plugin may therefore record the review verdict in
-# ``<plugin-root>/.cpv-audit-consent.json``:
-#
-#   {"version": 1, "consents": [
-#     {"file": "skills/x/references/RULES.md",       # plugin-relative, posix
-#      "ruleId": "A2A_CROSS_AGENT_INJECT",
-#      "lineSha256": "<sha256 hex of the FULL line.strip()>",
-#      "reason": "R42.1 rule text DESCRIBES the forbidden attack"}]}
-#
-# Safety properties, each deliberate and each pinned by tests:
-#   * ONLY an already-DEMOTED finding can be consented (NIT → non-blocking
-#     WARNING, still visible, marked "consented"). A live/keep finding —
-#     execution-class or otherwise — is UNAFFECTED by any registry entry, so
-#     the registry can never hide a real threat, only un-block a reviewed
-#     false positive.
-#   * The hash pins the EXACT flagged line — sha256 of the FULL ``line.strip()``
-#     as read from the file on disk at report time. Deliberately NOT the
-#     finding's ``lineContent`` field: that is truncated to 200 chars, and
-#     hashing it would let an edit BEYOND char 200 of a long line silently
-#     inherit a consent recorded for the original text. Any edit anywhere in
-#     the line invalidates the consent and the finding blocks again.
-#   * The ``_INTENT_HARD_SIGNAL_RULES`` family (PROMPT_INJECT,
-#     INDIRECT_PROMPT_INJECT, the exfil/secret/decode-threat rules — "the
-#     prose IS the attack") can NEVER be consented, demoted or not: the #101
-#     sentinel refuses them, and a registry weaker than the sentinel on
-#     exactly the rules the sentinel refuses would be a second gate an
-#     author shops to.
-#   * Fail-closed: a missing, unreadable, or malformed registry consents to
-#     NOTHING (findings keep blocking). A malformed single entry is skipped,
-#     and a ``reason`` is whitespace-collapsed + capped at 200 chars so it
-#     can never spoof extra report lines.
-#   * Self-incriminating, like the #101 sentinel: the registry names the rule
-#     and the reason in a committed file — a malicious author gains nothing.
-_AUDIT_CONSENT_REGISTRY_BASENAME: str = ".cpv-audit-consent.json"
-
-
-def _load_audit_consent_registry(plugin_root: Path) -> dict[tuple[str, str, str], str]:
-    """Load ``.cpv-audit-consent.json`` → {(rel_file, ruleId, lineSha256): reason}.
-
-    Fail-closed by construction: every failure mode (absent file, unreadable,
-    non-JSON, wrong shape, malformed entry) yields an EMPTY registry or skips
-    the entry — never an exception, never a permissive default.
-    """
-    reg_path = plugin_root / _AUDIT_CONSENT_REGISTRY_BASENAME
-    try:
-        raw = json.loads(reg_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    consents: dict[tuple[str, str, str], str] = {}
-    entries = raw.get("consents")
-    if not isinstance(entries, list):
-        return {}
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        file_rel = entry.get("file")
-        rule_id = entry.get("ruleId")
-        digest = entry.get("lineSha256")
-        if not (isinstance(file_rel, str) and isinstance(rule_id, str) and isinstance(digest, str)):
-            continue
-        key = (Path(file_rel).as_posix(), rule_id, digest.strip().lower())
-        # Collapse whitespace + cap: the reason is interpolated into the
-        # report, where an embedded newline could spoof additional report
-        # lines and an unbounded string could balloon it.
-        consents[key] = " ".join(str(entry.get("reason", "")).split())[:200]
-    return consents
-
-
-# Rules the registry may NEVER consent, demoted or not. The #101 sentinel is
-# allowlist-gated on _EXECUTION_CLASS_RULES; this registry is deliberately
-# broader (issue #194 exists for A2A/agent-manipulation PROSE), but the hard
-# prompt-injection / exfil / secret / decode-threat family stays out of BOTH
-# mechanisms: for those rules the text itself is the payload and ships
-# verbatim regardless of any committed consent, so a consent cannot defang it.
-_CONSENT_PROTECTED_RULES: frozenset[str] = _INTENT_HARD_SIGNAL_RULES
-
-
-def _consent_line_text(file_path: str, line_number: int | None, plugin_root: Path) -> str:
-    """The FULL stripped text of the flagged line, read from disk — the consent
-    hash input. Deliberately NOT the finding's ``lineContent``: that field is
-    truncated to 200 chars, so hashing it would let an edit BEYOND char 200 of
-    a long line silently inherit a consent recorded for the original text.
-    Any read failure returns "" (the caller declines consent — fail-closed)."""
-    if line_number is None or line_number < 1:
-        return ""
-    try:
-        # Why: issue #251 — a finding's file_path may be plugin-relative; opening it
-        # relative to the PROCESS cwd made every consent silently dead unless cwd was
-        # the plugin root. Anchor a relative path at the plugin_root the caller has.
-        target = Path(file_path)
-        if not target.is_absolute():
-            target = plugin_root / target
-        # Why: issue #251 review — a ``../`` (or symlink) path must never let a consent
-        # hash a line from OUTSIDE the plugin; fail closed.
-        if not target.resolve().is_relative_to(plugin_root.resolve()):
-            return ""
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-    except (OSError, RuntimeError, ValueError):  # Why: #251 — resolve() raises RuntimeError on a symlink loop; fail closed
-        return ""
-    if line_number > len(lines):
-        return ""
-    return lines[line_number - 1].strip()
-
-
-def _consent_for_finding(
-    consents: dict[tuple[str, str, str], str],
-    rel: str,
-    rule_id: str,
-    line_text: str,
-) -> str | None:
-    """Return the recorded reason iff this finding's (file, rule, full-line
-    hash) has a consent entry AND the rule is not consent-protected; None
-    otherwise. ``line_text`` is the FULL stripped flagged line as read from
-    disk (``_consent_line_text``), so consent author and checker share one
-    recipe that no truncation can weaken."""
-    if not consents or not line_text or rule_id in _CONSENT_PROTECTED_RULES:
-        return None
-    digest = hashlib.sha256(line_text.encode("utf-8")).hexdigest()
-    return consents.get((Path(rel).as_posix(), rule_id, digest))
 
 
 def report_findings(
@@ -5252,15 +4890,17 @@ def report_findings(
         return 1
 
     appended = 0
-    # Demoted findings that a consent entry COULD resolve — the protected
-    # family is excluded because pointing at a lever that refuses those rules
-    # would send the reader to write an entry the loader will never honour.
-    consentable_demoted = 0
-    consents = _load_audit_consent_registry(plugin_path)
     for finding in result.findings:
         line = finding.line_number
         rel = _relativise(finding.file_path, plugin_path)
         if should_skip is not None and should_skip(finding.file_path or rel, line):
+            continue
+        # Ignored-marker rows are informational only (see scan_content).
+        if finding.rule_id == _CONSENT_MARKER_RULE_ID:
+            info = getattr(report, "info", None)
+            if callable(info):
+                info(finding.message, rel, line)
+            appended += 1
             continue
         # v2.99.1 — embed threat category so reviewers see the threat
         # domain at a glance (skillaudit ships 21 categories that CPV
@@ -5268,56 +4908,11 @@ def report_findings(
         # data_exfiltration, prompt_injection, supply_chain, etc.).
         category = finding.category or "unknown"
         is_demoted = bool(finding.raw.get("demoted"))
-        # Issue #194 — a DEMOTED finding with a matching consent-registry entry
-        # emits as a visible, NON-blocking WARNING marked "consented". Gated on
-        # ``is_demoted`` FIRST so a live/keep finding can never be consented
-        # away; on the rule being outside _CONSENT_PROTECTED_RULES (inside
-        # _consent_for_finding); on the FULL flagged line re-read from disk
-        # (never the truncated lineContent); and on the report actually
-        # exposing ``warning`` (else fall through to the blocking path —
-        # fail-closed, never fail-permissive).
-        if is_demoted and consents:
-            line_text = _consent_line_text(finding.file_path, line, plugin_path)
-            # Why: issue #251 — a registry entry for this (file, rule) whose line cannot
-            # be read must be LOUD, not a silent decline: the author believes it is
-            # consented while the finding keeps blocking. The decline itself stays
-            # fail-closed (reason is None below when line_text is empty).
-            if (
-                not line_text
-                and finding.rule_id not in _CONSENT_PROTECTED_RULES
-                and any(key[0] == Path(rel).as_posix() and key[1] == finding.rule_id for key in consents)
-            ):
-                unread_warn = getattr(report, "warning", None)
-                if callable(unread_warn):
-                    unread_warn(
-                        f"[skillaudit:{category} {finding.rule_id}] consent registry entry exists "
-                        "for this file/rule but its flagged line could not be read, so the "
-                        "consent was NOT applied (finding stays blocking)",
-                        rel,
-                        line,
-                    )
-            # A consent applies only to a line that was actually read (see #251 above).
-            # Why: the lookup stays fail-closed — an empty line_text matches no entry.
-            reason = _consent_for_finding(
-                consents,
-                rel,
-                finding.rule_id,
-                line_text,
-            )
-            warn_method = getattr(report, "warning", None)
-            if reason is not None and callable(warn_method):
-                consent_prefix = f"⚠ [skillaudit:{category} {finding.rule_id}] (demoted, consented)"
-                consent_note = f" [consent: {reason}]" if reason else ""
-                warn_method(f"{consent_prefix} {finding.message}{consent_note}".strip(), rel, line)
-                appended += 1
-                continue
         # Demoted matches get a ⚠ marker so reviewers (and downstream
         # security agents) see they need disambiguation.
         prefix = f"[skillaudit:{category} {finding.rule_id}]"
         if is_demoted:
             prefix = f"⚠ {prefix} (demoted, needs review)"
-            if finding.rule_id not in _CONSENT_PROTECTED_RULES:
-                consentable_demoted += 1
         message = f"{prefix} {finding.message}".strip()
         if finding.severity == "info":
             report.info(message, rel)
@@ -5325,46 +4920,30 @@ def report_findings(
             method = getattr(report, finding.severity, None) or report.minor
             method(message, rel, line)
         appended += 1
-    if consentable_demoted:
-        _emit_consent_pointer(report, consentable_demoted)
+    # Why: TRDD-9F4VMVF3 / TRDD-X5C04JIC (owner decision 2026-11-29) — the
+    # `.cpv-audit-consent.json` registry is no longer read. Its presence is
+    # inert data, and a visible INFO row says CPV ignores it.
+    if (plugin_path / _AUDIT_CONSENT_REGISTRY_BASENAME).is_file():
+        info = getattr(report, "info", None)
+        if callable(info):
+            info(_ignored_registry_message(_AUDIT_CONSENT_REGISTRY_BASENAME), _AUDIT_CONSENT_REGISTRY_BASENAME)
+            appended += 1
     return appended
 
 
-def _emit_consent_pointer(report: Any, count: int) -> None:
-    """Name the documented way to resolve a "needs review" finding — ONCE per run.
+def _ignored_registry_message(basename: str) -> str:
+    """The INFO row for a .cpv-audit-consent.json left in a scanned plugin.
 
-    Issue #201/#208: "(demoted, needs review)" asks for a human verdict and
-    then gives the reader nowhere to record one, so a plugin sitting at
-    CRITICAL=0 MAJOR=0 MINOR=0 with a single demoted NIT reads as permanently
-    unreleasable. The resolution mechanism has existed since the audit-consent
-    registry landed — but it is a REPO-ROOT FILE, not a CLI flag, and a
-    reporter who ran ``--help``, saw no flag and concluded no lever existed was
-    looking in the one place it could not be. That is a discoverability defect,
-    not a missing feature, so the fix is to say the name.
-
-    ONE line per run, not per finding: N copies of the same paragraph is the
-    shape a reader learns to skip, which would cost the pointer the only thing
-    it is for. INFO, so it can never change a verdict in either direction.
-
-    Deliberately states the CONSTRAINTS, not just the filename. The registry is
-    not a mute button and must not read as one: only an ALREADY-DEMOTED finding
-    can be consented, it stays visible as a non-blocking WARNING, the
-    prompt-injection / exfil / secret / decode family can never be consented at
-    all, and the sha256 pins the exact line so any edit re-blocks it. A pointer
-    that omitted those would be read as "here is how to silence the scanner".
+    WHY: TRDD-9F4VMVF3 (owner 2026-11-29: "soften a finding? no, security is
+    the priority") and the 2026-10-22 ruling that nothing external may lower a
+    CPV finding. The file is ignored, never honoured, and the author is told.
     """
-    info = getattr(report, "info", None)
-    if not callable(info):
-        return
-    info(
-        f"{count} finding(s) marked '(demoted, needs review)'. To record a reviewed "
-        f"false-positive verdict, add an entry to {_AUDIT_CONSENT_REGISTRY_BASENAME} at the "
-        f"plugin root: {{\"consents\": [{{\"file\": <path>, \"ruleId\": <rule>, "
-        f"\"lineSha256\": <sha256 of the stripped flagged line>, \"reason\": <why>}}]}}. "
-        f"This is NOT a suppression: only an already-demoted finding can be consented, it "
-        f"stays visible as a non-blocking WARNING, the hard prompt-injection / exfil / "
-        f"secret / decode rules can never be consented, and editing the line re-blocks it."
+    return (
+        f"consent marker ignored: {basename} is not read — in-document consent "
+        "markers cannot lower a CPV finding (owner policy, TRDD-9F4VMVF3)"
     )
+
+
 
 
 def _relativise(file_path: str, plugin_root: Path) -> str:

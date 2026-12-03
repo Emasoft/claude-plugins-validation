@@ -1,18 +1,19 @@
-"""Regression tests for issue #223 — ENV_INJECTION missing from the sentinel set.
+"""Regression tests for issue #223 — ENV_INJECTION and the consent sentence.
 
-CLAUDE.md documents the audit-consent sentinel (issue #101) as covering
-``CMD_INJECTION/SHELL_EXEC/SUPPLY_CHAIN/ENV_INJECTION/PRIVILEGE_ESC/FS_WRITE/…``,
-but ``_EXECUTION_CLASS_RULES`` — the set ``_context_classifier_verdict`` actually
-checks — omitted ``ENV_INJECTION``, so a real env-var-poisoning finding with the
-exact sentinel comment above it never demoted to WARNING, contradicting the
-documented contract (a plugin author who followed the docs stayed blocked).
+CLAUDE.md documented the audit-consent sentinel (issue #101) as covering
+``CMD_INJECTION/SHELL_EXEC/SUPPLY_CHAIN/ENV_INJECTION/PRIVILEGE_ESC/FS_WRITE/…``.
+That lever is RETIRED (owner decision 2026-11-29 "Remove both";
+TRDD-X5C04JIC; 2026-10-22 ruling that nothing external may lower a finding),
+so this file now pins that the sentence changes NOTHING for ENV_INJECTION and
+that ENV_INJECTION stays an execution-class rule (the doc-only carve-outs
+still consult ``_EXECUTION_CLASS_RULES``).
 
 Every assertion is TWO-SIDED and verified end-to-end through the REAL scanner
 (``scan_content``, cache off):
 
-* the sentinel demotes the flagged ENV_INJECTION finding to WARNING (still
-  present, non-blocking), while
-* the SAME flagged code WITHOUT the sentinel stays at its blocking severity,
+* the sentence changes no level for the flagged ENV_INJECTION finding and is
+  reported as one ignored-marker INFO row, while
+* the SAME flagged code WITHOUT the sentence has the same level,
 * ``ENV_INJECTION`` is present in ``_EXECUTION_CLASS_RULES``.
 """
 
@@ -60,19 +61,23 @@ def _severities(content: str, file_path: str, rule_id: str) -> set[str]:
     }
 
 
-def test_env_injection_sentinel_demotes_to_warning() -> None:
-    """A comment sentinel above an ``os.environ[key] = text`` write demotes ENV_INJECTION to WARNING."""
+def test_env_injection_sentence_changes_nothing() -> None:
+    """The sentence above an ``os.environ[key] = text`` write changes no level and is reported as ignored."""
     sevs = _severities(_PY_WITH_SENTINEL, "skills/x/state.py", "ENV_INJECTION")
-    assert sevs == {"warning"}, f"the sentinel must demote ENV_INJECTION to WARNING, got: {sevs!r}"
+    assert sevs, "the finding must still fire with the sentence present"
+    assert "warning" not in sevs, f"the sentence must not lower ENV_INJECTION: {sevs!r}"
+    assert sevs == _severities(_PY_WITHOUT_SENTINEL, "skills/x/state.py", "ENV_INJECTION")
+    rows = [f for f in scan_content(_PY_WITH_SENTINEL, "skills/x/state.py") if f.get("ruleId") == "CONSENT_MARKER_IGNORED"]
+    assert len(rows) == 1 and "ignored" in rows[0]["name"], f"the marker must be reported as ignored: {rows!r}"
 
 
 def test_env_injection_no_sentinel_stays_blocking() -> None:
-    """The SAME env-var write WITHOUT the sentinel keeps its blocking severity (positive control)."""
+    """The SAME env-var write WITHOUT the sentence keeps its blocking severity (positive control)."""
     sevs = _severities(_PY_WITHOUT_SENTINEL, "skills/x/state.py", "ENV_INJECTION")
     assert sevs, "the finding must fire without a sentinel"
     assert "warning" not in sevs, f"no sentinel must not demote to WARNING: {sevs!r}"
 
 
 def test_env_injection_in_execution_class_rules() -> None:
-    """``ENV_INJECTION`` is registered in ``_EXECUTION_CLASS_RULES`` (the sentinel-eligible set)."""
+    """``ENV_INJECTION`` is registered in ``_EXECUTION_CLASS_RULES`` (the execution-class set)."""
     assert "ENV_INJECTION" in _EXECUTION_CLASS_RULES
