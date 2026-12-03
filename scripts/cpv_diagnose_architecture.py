@@ -2,9 +2,11 @@
 """CPV lean-plugin architecture diagnostic — the DETECTION front-end.
 
 Detects when a Claude Code plugin ships files **not needed at runtime**
-(build-only mass, dev-only dirs, runtime dependency trees that belong in
-``${CLAUDE_PLUGIN_DATA}``, regenerable build caches) and **recommends** the
-existing CPV strip-dev / lean-separation machinery.
+(dev-only dirs, runtime dependency trees that belong in
+``${CLAUDE_PLUGIN_DATA}``, regenerable build caches) and **recommends** untracking
+and gitignoring regenerable content and the existing CPV strip-dev /
+lean-separation machinery for dev-only dirs. Compile source under ``src/`` that
+builds ``bin/`` is required and never recommended for removal.
 
 This module is **ADVISORY ONLY**. It classifies, measures, and recommends —
 it NEVER moves, deletes, or mutates the target plugin. The SEPARATE step that
@@ -28,8 +30,9 @@ FN-SAFETY (the diagnostic must never produce a destructive recommendation):
   * A RUNTIME-ESSENTIAL path, anything in ``_RESERVED_SRCS``, and anything
     referenced via ``${CLAUDE_PLUGIN_ROOT}`` is NEVER classified strippable.
     When in doubt → ship-always.
-  * ``bin/`` (compiled binaries) is ALWAYS runtime — even though the SOURCE
-    that builds it is BUILD_SOURCE.
+  * ``bin/`` (compiled binaries) is ALWAYS runtime — and so is the SOURCE that
+    builds it (BUILD_SOURCE: classified for inventory only, never recommended
+    for a strip/move — owner src/ ruling 2026-11-28, TRDD-NFKQ65E1).
   * A ``scripts/foo.py`` referenced by a runtime component is runtime; a
     build-only script referenced by nothing-at-runtime is a strip candidate.
 """
@@ -131,7 +134,9 @@ _RUNTIME_ROOT_FILES: frozenset[str] = frozenset(
 
 # ── Build-only taxonomy pattern lists (cover ALL languages) ───────────────────
 
-# 1. BUILD_SOURCE — source + manifests that only PRODUCE the bin/ binaries.
+# 1. BUILD_SOURCE — source + manifests that PRODUCE the bin/ binaries. Classified for
+# inventory only: owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1) — this source is
+# REQUIRED (git-tracked, shipped), so no strip/move recommendation is ever made for it.
 _BUILD_SOURCE_DIR_NAMES: frozenset[str] = frozenset(
     {
         "rust",
@@ -294,8 +299,8 @@ _MAX_REF_SCAN_BYTES = 512_000
 class StripExtractEntry:
     """A concrete ``cpv.strip.extract[]`` recommendation (the engine's schema)."""
 
-    src: str  # e.g. "rust/" — relative to plugin_root, trailing slash kept
-    submodule: str  # e.g. "owner/<plugin>-rust" — owner/repo
+    src: str  # e.g. "tests/" — relative to plugin_root, trailing slash kept
+    submodule: str  # e.g. "owner/<plugin>-tests" — owner/repo
 
     def to_dict(self) -> dict[str, str]:
         return {"src": self.src, "submodule": self.submodule}
@@ -599,16 +604,23 @@ def _classify_top_entry(
 
 
 def _remediation_for(category: str) -> str:
-    """One-line remediation per category."""
+    """One-line remediation per category.
+
+    Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): git-tracked ``src/`` holds the
+    sources that build into ``bin/`` and ships with the plugin, so BUILD_SOURCE
+    gets NO strip/move recommendation. Regenerable content (dependency trees,
+    build caches) is untracked and gitignored — never "stripped to a separate repo".
+    """
     if category == CAT_BUILD_SOURCE:
         return (
-            "Strip into a git submodule via `cpv strip-dev-parts` "
-            "(add a cpv.strip.extract[] entry); bin/ keeps the compiled binary."
+            "No action: compile source is required — keep it git-tracked and shipped "
+            "(bin/ holds the binaries built from it)."
         )
     if category == CAT_RUNTIME_DEP:
         return (
-            "Do not ship: install on first use into ${CLAUDE_PLUGIN_DATA} "
-            "(a SessionStart/Setup hook, e.g. `npm install`) and gitignore the copy."
+            "Untrack (`git rm -r --cached`) and gitignore this regenerable dependency "
+            "tree; install on first use into ${CLAUDE_PLUGIN_DATA} "
+            "(a SessionStart/Setup hook, e.g. `npm install`)."
         )
     if category == CAT_DEV_ONLY:
         return (
@@ -616,14 +628,17 @@ def _remediation_for(category: str) -> str:
             "(cpv.strip.extract[]) or gitignore if regenerable."
         )
     if category == CAT_BUILD_CACHE:
-        return "Gitignore this regenerable build output (it must never be tracked or shipped)."
+        return (
+            "Untrack (`git rm -r --cached`) and gitignore this regenerable build output "
+            "(it must never be tracked or shipped)."
+        )
     return "Review: not recognised as a runtime component — confirm it is needed at install."
 
 
 def _reason_for(category: str, *, tracked: bool) -> str:
     """One-line reason per category."""
     if category == CAT_BUILD_SOURCE:
-        return "Compiled-language build source that only produces bin/ — not run directly at runtime."
+        return "Compile source that builds the shipped bin/ binaries — required, ships with the plugin."
     if category == CAT_RUNTIME_DEP:
         return "Installed dependency tree the Anthropic docs say to install at runtime, not ship."
     if category == CAT_DEV_ONLY:
@@ -669,11 +684,11 @@ def diagnose(plugin_path: str | Path, *, threshold_mb: float = 1.0) -> Diagnosis
     owner, plugin_name = _resolve_plugin_owner_name(plugin_root)
     # A path the plugin ALREADY strips (declared in cpv.strip.extract[]) must
     # not be re-recommended — read the real config via the shared helper so we
-    # stay in lockstep with cpv_strip_dev's own parsing. A RAW git submodule
-    # (declared in .gitmodules but NOT via cpv.strip) is ALSO already separated:
-    # Claude Code never clones submodules, so its content never ships. Union both
-    # so neither is wrongly re-recommended for stripping.
-    already_stripped = _already_stripped_srcs(plugin_root) | _gitmodules_submodule_paths(plugin_root)
+    # stay in lockstep with cpv_strip_dev's own parsing.
+    declared_strip_srcs = _already_stripped_srcs(plugin_root)
+    # Git submodule paths get no recommendation either way (their content ships;
+    # see the loop below and _gitmodules_submodule_paths).
+    submodule_paths = _gitmodules_submodule_paths(plugin_root)
 
     try:
         entries = sorted(plugin_root.iterdir(), key=lambda p: p.name.lower())
@@ -695,13 +710,22 @@ def diagnose(plugin_path: str | Path, *, threshold_mb: float = 1.0) -> Diagnosis
         size = _dir_size_bytes(entry)
         result.total_tracked_bytes += size
 
-        # Already declared in cpv.strip.extract[] — the heavy content lives in a
-        # submodule Claude Code does not clone; what remains here is the small
-        # pointer. Do not re-recommend stripping it.
-        if rel_posix in already_stripped:
+        # Already declared in cpv.strip.extract[] — the maintainer has made their
+        # own strip decision for this path, so do not re-recommend it. (Whether
+        # that config is sensible is cpv_strip_dev's concern, not this advisory's.)
+        if rel_posix in declared_strip_srcs:
             result.shipped_runtime_bytes += size
             continue
 
+        # A git submodule path: its content SHIPS (Claude Code recursively clones
+        # submodules on install) — it is NOT "already separated". The module
+        # cannot tell the plugin's own source (no recommendation needed) from a
+        # third-party library (regenerable) without inventing a heuristic, so it
+        # makes NO recommendation for a submodule path. Owner src/ ruling
+        # 2026-11-28, TRDD-NFKQ65E1; this replaces a false "never cloned" premise.
+        if rel_posix in submodule_paths:
+            result.shipped_runtime_bytes += size
+            continue
         category = _classify_top_entry(
             name,
             entry,
@@ -743,7 +767,10 @@ def diagnose(plugin_path: str | Path, *, threshold_mb: float = 1.0) -> Diagnosis
         low_priority = is_dir and name.lower() in _DEV_ONLY_LOW_PRIORITY_DIRS
 
         strip_entry: StripExtractEntry | None = None
-        if not low_priority and category in (CAT_BUILD_SOURCE, CAT_DEV_ONLY):
+        # Only DEV_ONLY gets a cpv.strip.extract[] entry. BUILD_SOURCE never does:
+        # the compile source that builds bin/ must stay git-tracked and shipped
+        # (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1).
+        if not low_priority and category == CAT_DEV_ONLY:
             # Shape a concrete cpv.strip.extract[] recommendation. Submodule
             # name follows the PSS pattern: <plugin>-<dirslug>.
             slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "dev"
@@ -769,7 +796,12 @@ def diagnose(plugin_path: str | Path, *, threshold_mb: float = 1.0) -> Diagnosis
             tracked=tracked,
         )
         result.findings.append(finding)
-        if not low_priority:
+        # BUILD_SOURCE ships (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1: src/ holds
+        # the sources that build bin/ and must stay tracked), so it counts as
+        # shipped runtime mass and is never recoverable "strippable" savings.
+        if category == CAT_BUILD_SOURCE:
+            result.shipped_runtime_bytes += size
+        elif not low_priority:
             result.strippable_bytes += size
 
         # Build the recommendation buckets.
@@ -814,17 +846,21 @@ def _already_stripped_srcs(plugin_root: Path) -> set[str]:
 def _gitmodules_submodule_paths(plugin_root: Path) -> set[str]:
     """Top-level segments of every git-submodule path declared in `.gitmodules`.
 
-    A directory that is a git submodule is ALREADY separated: Claude Code's
-    shallow-clone install never recurses submodules, so the submodule's content
-    never ships — even when the maintainer never declared a `cpv.strip.extract[]`
-    entry for it. Such a RAW submodule must NOT be re-recommended for stripping.
+    A submodule's content SHIPS: Claude Code recursively clones submodules on
+    install (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1 — an earlier version of
+    this docstring wrongly claimed submodules are never cloned, i.e. "already
+    separated"). The diagnostic nevertheless makes NO recommendation for a
+    submodule path, because it cannot tell the plugin's own source (which needs
+    no recommendation) from a third-party library (regenerable, which should
+    become a package-manager dependency) — and it must not invent a heuristic
+    for that. Skipping such a path is therefore "no opinion", not "separated".
 
     We reuse `cpv_validation_common._read_gitmodules_paths` (the canonical,
     cached `.gitmodules` parser shared with `is_vendored_path`) so the diagnostic
     stays in lockstep, then reduce each declared `path = <p>` to its TOP-LEVEL
     POSIX segment — because the scan loop compares bare top-level entry names
     (e.g. `"rust"`, not `"rust/"` or a nested `"dev/tests"`) against the
-    already-stripped set. A nested submodule (`path = dev/tests`) collapses to its
+    skip set. A nested submodule (`path = dev/tests`) collapses to its
     top-level dir (`dev`), which is the granularity the loop iterates.
     """
     out: set[str] = set()

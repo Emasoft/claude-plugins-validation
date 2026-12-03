@@ -16,7 +16,7 @@
 
 - [ ] Decide if a build phase is needed (native binaries, not pure scripts)
 - [ ] Scaffold `build-binaries.yml` workflow
-- [ ] Place sources in `src/<component>/` with binaries in `src/<component>/bin/`
+- [ ] Place sources in `src/<component>/` and commit the binaries built from them in the top-level `bin/`
 - [ ] Add platform-detection wrapper for runtime dispatch
 - [ ] Extend `publish.py` and `ci.yml` for cross-compilation
 - [ ] For Rust: enable release profile optimizations
@@ -45,14 +45,14 @@ If any compiled component is found, add a build step **before** the validate/tes
 
 ## Source/Binary Separation
 
-Compiled sources MUST live in a `src/` subdirectory (e.g., `src/skill-suggester/` for Rust). Pre-compiled binaries are committed to `src/<component>/bin/` (e.g., `src/skill-suggester/bin/pss-darwin-arm64`).
+Compiled sources MUST live in `src/` (e.g., `src/skill-suggester/` for Rust) and are git-tracked there. The pre-compiled binaries built from them for ALL platforms are committed to the top-level `bin/` (e.g., `bin/pss-darwin-arm64`). Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): "the src folder must contain (that is: git track) the sources that when compiled will build into the bin folder the binaries that are shipped with the plugin. but nothing else that can be downloaded (like libs, dependencies, etc.) again or regenerated when building."
 
-**Why**: Claude Code downloads the entire plugin repo. Sources and compilation artifacts waste bandwidth and confuse the parser. By keeping them in `src/`, the plugin's main directories (`commands/`, `agents/`, `skills/`, `hooks/`, `scripts/`) stay clean.
+**Why**: the sources ship with the plugin so the binaries are reviewable and rebuildable, while regenerable content (`target/`, `node_modules/`, caches) is never tracked (`RC-TRACKED-REGENERABLE`). Keeping the sources in `src/` and the binaries in the top-level `bin/` keeps the plugin's main directories (`commands/`, `agents/`, `skills/`, `hooks/`, `scripts/`) clean and lets `RC-BIN-WITHOUT-SRC` / `RC-SRC-OUTSIDE-SRC` find them. The generated `publish.py` does not yet build `bin/` for all platforms and commit it before the tag (TRDD-P9OOYGW7); the flow below is the manual one.
 
 **Build flow** (follows PSS pattern):
 1. Developer runs `publish.py --patch` locally
 2. publish.py calls `build_all.py` which cross-compiles for all 5 platforms using local toolchains (Rust: `cargo build --release --target <triple>`, Go: `GOOS=... GOARCH=... go build`)
-3. Binaries are placed in `src/<component>/bin/<name>-<platform>-<arch>`
+3. Binaries are placed in the top-level `bin/<name>-<platform>-<arch>`
 4. Binaries are committed alongside the version bump
 5. `git push` triggers `notify-marketplace.yml` (notification only, NO compilation on CI)
 
@@ -398,7 +398,7 @@ def update_cargo_toml(root: Path, new_ver: str) -> tuple[bool, str]:
 
 Then call it from `do_bump()` alongside the other version update functions.
 
-**Cargo.lock**: For binary plugins, `Cargo.lock` should be committed to git (not gitignored). If the `.gitignore` template includes `Cargo.lock`, remove that line for binary plugins. Libraries should ignore `Cargo.lock`; binaries should commit it for reproducible builds.
+**Cargo.lock**: For binary plugins, `Cargo.lock` is committed to git (not gitignored) for reproducible builds; the generated `.gitignore` no longer lists it. Libraries should ignore `Cargo.lock`; binaries commit it.
 
 ---
 

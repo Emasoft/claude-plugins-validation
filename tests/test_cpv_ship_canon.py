@@ -200,6 +200,77 @@ class TestExtractRecordShape:
 
 
 # ---------------------------------------------------------------------------
+# §5 — compile source must never sit behind an extract record
+# ---------------------------------------------------------------------------
+# Owner src/ ruling 2026-11-28, TRDD-NFKQ65E1: compile source stays git-tracked
+# under src/ and builds into bin/. A plugin migrated under the retired canon
+# still carries a `cpv.strip.extract[]` record that moved its source out.
+
+
+class TestExtractCompileSource:
+    @pytest.mark.parametrize("path", ["src", "src/engine", "src/engine/core"])
+    def test_a_record_at_or_under_src_is_flagged(self, tmp_path: Path, path: str) -> None:
+        root = _with_records(tmp_path, _extract(path=path))
+        findings = verify_extract_records(root)
+        assert "RC-EXTRACT-COMPILE-SOURCE" in _rules(findings)
+        message = next(msg for rule, msg in findings if rule == "RC-EXTRACT-COMPILE-SOURCE")
+        assert path in message
+        assert "src/" in message
+        assert "cpv strip-dev-parts <plugin> --restore" in message
+
+    def test_a_dev_part_record_is_not_flagged(self, tmp_path: Path) -> None:
+        """Two-sided partner: the same record shape with path `tests` stays silent."""
+        root = _with_records(tmp_path, _extract(path="tests"))
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+    def test_the_finding_does_not_need_the_network(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The path alone decides; a reachable commit does not clear it."""
+        monkeypatch.setattr(cpv_ship_canon, "_github_commit_exists", lambda o, r, s: True)
+        root = _with_records(tmp_path, _extract(path="src/engine"))
+        assert _rules(verify_extract_records(root, network=True)) == ["RC-EXTRACT-COMPILE-SOURCE"]
+
+    @pytest.mark.parametrize(
+        ("directory", "manifest"),
+        [
+            ("rust", "Cargo.toml"),
+            ("engine", "CMakeLists.txt"),
+            ("native", "Makefile"),
+            ("dotnet", "App.fsproj"),
+            # Deliberate edge (fail closed): a manifest marks a directory as BUILT, whatever it is called.
+            ("tests", "Makefile"),
+        ],
+    )
+    def test_a_record_dir_with_a_build_manifest_is_flagged(self, tmp_path: Path, directory: str, manifest: str) -> None:
+        root = _with_records(tmp_path, _extract(path=directory))
+        (root / directory).mkdir()
+        (root / directory / manifest).write_text("x\n", encoding="utf-8")
+        (root / directory / "main.rs").write_text("fn main() {}\n", encoding="utf-8")
+        assert "RC-EXTRACT-COMPILE-SOURCE" in _rules(verify_extract_records(root))
+
+    def test_a_record_dir_with_only_test_sources_is_not_flagged(self, tmp_path: Path) -> None:
+        """Minimal mutation of the case above: same `.rs` file, no build manifest. Owner src/ ruling: the source
+        that BUILDS bin/ stays; test sources (tests/it.rs, tests/fixtures/x.c) are dev parts."""
+        root = _with_records(tmp_path, _extract(path="tests"))
+        (root / "tests" / "fixtures").mkdir(parents=True)
+        (root / "tests" / "it.rs").write_text("fn it() {}\n", encoding="utf-8")
+        (root / "tests" / "fixtures" / "x.c").write_text("int x;\n", encoding="utf-8")
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+    def test_a_manifest_below_the_top_level_does_not_count(self, tmp_path: Path) -> None:
+        """Only the top level of the record directory is read."""
+        root = _with_records(tmp_path, _extract(path="tests"))
+        (root / "tests" / "sub").mkdir(parents=True)
+        (root / "tests" / "sub" / "Cargo.toml").write_text("x\n", encoding="utf-8")
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+    def test_a_record_for_an_absent_dir_is_undecidable_and_not_flagged(self, tmp_path: Path) -> None:
+        """An already-stripped dir is gone, so only its name can be judged. `rust` says
+        nothing; RC-BIN-WITHOUT-SRC covers the shipped-binary half of that case."""
+        root = _with_records(tmp_path, _extract(path="rust"))
+        assert "RC-EXTRACT-COMPILE-SOURCE" not in _rules(verify_extract_records(root))
+
+
+# ---------------------------------------------------------------------------
 # §5 — offline default and the network probe
 # ---------------------------------------------------------------------------
 
@@ -359,6 +430,14 @@ class TestBinaryLicences:
             tmp_path, files={"LICENSES/MIT.txt": "MIT"}, binaries={"bin/tool-linux-x86_64": ELF + b"BUILD"}
         )
         assert verify_binary_licences(root) == []
+
+    def test_the_message_states_the_requirement_without_the_retired_canon(self, tmp_path: Path) -> None:
+        """The retired ship-only-binary canon must not leak into the wording: a shipped
+        binary needs its licence/NOTICE because it ships, whatever else ships beside it."""
+        root = _plugin(tmp_path, binaries={"bin/tool-linux-x86_64": ELF + b"BUILD"})
+        message = verify_binary_licences(root)[0][1]
+        assert "ship-only-binary" not in message.lower()
+        assert "LICENSE" in message and "NOTICE" in message
 
     def test_an_empty_licenses_directory_does_not_clear_it(self, tmp_path: Path) -> None:
         """Minimal mutation of the case above: same directory, no text in it. An empty
@@ -585,6 +664,68 @@ class TestBuildRoleClassification:
             },
         )
         assert len(verify_build_roles(root)) == 2
+
+    def test_built_output_in_bin_beside_its_src_source_is_the_required_shape(self, tmp_path: Path) -> None:
+        """Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): src/ holds the sources and the
+        plugin ships the compiled output in bin/, so the pair is the REQUIRED shape —
+        including when the tsconfig names bin/ as its outDir."""
+        root = _plugin(
+            tmp_path,
+            files={
+                "tsconfig.json": json.dumps({"include": ["src/**/*"], "compilerOptions": {"outDir": "bin"}}),
+                "src/index.ts": "export const x = 1;\n",
+                "bin/index.js": "export const x = 1;\n",
+            },
+        )
+        assert verify_build_roles(root) == []
+
+    @pytest.mark.parametrize(
+        "extra_files",
+        [
+            {"bin/app.min.js": "x\n"},
+            {"bin/app.js": "x\n", "bin/app.js.map": "{}"},
+        ],
+    )
+    def test_bin_output_is_exempt_however_it_is_marked_as_output(
+        self, tmp_path: Path, extra_files: dict[str, str]
+    ) -> None:
+        """A minified bundle or a sourcemap sibling in bin/ marks it as build output by
+        shape, but bin/ is where the ruling requires the built output to ship."""
+        root = _plugin(tmp_path, files={"src/app.ts": "x\n", **extra_files})
+        assert verify_build_roles(root) == []
+
+    def test_a_committed_dist_directory_is_still_reported_beside_a_clean_bin(self, tmp_path: Path) -> None:
+        """The same source built into BOTH dist/ and bin/: bin/ is the required shape, the
+        committed dist/ intermediate is regenerable and still draws the finding."""
+        root = _plugin(
+            tmp_path,
+            files={
+                "tsconfig.json": TSCONFIG,
+                "src/index.ts": "x\n",
+                "dist/index.js": "x\n",
+                "bin/index.js": "x\n",
+            },
+        )
+        findings = verify_build_roles(root)
+        assert _rules(findings) == ["RC-BUILD-OUTPUT-SHIPS-SOURCE"]
+        assert "'dist/index.js'" in findings[0][1]
+        assert "bin/index.js" not in findings[0][1]
+
+    def test_a_build_directory_nested_inside_bin_is_still_reported(self, tmp_path: Path) -> None:
+        """Minimal mutation of the exempt case: bin/index.js -> bin/dist/index.js. A
+        regenerable output directory does not become the shipped binary by sitting
+        under bin/."""
+        root = _plugin(tmp_path, files={"src/index.ts": "x\n", "bin/dist/index.js": "x\n"})
+        assert _rules(verify_build_roles(root)) == ["RC-BUILD-OUTPUT-SHIPS-SOURCE"]
+
+    def test_a_compiled_binary_in_bin_beside_its_src_source_is_clean(self, tmp_path: Path) -> None:
+        """src/*.rs plus a binary under bin/ is the required shape and draws nothing."""
+        root = _plugin(
+            tmp_path,
+            files={"Cargo.toml": "[package]\nname='t'\n", "src/tool.rs": "fn main(){}\n"},
+            binaries={"bin/tool": ELF + b"BUILD"},
+        )
+        assert verify_build_roles(root) == []
 
     def test_a_nested_workspace_output_directory_is_recognised(self, tmp_path: Path) -> None:
         root = _plugin(

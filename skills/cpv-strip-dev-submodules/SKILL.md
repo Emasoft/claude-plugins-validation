@@ -1,7 +1,7 @@
 ---
 name: cpv-strip-dev-submodules
-description: Move dev-only folders or compile source out of a plugin's MAIN repo into a SEPARATE repo referenced by pinned URL + SHA, so the installed plugin stops shipping them. Use when shrinking a plugin install before publishing, or when creating the PUBLIC compile-source repo the ship-only-binary canon requires. Used dynamically via cpv-the-skills-menu (TRDD-478d9687).
-when_to_use: When the cpv-main-menu user picks Manage → Strip dev parts, or any flow needs to move heavy dev folders (tests/, fixtures) or compile source (rust/, go/) out of the shipped plugin tree into a separate repository the manifest references by URL
+description: Move dev-only folders (tests/, design/, git-hooks/, fixtures) out of a plugin's MAIN repo into a SEPARATE repo referenced by pinned URL + SHA, so the installed plugin stops shipping them. Compile source is never stripped and stays git-tracked under src/. Use when shrinking a plugin install before publishing. Used dynamically via cpv-the-skills-menu (TRDD-478d9687).
+when_to_use: When the cpv-main-menu user picks Manage → Strip dev parts, or any flow needs to move heavy dev folders (tests/, fixtures) out of the shipped plugin tree into a separate repository the manifest references by URL
 user-invocable: false
 ---
 
@@ -9,8 +9,8 @@ user-invocable: false
 
 ## Overview
 
-Shrinks a plugin install by moving dev-only folders — or the compile source of a
-compiled component — out of the plugin tree into a SEPARATE GitHub repository, and
+Shrinks a plugin install by moving dev-only folders (`tests/`, `design/`,
+`git-hooks/`) out of the plugin tree into a SEPARATE GitHub repository, and
 recording a `{path, url, sha}` reference in `.claude-plugin/plugin.json` under
 `cpv.strip.extract[]`. The extracted directory is REMOVED from the plugin tree and
 no `.gitmodules` is written, so the content stops shipping. `--restore` re-clones
@@ -32,6 +32,15 @@ CPV v3.8.0 and the mechanism retargeted in v3.12.0: `cpv_strip_dev.py` no longer
 runs `git submodule add` and never writes `.gitmodules`. This skill's directory
 name is historical; there is ONE model — clone by URL.
 
+**Compile source is not a strip target.** Owner ruling 2026-11-28 (TRDD-NFKQ65E1):
+"the src folder must contain (that is: git track) the sources that when compiled
+will build into the bin folder the binaries that are shipped with the plugin."
+The retired ship-only-binary canon extracted compile source to a public repo;
+that is no longer done. `cpv_strip_dev.py` refuses to strip `src/` or a
+compile-source directory, and `RC-EXTRACT-COMPILE-SOURCE` flags a leftover
+`cpv.strip.extract[]` record that points at one (fix: `--restore`, commit the
+source under `src/`, drop the record).
+
 ## Prerequisites
 
 - `uv`, `git`, `git-filter-repo`, `gh` on PATH; `trufflehog` for the secret gate
@@ -51,9 +60,9 @@ name is historical; there is ONE model — clone by URL.
    mode flag is preview-only — the engine prints the plan and a NOTE telling you to
    pass `--auto`, then exits without touching GitHub or git history.
 4. Choose the visibility: `--visibility private` (DEFAULT — a general dev-artefact
-   strip must never auto-publicize) or `--visibility public`. The ship-only-binary
-   migration passes `--visibility public` so the plugin's release CI can clone the
-   source repo by URL tokenlessly.
+   strip must never auto-publicize) or `--visibility public`. Compile source is
+   never a strip target: it stays git-tracked under `src/` (owner src/ ruling
+   2026-11-28, TRDD-NFKQ65E1).
 5. A PUBLIC target is secret-gated FAIL-CLOSED before the push, because
    `git filter-repo` preserves the extracted subdirectory's FULL history — a secret
    buried in an old or deleted commit would leak the instant the repo goes public.
@@ -63,7 +72,7 @@ name is historical; there is ONE model — clone by URL.
    get past a finding — purge the secret from history and retry.
 6. Per-target overrides via `--extract <path>/` (default: `tests/`). A target under
    256 KB or under 20 files is skipped as not worth extracting; `--force-extract`
-   bypasses that threshold (a small crate must still extract).
+   bypasses that threshold (a small dev folder must still extract).
 7. Each strip operation writes `.cpv-strip-state.json` for resume on crash.
 8. After a successful strip, devs pull the content back with `--restore`, which
    clones each record at its pinned SHA and strips the nested `.git` so the restored
@@ -74,8 +83,8 @@ Copy this checklist and track your progress:
 - [ ] `--dry-run` reviewed (plan + resolved visibility)
 - [ ] Safety preflight passes (working tree clean, on branch, no stash)
 - [ ] Per-target paths confirmed (no reserved path)
-- [ ] Visibility decided deliberately (`public` only when the source must be
-      cloneable by CI without a token)
+- [ ] Visibility decided deliberately (`public` only when the extracted dev
+      folder is meant to be public)
 - [ ] Secret gate passed on its own merits — never bypassed
 - [ ] Real run executed (`--auto`)
 - [ ] `cpv.strip.extract[]` records verified in `.claude-plugin/plugin.json`
@@ -121,14 +130,8 @@ uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" /path/to/my-plugi
 # to pass --auto; never creates repos or rewrites history)
 uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" /path/to/my-plugin
 
-# Live execution — private source repo (the default)
+# Live execution — private repo (the default)
 uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" /path/to/my-plugin --auto
-
-# Ship-only-binary migration — PUBLIC compile-source repo, fail-closed secret gate.
-# CONFIRM WITH THE USER before this: a public repo is immediately cloneable and
-# indexable, and the extracted directory's FULL history becomes public.
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" /path/to/my-plugin --auto \
-  --extract rust/ --force-extract --visibility public
 
 # Restore every recorded reference for local development
 uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" /path/to/my-plugin --restore
@@ -143,6 +146,6 @@ for the full table and the `cpv.strip.extract[]` schema.
 
 - [Security and State Machine](references/security-and-state.md)
   > Security model · Idempotent state machine · What is intentionally NOT in this skill · References · Default extraction target
-- `cpv-canonical-pipeline` skill — the ship-only-binary canon for compiled components
-- `cpv-fix-validation` skill — the RC-SHIP-BINARY-ONLY remediation recipe
+- `cpv-canonical-pipeline` skill — the src/ canon for compiled components (`src/` tracked, `bin/` built, regenerable content untracked)
+- `cpv-fix-validation` skill — the RC-TRACKED-REGENERABLE / RC-BIN-WITHOUT-SRC remediation recipes
 - `cpv-plugin-management` skill — overall plugin lifecycle

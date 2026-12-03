@@ -2079,6 +2079,10 @@ INERT_CPV_KEYS: tuple[tuple[str, ...], ...] = (
     ("exclude_paths",),
     ("allow_root_dirs",),
     ("allow_orchestrator_traversal",),
+    # canon: the ship-only-binary canon was reversed (owner src/ ruling 2026-11-28,
+    # TRDD-NFKQ65E1) — src/ is tracked source, so a stale `cpv.canon` key opts into or out of
+    # nothing. It must stay inert: never relax any rule.
+    ("canon",),
     ("strip", "allowed_submodule_urls"),
     ("strip", "require_url_allowlist"),
     # TRDD-EC13BT9R (issue #299 B2/C1): a plugin opted its skillaudit

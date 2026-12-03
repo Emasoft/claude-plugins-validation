@@ -16,7 +16,7 @@ classified **ship-always** (FN-safe default).
 
 - [Ship-always component table](#ship-always-component-table)
 - [The ${CLAUDE_PLUGIN_ROOT} reference rule](#the-claude_plugin_root-reference-rule)
-- [Why bin/ ships but its source does not](#why-bin-ships-but-its-source-does-not)
+- [Why bin/ and the src/ source that builds it both ship](#why-bin-and-the-src-source-that-builds-it-both-ship)
 - [Conventional small root files](#conventional-small-root-files)
 - [The two path variables that drive the taxonomy](#the-two-path-variables-that-drive-the-taxonomy)
 
@@ -63,17 +63,21 @@ This is why a `scripts/format-code.sh` named in a `PostToolUse` hook is
 ship-always, while a `scripts/build_release.py` that nothing references at
 runtime is a `DEV_ONLY` strip candidate.
 
-## Why bin/ ships but its source does not
+## Why bin/ and the src/ source that builds it both ship
 
 `bin/` holds the compiled, ready-to-run binaries. Claude Code adds `bin/`
 to the Bash tool's `PATH`, so those binaries are invokable as bare
 commands while the plugin is enabled — they MUST ship.
 
-The SOURCE that builds those binaries (a `rust/` crate, a `Sources/` Swift
-tree, `*.go` packages) is a different story: it only PRODUCES `bin/` at
-build time and is never executed at runtime. That source is `BUILD_SOURCE`
-— a strip candidate. The diagnostic keeps `bin/` ship-always and flags only
-the build source.
+The SOURCE that builds those binaries (a Rust crate, a `Sources/` Swift
+tree, `*.go` packages) is never executed at runtime, but the owner src/
+ruling of 2026-11-28 (TRDD-NFKQ65E1) requires it to ship too, git-tracked
+under `src/`: "the src folder must contain (that is: git track) the sources
+that when compiled will build into the bin folder the binaries that are
+shipped with the plugin." The diagnostic classifies it `BUILD_SOURCE` for the
+inventory, counts it as shipped runtime mass, and recommends nothing for it.
+What it does flag is the regenerable surplus (`RUNTIME_DEP`, `BUILD_CACHE`):
+untrack and gitignore those.
 
 ## Conventional small root files
 

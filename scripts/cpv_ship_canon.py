@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ship-only-binary canon — the three checks the canon shipped without (issue #185 §5/§6/§7).
+"""Ship checks — extract-record rot, licence/NOTICE gating and build-graph roles (issue #185 §5/§6/§7), plus the src/ ruling rules.
 
 `cpv_binary_attestation.py` closed §2/§3: a shipped binary now carries a record
 tying it to a source commit. These are the three remaining holes the same design
-review named, and each one is a case where the canon MOVES something out of the
-plugin and then never checks what it moved it to.
+review named, and each one is a case where something is MOVED out of the plugin
+and then nothing checks what it moved it to. Since the owner src/ ruling (2026-11-28, TRDD-NFKQ65E1) compile source stays git-tracked under src/ and builds into bin/, so a record that moved it out is itself a finding.
 
-**§5 — extracted-repo rot.** The canon moves compile source to a SEPARATE repo and
+**§5 — extracted-repo rot.** strip-dev moves dev parts (and, under the retired canon, compile source) to a SEPARATE repo and
 records it in `.claude-plugin/plugin.json` under `cpv.strip.extract[]` as
 `{path, url, sha}`. Nothing has ever verified those still resolve. A record whose
 repo was deleted, renamed, or made private is a dangling audit trail that still
@@ -17,8 +17,13 @@ airgapped or pre-install scan must never fail for want of a network — but a ch
 that could not run must NEVER read as a check that passed, so an uncontacted record
 is reported as `RC-EXTRACT-UNVERIFIED` rather than silently omitted.
 
-**§6 — licence/NOTICE gating.** Shipping only the binary drops the source tree that
-carried the LICENSE, so the installed artifact can end up with no licence text at
+`RC-EXTRACT-COMPILE-SOURCE` is the inverse of that migration: a record whose `path` is `src`, under `src/`, or
+has a build manifest at its top level is a leftover of the retired canon, and the ruling requires that source to be tracked under
+src/ (`cpv strip-dev-parts <plugin> --restore` brings it back). The path alone decides, so it needs no network
+and is reported even offline.
+
+**§6 — licence/NOTICE gating.** A shipped binary carries no licence text of its own: the repo LICENSE is not part of what a
+user installs, so the installed artifact can end up with no licence text at
 all — the user runs compiled code under terms nobody stated. `verify_binary_licences`
 fires only when compiled artifacts actually ship; a source-only plugin is out of
 scope (its own repo licence travels with it).
@@ -29,7 +34,8 @@ maps `.rs`/`.go`/`.c`/`.cs`/…), so it is structurally blind to a `dist/` bundl
 source is `.ts` — a transpiled plugin ships both halves of its build graph and draws
 nothing. `classify_build_role` asks what a path's ROLE is (does the build produce it,
 or consume it?) instead of what its extension is, and `RC-BUILD-OUTPUT-SHIPS-SOURCE`
-fires when both a build output and its generating source ship in the same tree.
+fires when build output is committed OUTSIDE bin/ beside its generating source (owner
+src/ ruling 2026-11-28, TRDD-NFKQ65E1: built output in bin/ is the required shape).
 
 WHAT THESE DO NOT PROVE. §5 verifies a commit is REACHABLE, never that it contains
 the source the binary was built from (only a rebuild can — see the attestation
@@ -62,13 +68,16 @@ from pathlib import Path
 from typing import Any, Final
 
 from cpv_binary_attestation import iter_shipped_binaries
-from cpv_pipeline_profile import _load_manifest
+from cpv_pipeline_profile import _COMPILED_SOURCE_EXTS, _gitmodules_submodule_paths, _load_manifest
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
     "classify_build_role",
+    "extract_path_holds_compile_source",
     "verify_binary_licences",
     "verify_build_roles",
+    "verify_bin_has_source",
+    "verify_tracked_regenerable",
     "verify_extract_records",
 ]
 
@@ -222,6 +231,24 @@ def verify_extract_records(plugin_root: Path, *, network: bool = False) -> list[
     if not records:
         return findings
 
+    # Owner src/ ruling 2026-11-28, TRDD-NFKQ65E1: compile source stays git-tracked under src/, so a record that
+    # moved it out is a leftover of the retired canon. This runs BEFORE the offline early return below: the path
+    # alone decides, and an offline scan (the default) must not miss it.
+    for record in records:
+        path = _string_field(record, "path")
+        if extract_path_holds_compile_source(plugin_root, path):
+            findings.append(
+                (
+                    "RC-EXTRACT-COMPILE-SOURCE",
+                    f"RC-EXTRACT-COMPILE-SOURCE: '{path}' was extracted to {_string_field(record, 'url')} but is "
+                    f"src/ or a source build directory (build manifest at its top level). The src/ ruling "
+                    f"requires compile source to stay git-tracked under "
+                    f"src/ (it builds into bin/); an extract record is only for dev parts. Run "
+                    f"`cpv strip-dev-parts <plugin> --restore` to bring it back, then drop this record from "
+                    f"cpv.strip.extract[].",
+                )
+            )
+
     if not network:
         listed = ", ".join(sorted(_string_field(r, "path") or _string_field(r, "url") for r in records))
         findings.append(
@@ -323,11 +350,11 @@ def verify_binary_licences(plugin_root: Path) -> list[tuple[str, str]]:
         (
             "RC-BINARY-NO-LICENCE",
             f"RC-BINARY-NO-LICENCE: this plugin ships {len(binaries)} compiled artifact(s) ({shipped}) "
-            f"but carries no LICENSE / LICENCE / COPYING / NOTICE file at its root or in bin/. Under the "
-            f"ship-only-binary canon the source tree that held the licence is no longer part of the "
-            f"plugin, so the installed artifact states no terms at all — the user runs compiled code "
-            f"under a licence nobody declared. Add the licence text (and any NOTICE the dependencies "
-            f"require) beside the binaries.",
+            f"but carries no LICENSE / LICENCE / COPYING / NOTICE file at its root or in bin/. A shipped "
+            f"binary needs its licence text (and any NOTICE its dependencies require) beside it: the "
+            f"repository LICENSE is not part of what a user installs, so the installed artifact would "
+            f"state no terms at all and the user would run compiled code under a licence nobody "
+            f"declared. Add them beside the binaries.",
         )
     ]
 
@@ -410,7 +437,7 @@ def _run_git(plugin_root: Path, *args: str) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def _shipped_files(plugin_root: Path) -> list[str]:
+def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:
     """Relative POSIX paths of the files the plugin SHIPS, sorted.
 
     Tracked files are the shipped surface: a `dist/` that is gitignored and
@@ -421,7 +448,10 @@ def _shipped_files(plugin_root: Path) -> list[str]:
 
     With no usable git answer (not a repo, git absent, nothing staged yet) the
     filesystem walk is the fallback, which is the right behaviour for the
-    downloaded-tarball / pre-install-scan case.
+    downloaded-tarball / pre-install-scan case. `skip_dirs` only prunes that walk:
+    the default drops dependency/cache dirs (right for build-role inference), but
+    `verify_tracked_regenerable` must SEE those dirs in an installed copy, so it
+    passes a VCS-only set.
     """
     out = _run_git(plugin_root, "ls-files", "-z")
     if out:
@@ -429,10 +459,10 @@ def _shipped_files(plugin_root: Path) -> list[str]:
         files = [name for name in tracked if (plugin_root / name).is_file()]
         if files:
             return sorted(files)
-    return sorted(_walk_files(plugin_root))
+    return sorted(_walk_files(plugin_root, skip_dirs))
 
 
-def _walk_files(plugin_root: Path) -> list[str]:
+def _walk_files(plugin_root: Path, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:
     found: list[str] = []
     stack = [plugin_root]
     while stack:
@@ -444,7 +474,7 @@ def _walk_files(plugin_root: Path) -> list[str]:
         for entry in entries:
             try:
                 if entry.is_dir():
-                    if entry.name not in _WALK_SKIP_DIRS:
+                    if entry.name not in skip_dirs:
                         stack.append(entry)
                 elif entry.is_file():
                     found.append(entry.relative_to(plugin_root).as_posix())
@@ -474,6 +504,16 @@ def _under_output_dir(rel: str) -> bool:
         for first, second in _OUTPUT_DIR_PAIRS
         for i in range(len(parts) - 1)
     )
+
+
+def _under_bin_dir(rel: str) -> bool:
+    """Is this path inside the plugin's top-level `bin/` — where built output SHIPS?
+
+    Top-level only, matching `iter_shipped_binaries`; a nested `<pkg>/bin/` is not the
+    plugin's shipped-binary directory. A regenerable output directory sitting under
+    `bin/` (`bin/dist/…`) is NOT exempt — see `classify_build_role`.
+    """
+    return rel.startswith("bin/") and not _under_output_dir(rel)
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
@@ -701,16 +741,20 @@ def classify_build_role(plugin_root: Path) -> dict[str, Any]:
 
     findings: list[tuple[str, str]] = []
     for output in outputs:
+        # Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): built output in bin/ beside its
+        # src/ source is the REQUIRED shape, so it is never a finding. What stays is
+        # build output committed anywhere else (dist/, build/, out/, a declared outDir):
+        # a regenerable intermediate the ruling says must not be git-tracked.
+        if _under_bin_dir(output):
+            continue
         for source in _generating_sources(output, shipped, output_set, input_roots):
             findings.append(
                 (
                     "RC-BUILD-OUTPUT-SHIPS-SOURCE",
-                    f"RC-BUILD-OUTPUT-SHIPS-SOURCE: '{output}' is build output and its generating source "
-                    f"'{source}' ships beside it, so this plugin distributes both halves of its build "
-                    f"graph. The existing compiled-source rule keys on file EXTENSION and is blind to "
-                    f"this pair, because a transpiled bundle's source is not a compiled-language file. "
-                    f"Ship the output and reference the source out-of-tree, or ship the source and let "
-                    f"the consumer build — shipping both means nobody can tell which one runs.",
+                    f"RC-BUILD-OUTPUT-SHIPS-SOURCE: '{output}' is build output committed outside bin/, "
+                    f"beside its generating source '{source}'. Only the built output in bin/ ships; a "
+                    f"build directory is a regenerable intermediate and must not be tracked. Build "
+                    f"'{source}' into bin/ and untrack '{output}' (gitignore its directory).",
                 )
             )
     return {
@@ -729,6 +773,249 @@ def verify_build_roles(plugin_root: Path) -> list[tuple[str, str]]:
     return findings
 
 
+# ---------------------------------------------------------------------------
+# RC-TRACKED-REGENERABLE — dependency/cache dirs and compile intermediates that ship
+# ---------------------------------------------------------------------------
+
+# Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): src/ builds into bin/, and nothing
+# that can be downloaded again or regenerated by the build may be git-tracked.
+# dist/, build/ and out/ are deliberately NOT here: RC-BUILD-OUTPUT-SHIPS-SOURCE
+# (`classify_build_role`) already owns them, and listing them twice would double-report.
+
+# Directory names that are regenerable wherever they appear.
+_REGENERABLE_DIRS: Final[frozenset[str]] = frozenset(
+    {"node_modules", ".venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".gradle", "Pods"}
+)
+# Names that are ordinary source dirs unless a package-manager manifest says otherwise.
+_CARGO_OR_MAVEN: Final[tuple[str, ...]] = ("Cargo.toml", "pom.xml")
+_VENDOR_MANIFESTS: Final[tuple[str, ...]] = ("go.mod", "composer.json", "Gemfile")
+# Suffixes of compile intermediates (never matched under the top-level bin/, where built binaries live).
+_REGENERABLE_SUFFIXES: Final[tuple[str, ...]] = (".pyc", ".pyo", ".o", ".obj", ".a", ".lib", ".class")
+_VCS_ONLY_SKIP: Final[frozenset[str]] = frozenset({".git", ".hg", ".svn"})
+
+
+def _manifest_in_scope(shipped: set[str], directory: str, names: tuple[str, ...]) -> bool:
+    """True when one of `names` ships in `directory` or any parent up to the plugin root."""
+    current = directory
+    while True:
+        if any((posixpath.join(current, name) if current else name) in shipped for name in names):
+            return True
+        if not current:
+            return False
+        current = posixpath.dirname(current)
+
+
+def _regenerable_dir_prefix(parts: tuple[str, ...], shipped: set[str]) -> str | None:
+    """Outermost directory prefix of `parts` that is a regenerable dir instance, else None."""
+    for index, name in enumerate(parts[:-1]):
+        parent = "/".join(parts[:index])
+        prefix = "/".join(parts[: index + 1])
+        if name in _REGENERABLE_DIRS:
+            return prefix
+        if name == "venv":
+            if f"{prefix}/pyvenv.cfg" in shipped or f"{prefix}/bin/activate" in shipped:
+                return prefix
+        elif name == "target":
+            if _manifest_in_scope(shipped, parent, _CARGO_OR_MAVEN):
+                return prefix
+        elif name == "vendor":
+            if _manifest_in_scope(shipped, parent, _VENDOR_MANIFESTS):
+                return prefix
+        elif name == ".build":
+            if (posixpath.join(parent, "Package.swift") if parent else "Package.swift") in shipped:
+                return prefix
+    return None
+
+
+def verify_tracked_regenerable(plugin_root: Path) -> list[tuple[str, str]]:
+    """RC-TRACKED-REGENERABLE: shipped files the package manager or the build regenerates.
+
+    Input is the SHIPPED set from `_shipped_files`: in a git checkout the tracked
+    files (an untracked or gitignored `node_modules/` on disk does not ship and must
+    not fire); with no usable git answer, every file present on disk (an installed
+    copy or tarball) — the fallback fails toward reporting, never toward silence. Only
+    `.git`/`.hg`/`.svn` are pruned from that walk, because the default skip set would
+    hide exactly the directories this rule looks for.
+
+    One finding per offending directory instance (the outermost match, with its file
+    count) and one per stray-artifact suffix. Nothing under the top-level `bin/` fires
+    — built binaries live there by the ruling — except a regenerable DIRECTORY nested
+    inside it (`bin/node_modules/`).
+    """
+    shipped = _shipped_files(plugin_root, skip_dirs=_VCS_ONLY_SKIP)
+    shipped_set = set(shipped)
+
+    dir_counts: dict[str, int] = {}
+    dir_example: dict[str, str] = {}
+    suffix_counts: dict[str, int] = {}
+    suffix_example: dict[str, str] = {}
+    for rel in shipped:
+        prefix = _regenerable_dir_prefix(tuple(rel.split("/")), shipped_set)
+        if prefix is not None:
+            dir_counts[prefix] = dir_counts.get(prefix, 0) + 1
+            dir_example.setdefault(prefix, rel)
+            continue
+        if _under_bin_dir(rel):
+            continue
+        suffix = Path(rel).suffix.lower()
+        if suffix in _REGENERABLE_SUFFIXES:
+            suffix_counts[suffix] = suffix_counts.get(suffix, 0) + 1
+            suffix_example.setdefault(suffix, rel)
+
+    remedy = (
+        "It is regenerated by the build or the package manager and must not ship: untrack it "
+        "(`git rm --cached`) and add it to .gitignore."
+    )
+    findings: list[tuple[str, str]] = []
+    for prefix in sorted(dir_counts):
+        count = dir_counts[prefix]
+        findings.append(
+            (
+                "RC-TRACKED-REGENERABLE",
+                f"RC-TRACKED-REGENERABLE: '{prefix}/' ({count} files, e.g. '{dir_example[prefix]}') ships "
+                f"a regenerable dependency/cache directory. {remedy}",
+            )
+        )
+    for suffix in sorted(suffix_counts):
+        count = suffix_counts[suffix]
+        findings.append(
+            (
+                "RC-TRACKED-REGENERABLE",
+                f"RC-TRACKED-REGENERABLE: {count} shipped '{suffix}' files (e.g. '{suffix_example[suffix]}') "
+                f"are compile intermediates. {remedy}",
+            )
+        )
+    return findings
+
+
+# Source suffixes for languages whose build output `iter_shipped_binaries` recognises but which
+# `_COMPILED_SOURCE_EXTS` does not list (it keys the native-language pipeline profile and has other
+# callers, so it is not widened here). Without these, a bin/app.jar built from src/Main.java would
+# draw a false RC-BIN-WITHOUT-SRC major.
+_BIN_SOURCE_EXTRA_EXTS: Final[frozenset[str]] = frozenset(
+    {".java", ".kt", ".kts", ".scala", ".groovy", ".clj", ".hs", ".ml", ".nim", ".d", ".cr", ".f90", ".odin", ".wat", ".v"}
+)
+
+# Top-level files that mark a directory as a BUILD of compiled source (cargo, go, cmake/make, meson, swift,
+# zig, maven, gradle, .NET). Exact names, case-sensitive, except the project-file suffixes.
+_BUILD_MANIFEST_NAMES: Final[frozenset[str]] = frozenset(
+    {
+        "Cargo.toml",
+        "go.mod",
+        "CMakeLists.txt",
+        "Makefile",
+        "meson.build",
+        "Package.swift",
+        "build.zig",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+    }
+)
+_BUILD_MANIFEST_SUFFIXES: Final[tuple[str, ...]] = (".csproj", ".fsproj")
+
+
+def extract_path_holds_compile_source(plugin_root: Path, path: str) -> bool:
+    """True when `path` (a `cpv.strip.extract` path or `--extract` src) is `src/` or a source BUILD directory.
+
+    Why (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): "the src folder must contain (that is: git track) the
+    sources that when compiled will build into the bin folder the binaries that are shipped with the plugin."
+    The source that BUILDS bin/ stays tracked under src/ and is never extracted to a separate repo; test
+    sources are dev parts and strip normally. Used by `verify_extract_records` (a leftover record of the
+    retired canon) and by `cpv_strip_dev.build_plan` (refuse a new extract), so both judge identically.
+
+    A directory counts when its path is `src` or under `src/` (by name alone, so it is decidable even when
+    the directory is gone: an already-stripped record), OR its TOP LEVEL holds a build manifest
+    (`_BUILD_MANIFEST_NAMES`, or a `*.csproj` / `*.fsproj`). A directory that merely contains files with a
+    source suffix (`tests/` with Rust integration tests, `tests/fixtures/x.c`) is NOT compile source: a
+    suffix is evidence of a test, a fixture or a sample as often as of a build. An absent directory outside
+    src/ is undecidable and is not reported (`RC-BIN-WITHOUT-SRC` covers the binary side of that case).
+
+    Known edge, deliberate (fail closed): a `tests/` directory that has its own top-level Makefile (or any
+    other manifest above) IS refused, because a manifest is how a directory is built, whatever it is called.
+    Only the top level is read (no walk), so a symlink loop inside the directory cannot hang this check, and
+    it sees files that are not tracked yet.
+    """
+    rel = _normalize_rel(path)
+    if rel == "src" or rel.startswith("src/"):
+        return True
+    if not rel or rel == ".." or rel.startswith("../"):
+        return False
+    try:
+        entries = list((plugin_root / rel).iterdir())
+    except OSError:
+        return False
+    return any(
+        entry.is_file() and (entry.name in _BUILD_MANIFEST_NAMES or entry.suffix.lower() in _BUILD_MANIFEST_SUFFIXES)
+        for entry in entries
+    )
+
+
+def verify_bin_has_source(plugin_root: Path) -> list[tuple[str, str]]:
+    """RC-BIN-WITHOUT-SRC / RC-SRC-OUTSIDE-SRC: compiled binaries ship, their source does not (or not under src/).
+
+    Why (owner src/ ruling 2026-11-28, TRDD-NFKQ65E1): "the src folder must contain (that is: git
+    track) the sources that when compiled will build into the bin folder the binaries that are
+    shipped with the plugin." `verify_tracked_regenerable` catches the surplus (deps, intermediates
+    tracked); this is its inverse — the binaries in `bin/` with no tracked source behind them.
+
+    Trigger: ONLY compiled binaries in the top-level `bin/`, detected by
+    `iter_shipped_binaries` (ELF / Mach-O / PE magic bytes or a compiled suffix such as `.exe`,
+    `.dll`, `.so`, `.dylib`, `.wasm`, `.jar`). A shebang script in `bin/` never triggers. A
+    binary that is on disk but not in the SHIPPED set (untracked or gitignored) does not ship and
+    does not count.
+
+    Compile source = a shipped file whose suffix is in `_COMPILED_SOURCE_EXTS` or `_BIN_SOURCE_EXTRA_EXTS` (the pipeline
+    profile's set, the same one `validate_cross_platform` keys on), outside regenerable
+    dependency directories (a vendored `node_modules/x/y.c` is not the plugin's source).
+    A `.gitmodules` entry counts as source present: in a git checkout `git ls-files` lists only
+    the submodule's gitlink, not its files, yet Claude Code clones submodules on install, so the
+    content ships. A submodule at `src` or under `src/` satisfies the ruling; one elsewhere is
+    present but misplaced (RC-SRC-OUTSIDE-SRC).
+    """
+    shipped = _shipped_files(plugin_root, skip_dirs=_VCS_ONLY_SKIP)
+    shipped_set = set(shipped)
+    binaries = [
+        rel
+        for rel in (path.relative_to(plugin_root).as_posix() for path in iter_shipped_binaries(plugin_root))
+        if rel in shipped_set
+    ]
+    if not binaries:
+        return []
+
+    sources = [
+        rel
+        for rel in shipped
+        if Path(rel).suffix.lower() in (_COMPILED_SOURCE_EXTS | _BIN_SOURCE_EXTRA_EXTS)
+        and _regenerable_dir_prefix(tuple(rel.split("/")), shipped_set) is None
+    ]
+    submodules = [_normalize_rel(path) for path in _gitmodules_submodule_paths(plugin_root)]
+    sources.extend(submodule for submodule in submodules if submodule)
+
+    example_binary = binaries[0]
+    if not sources:
+        return [
+            (
+                "RC-BIN-WITHOUT-SRC",
+                f"RC-BIN-WITHOUT-SRC: {len(binaries)} compiled binaries ship in bin/ (e.g. '{example_binary}') "
+                "but no compile source ships anywhere in the tree. The src/ ruling requires the sources that "
+                "build bin/ to be git-tracked under src/. Commit the source under src/ (a plugin migrated under "
+                "the retired canon: `cpv_strip_dev --restore` brings an extracted source back).",
+            )
+        ]
+    outside = [rel for rel in sources if rel != "src" and not rel.startswith("src/")]
+    if len(outside) == len(sources):
+        return [
+            (
+                "RC-SRC-OUTSIDE-SRC",
+                f"RC-SRC-OUTSIDE-SRC: {len(binaries)} compiled binaries ship in bin/ (e.g. '{example_binary}') "
+                f"and compile source ships, but none of it under src/ (e.g. '{outside[0]}'). The src/ ruling "
+                "places the sources that build bin/ under src/.",
+            )
+        ]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     network = "--network" in args
@@ -739,6 +1026,8 @@ def main(argv: list[str] | None = None) -> int:
         *verify_extract_records(root, network=network),
         *verify_binary_licences(root),
         *verify_build_roles(root),
+        *verify_tracked_regenerable(root),
+        *verify_bin_has_source(root),
     ]
     for _rule, message in findings:
         print(message)

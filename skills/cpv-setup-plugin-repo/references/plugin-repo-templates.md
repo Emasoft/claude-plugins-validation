@@ -161,12 +161,12 @@ reports_dev/
 # Node
 node_modules/
 
-# Rust
-target/
-# Remove the next line for binary plugins (commit Cargo.lock for reproducible builds).
+# Rust: target/ is a regenerable build directory. Cargo.lock is NOT listed: a
+# binary plugin commits it for a reproducible build. src/ and bin/ are tracked
+# too: the built binaries for all platforms live in bin/ and must not be ignored.
 # .gitignore has NO inline comments: a `#` only starts a comment at column 0, so a
 # trailing `# ...` on a pattern line becomes part of the pattern and silently breaks it.
-Cargo.lock
+target/
 ```
 
 ### Notes

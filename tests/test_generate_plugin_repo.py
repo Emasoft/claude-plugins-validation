@@ -187,6 +187,41 @@ class TestGenGitignore:
         content = gen_gitignore(p)
         assert "node_modules" in content
 
+    def test_src_and_bin_are_tracked_regenerable_content_is_ignored(self, tmp_path):
+        """Real `git check-ignore`: src/, bin/ binaries and Cargo.lock are tracked; regenerable content is ignored.
+
+        Owner src/ ruling 2026-11-28 (TRDD-NFKQ65E1): src/ (sources) and bin/
+        (built binaries for all platforms) ship; libs/deps/intermediates do not.
+        The old template ignored `*.so` everywhere (hiding bin/lib.so) and
+        `Cargo.lock` (a binary plugin needs it for a reproducible build).
+        """
+        import subprocess  # noqa: PLC0415
+
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+        (tmp_path / ".gitignore").write_text(gen_gitignore(_default_params()), encoding="utf-8")
+
+        def ignored(rel: str) -> bool:
+            rc = subprocess.run(
+                ["git", "-C", str(tmp_path), "check-ignore", "-q", "--no-index", rel],
+                check=False,
+            ).returncode
+            assert rc in (0, 1), f"git check-ignore failed (rc={rc}) for {rel}"
+            return rc == 0
+
+        for tracked in ("bin/tool", "bin/tool.exe", "bin/lib.so", "bin/sub/lib.so", "src/main.rs", "Cargo.lock"):
+            assert not ignored(tracked), f"{tracked} must NOT be gitignored"
+        for regenerable in (
+            "node_modules/x.js",
+            "target/debug/x",
+            "__pycache__/a.pyc",
+            "dist/x",
+            "build/x",
+            ".venv/bin/python",
+            "src/crate/target/debug/x",
+            "lib.so",
+        ):
+            assert ignored(regenerable), f"{regenerable} MUST be gitignored"
+
 
 class TestGenReadme:
     """Tests for gen_readme function."""
@@ -648,24 +683,37 @@ class TestPublishPyLanguageGatesIssue175:
 
     def test_cxx_detected_but_not_built_locally(self):
         """C/C++ has no false-block-safe universal local build => detect + NOTE (never
-        block); CI builds it and RC-SHIP-BINARY-ONLY still enforces the canon."""
+        block); CI builds it, source stays tracked under src/, binaries go to bin/."""
         g = self._gate_fn()
         assert "C/C++ component detected" in g, "C/C++ must be explicitly handled"
-        assert "RC-SHIP-BINARY-ONLY still applies" in g
+        # Owner src/ ruling 2026-11-28: the note states the ruling, not the retired
+        # ship-only-binary canon.
+        assert "RC-SHIP-BINARY-ONLY" not in g
+        assert "tracked under src/" in g
+        assert "all platforms built into bin/" in g
 
     def test_release_binaries_workflow_lints_and_tests_before_build(self):
-        """The release-binaries build workflow clippy+tests before build, and under the
-        strict ship-only-binary canon (issue #175, v3.12.0) NO LONGER recurses a
-        submodule — the build source is cloned by pinned URL, not a git submodule."""
+        """The release-binaries build workflow clippy+tests before build, compiles the
+        in-repo src/ (no separate compile-source repo, no submodule), and never pushes
+        to the default branch (owner src/ ruling 2026-11-28; bin/ is committed before
+        the tag by publish.py)."""
         from generate_plugin_repo import gen_release_binaries_yml  # noqa: PLC0415
 
         rb = gen_release_binaries_yml(_default_params())
         assert "cargo clippy --release --locked --all-targets -- -D warnings" in rb
         assert "cargo test --locked" in rb
-        # STRICT CANON: no .gitmodules exists, so `submodules: recursive` would check
-        # out nothing and is misleading — it must be GONE (clone-by-URL replaces it).
         assert "submodules: recursive" not in rb
-        assert "clone" in rb.lower(), "must point to the clone-by-URL build-source model"
+        # The old guidance to clone a separate source repo is gone.
+        assert "SHIP-ONLY-BINARY" not in rb
+        assert "git clone" not in rb
+        assert "SEPARATE" not in rb
+        assert "<https-source-repo-url>" not in rb
+        # No push to the default branch from CI: rulesets require a PR there, and a
+        # commit after the tag would not be in the tagged version.
+        assert "git push" not in rb
+        assert "bin/" in rb
+        # Binary-release canon invariant 2: still EXACTLY ONE job with write access.
+        assert len(re.findall(r"^\s*contents:\s*write\b", rb, re.MULTILINE)) == 1
 
 
 class TestTemplateGetRemoteSlug:
