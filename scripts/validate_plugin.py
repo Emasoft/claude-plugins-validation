@@ -6192,6 +6192,12 @@ _PUBLISH_MYPY_RE = re.compile(r"(?m)^[^#\n]*\bmypy\b")
 # `ci-preflight` / `cpv_ci_preflight` on a non-comment line: CPV's CI-parity
 # preflight itself runs the mypy gate (G2d), so delegating to it covers mypy.
 _PUBLISH_CI_PREFLIGHT_RE = re.compile(r"(?m)^[^#\n]*(?:ci-preflight|cpv_ci_preflight)")
+# TRDD-EC13BT9R (issue #299 B2/C1): a publish.py that reads
+# `cpv.skillaudit_advisory` downgrades skillaudit-tagged CRITICAL/MAJOR findings
+# to advisory and then PASSES when only those remain - the scanned plugin is
+# changing a CPV rule, which the owner policy forbids. Case-insensitive and
+# comment-blind on purpose: the mention itself is the evidence.
+_PUBLISH_SKILLAUDIT_ADVISORY_RE = re.compile(r"skillaudit_advisory", re.IGNORECASE)
 
 
 def validate_publish_gate_parity(plugin_root: Path, report: ValidationReport) -> None:
@@ -6213,14 +6219,29 @@ def validate_publish_gate_parity(plugin_root: Path, report: ValidationReport) ->
     if not publish.is_file():
         return
     try:
+        text = publish.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    # TRDD-EC13BT9R (issue #299 B2/C1): a SECOND, independent check, run before
+    # the mypy probe's early returns. A publish.py that reads
+    # `cpv.skillaudit_advisory` downgrades skillaudit-tagged CRITICAL/MAJOR
+    # findings to advisory and PASSES when only those remain, and the manifest
+    # may also declare the key - CPV rules cannot be changed by the scanned
+    # plugin (owner policy). Like the mypy probe, this applies even when
+    # publish.py is listed in cpv.pipeline.intentional_divergence.
+    if "skillaudit_advisory" in load_cpv_config(plugin_root) or _PUBLISH_SKILLAUDIT_ADVISORY_RE.search(text):
+        report.major(
+            "[RC-PUBLISH-SKILLAUDIT-DOWNGRADE-001] scripts/publish.py downgrades "
+            "skillaudit-tagged CRITICAL/MAJOR findings to advisory via cpv.skillaudit_advisory, "
+            "so CPV findings stop blocking the publish. CPV rules cannot be changed by the "
+            "scanned plugin (owner policy); remove the opt-in and fix the findings instead.",
+            file="scripts/publish.py",
+        )
+    try:
         from cpv_ci_preflight import _mypy_workflow_wired
     except ImportError:
         return
     if not _mypy_workflow_wired(plugin_root):
-        return
-    try:
-        text = publish.read_text(encoding="utf-8", errors="replace")
-    except OSError:
         return
     if _PUBLISH_MYPY_RE.search(text) or _PUBLISH_CI_PREFLIGHT_RE.search(text):
         return

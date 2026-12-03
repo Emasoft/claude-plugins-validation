@@ -1871,7 +1871,7 @@ def _load_cpv_config_cached(plugin_root_str: str) -> dict[str, object]:
     Returns an empty dict if the manifest is missing or has no `cpv` block.
     The scanned plugin can no longer opt out of any CPV rule through this block
     (owner policy, issues #237 / TRDD-02e1672b): `exclude_paths`, `allow_root_dirs`,
-    `allow_orchestrator_traversal`, `strip.allowed_submodule_urls` and
+    `allow_orchestrator_traversal`, `skillaudit_advisory`, `strip.allowed_submodule_urls` and
     `strip.require_url_allowlist` are declared INERT and warned about (see
     ``INERT_CPV_KEYS`` / ``warn_inert_cpv_keys``). The two `strip.*` keys are
     also dropped on read by ``cpv_validate_gitmodules._read_strip_block``, so no
@@ -2063,6 +2063,11 @@ INERT_CPV_KEYS: tuple[tuple[str, ...], ...] = (
     ("allow_orchestrator_traversal",),
     ("strip", "allowed_submodule_urls"),
     ("strip", "require_url_allowlist"),
+    # TRDD-EC13BT9R (issue #299 B2/C1): a plugin opted its skillaudit
+    # CRITICAL/MAJOR findings down to advisory, so its publish passed on
+    # findings CPV still considers blocking. CPV rules cannot be changed by
+    # the scanned plugin (owner policy), so the key is inert and warned about.
+    ("skillaudit_advisory",),
 )
 
 
