@@ -19,7 +19,6 @@ can never silently disable the rule's real purpose.
 
 from __future__ import annotations
 
-import json
 import sys
 import types
 from pathlib import Path
@@ -97,74 +96,53 @@ class TestTypecheckerConfigCacheKey:
 
 
 def _fake_proc(returncode: int, stdout: str = "", stderr: str = "") -> types.SimpleNamespace:
-    return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr)
+    # TRDD-Y633WUHQ: the lint seam is cpv_lint_sandbox.run_tool, whose result carries rows/argv/spawned.
+    return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr=stderr, rows=[], argv=None, spawned=1)
 
 
+# TRDD-Y633WUHQ R4: the type checker is ALWAYS mypy with the CPV-owned ini, so a pyright project no longer
+# switches the checker (pyright is no longer run by the lint engine at all).
 class TestLintPythonCheckerBranch:
-    """lint_python runs the canonical checker only — pyright on a pyright repo,
-    mypy on a mypy repo, never both."""
+    """lint_python runs mypy (R4) and never pyright, whatever the target's config says."""
 
     def _setup_repo(self, tmp_path) -> Path:
-        (tmp_path / "scripts").mkdir()
+        (tmp_path / "scripts").mkdir(exist_ok=True)
         f = tmp_path / "scripts" / "mod.py"
         f.write_text("x: int = 1\n")
         return f
 
-    def test_pyright_project_runs_pyright_not_mypy(self, tmp_path, monkeypatch):
+    def test_pyright_project_still_runs_mypy(self, tmp_path, monkeypatch):
         (tmp_path / "pyrightconfig.json").write_text("{}")
         f = self._setup_repo(tmp_path)
         invoked: list[str] = []
 
-        def fake_run(cmd, **kw):
-            invoked.append(cmd[0])
-            if "check" in cmd:  # ruff
+        def fake_run(tool, mirror, files, **kw):  # noqa: ARG001
+            invoked.append(tool)
+            if tool == "ruff":
                 return _fake_proc(0)
-            if "--outputjson" in cmd:  # pyright
-                return _fake_proc(
-                    1,
-                    json.dumps(
-                        {
-                            "generalDiagnostics": [
-                                {
-                                    "file": str(f),
-                                    "severity": "error",
-                                    "message": "bad type\nsecond line",
-                                    "range": {"start": {"line": 4}},
-                                }
-                            ]
-                        }
-                    ),
-                )
-            return _fake_proc(1, "scripts/mod.py:1: error: should-not-run")  # mypy
+            return _fake_proc(1, "scripts/mod.py:1: error: bad type\nsecond line")
 
         monkeypatch.setattr(cle, "_resolve", lambda tool: [tool])
-        monkeypatch.setattr(cle, "_run_linter", fake_run)
+        monkeypatch.setattr("cpv_lint_sandbox.run_tool", fake_run)
         report = ValidationReport()
         cle.lint_python(tmp_path, [f], report, strict_missing_tools=False)
         msgs = [r.message for r in report.results]
-        assert any(m.startswith("Pyright:") for m in msgs), msgs
-        assert not any(m.startswith("Mypy:") for m in msgs), msgs
-        assert "mypy" not in invoked, f"mypy must NOT run on a pyright project: {invoked}"
-        # First line of message only; line number is 1-based (range line 4 -> :5).
-        pyright_msg = next(m for m in msgs if m.startswith("Pyright:"))
-        assert "second line" not in pyright_msg
-        assert ":5" in pyright_msg
+        assert any(m.startswith("Mypy:") for m in msgs), msgs
+        assert not any(m.startswith("Pyright:") for m in msgs), msgs
+        assert "pyright" not in invoked, f"pyright must NOT run (R4): {invoked}"
 
     def test_mypy_project_runs_mypy_not_pyright(self, tmp_path, monkeypatch):
-        # No pyright config -> mypy is canonical (status quo).
         f = self._setup_repo(tmp_path)
         invoked: list[str] = []
 
-        def fake_run(cmd, **kw):
-            invoked.append(cmd[0])
-            if "check" in cmd:  # ruff
+        def fake_run(tool, mirror, files, **kw):  # noqa: ARG001
+            invoked.append(tool)
+            if tool == "ruff":
                 return _fake_proc(0)
-            if "--outputjson" in cmd:  # pyright (should NOT run)
-                return _fake_proc(1, "{}")
-            return _fake_proc(1, "scripts/mod.py:1: error: bad type")  # mypy
+            return _fake_proc(1, "scripts/mod.py:1: error: bad type")
 
         monkeypatch.setattr(cle, "_resolve", lambda tool: [tool])
-        monkeypatch.setattr(cle, "_run_linter", fake_run)
+        monkeypatch.setattr("cpv_lint_sandbox.run_tool", fake_run)
         report = ValidationReport()
         cle.lint_python(tmp_path, [f], report, strict_missing_tools=False)
         msgs = [r.message for r in report.results]
@@ -172,22 +150,20 @@ class TestLintPythonCheckerBranch:
         assert not any(m.startswith("Pyright:") for m in msgs), msgs
         assert "pyright" not in invoked, f"pyright must NOT run on a mypy project: {invoked}"
 
-    def test_pyright_project_missing_pyright_is_info_not_strict_fail(self, tmp_path, monkeypatch):
-        (tmp_path / "pyrightconfig.json").write_text("{}")
+    def test_missing_mypy_is_info_not_strict_fail(self, tmp_path, monkeypatch):
         f = self._setup_repo(tmp_path)
 
-        def fake_run(cmd, **kw):
+        def fake_run(tool, mirror, files, **kw):  # noqa: ARG001
             return _fake_proc(0)  # ruff passes
 
-        # ruff resolves; pyright does NOT.
+        # ruff resolves; mypy does NOT.
         monkeypatch.setattr(cle, "_resolve", lambda tool: [tool] if tool == "ruff" else None)
-        monkeypatch.setattr(cle, "_run_linter", fake_run)
+        monkeypatch.setattr("cpv_lint_sandbox.run_tool", fake_run)
         report = ValidationReport()
         ok = cle.lint_python(tmp_path, [f], report, strict_missing_tools=True)
-        # Type-check absence is auxiliary — never a strict failure.
+        # Type-check absence is auxiliary - never a strict failure.
         assert ok is True
-        assert any(r.level == "INFO" and "pyright not available" in r.message for r in report.results)
-
+        assert any(r.level == "INFO" and "mypy not available" in r.message for r in report.results)
 
 # ── Class 2: __main__-guarded sys.exit is NOT module-scope ────────────────────
 

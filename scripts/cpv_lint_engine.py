@@ -42,7 +42,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -52,6 +51,7 @@ from pathlib import Path
 
 # Local helpers — the scripts/ dir is on sys.path when validate_plugin.py
 # imports us; tests insert it explicitly via conftest.
+import cpv_lint_sandbox as lint_sandbox
 from cpv_scanner_cache import (
     CacheKey,
     ScannerCache,
@@ -102,6 +102,17 @@ try:
     _LINT_ENGINE_CODE_REV = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 except OSError:
     _LINT_ENGINE_CODE_REV = "unknown"
+
+# TRDD-Y633WUHQ S4: the sandbox module and the CPV-owned configs decide what runs as much as this module does,
+# so their content is folded into every lint cache key too (a config edit must never serve a warm entry).
+try:
+    _SANDBOX_CODE_REV = hashlib.sha256(Path(lint_sandbox.__file__).read_bytes()).hexdigest()[:16]
+    _CONFIG_CODE_REV = hashlib.sha256(
+        b"".join(p.read_bytes() for p in sorted(lint_sandbox.CONFIG_DIR.iterdir()) if p.is_file())
+    ).hexdigest()[:16]
+except OSError:
+    _SANDBOX_CODE_REV = "unknown"
+    _CONFIG_CODE_REV = "unknown"
 
 # Issue #113: MD004 (ul-style) in markdownlint's default `consistent` mode is
 # poisoned by a stray MINORITY marker. A hard-wrapped prose line that happens to
@@ -412,15 +423,9 @@ def _is_bunx_cache_race(cmd: list[str], result: subprocess.CompletedProcess[str]
 
 
 # Hard ceiling applied to EVERY linter spawn (issue #148). The per-linter call
-# sites pass a sane default (60/120/180s); `PLUGIN_REPO_LINT_TIMEOUT` lets a CI
-# runner cap (or raise) that uniformly without editing each site. A blocked or
-# never-finishing linter on a fresh GitHub runner could otherwise sit until the
-# whole CI job's wall-clock timeout (~30 min, the v2.137.0 incident) with no
-# output. With a per-linter ceiling the worst case is that language being
-# SKIPPED as a WARNING and the next language proceeding — never a job-killing
-# hang. A non-positive / unparseable value disables the override (falls back to
-# the call-site default), so a typo can never make the ceiling shorter than a
-# real linter needs and silently skip everything.
+# sites set the minimum deadline. A runtime override may extend it, but must
+# not shorten it and turn an incomplete lint into a non-blocking warning.
+# Per-spawn limits keep a stuck linter from consuming the entire CI job.
 _REPO_LINT_TIMEOUT_ENV = "PLUGIN_REPO_LINT_TIMEOUT"
 
 # Default per-linter spawn ceiling. MUST stay strictly below the smallest
@@ -437,14 +442,7 @@ _LINTER_PER_FILE_TIMEOUT_DEFAULT = 60.0
 
 
 def _effective_timeout(call_site_default: float) -> float:
-    """Resolve the timeout for one linter spawn.
-
-    Returns ``PLUGIN_REPO_LINT_TIMEOUT`` (seconds, float) when it is set to a
-    positive number; otherwise the caller's ``call_site_default``. An empty,
-    zero, negative, or non-numeric value is ignored (the default wins) so a
-    misconfiguration degrades to today's hard-coded behaviour rather than to a
-    near-zero ceiling that would skip every language.
-    """
+    """Use a finite extension or the CPV-owned call-site deadline."""
     raw = os.environ.get(_REPO_LINT_TIMEOUT_ENV, "").strip()
     if not raw:
         return call_site_default
@@ -452,7 +450,7 @@ def _effective_timeout(call_site_default: float) -> float:
         override = float(raw)
     except ValueError:
         return call_site_default
-    return override if override > 0 else call_site_default
+    return override if call_site_default < override < float("inf") else call_site_default
 
 
 # Aggregate wall-clock ceiling for the WHOLE REPO LINT phase (issue #162). The
@@ -489,22 +487,13 @@ def _phase_timeout() -> float:
     return override if override > 0 else _DEFAULT_PHASE_TIMEOUT
 
 
-def _phase_budget_skip_message(budget: float, skipped: list[str]) -> str:
-    """The single WARNING emitted when the phase budget is exhausted (issue #162).
-
-    Shared by the parallel and serial paths so both report identically. The skip
-    is a WARNING (never blocking) — the same degrade as a per-linter timeout, and
-    consistent with ``PLUGIN_SKIP_REPO_LINT``; the authoritative CI lint is the
-    downstream Mega-Linter pass, so a budget-forced skip is visible, not silent.
-    """
+def _phase_budget_skip_message(budget: float, uncollected: list[str]) -> str:
+    """Describe incomplete lint result collection (issue #162)."""
+    language_names = ", ".join(uncollected)
     return (
-        f"REPO LINT phase budget ({budget:g}s) exhausted before linting every "
-        f"language — skipped: {', '.join(skipped)}. Each linter is still "
-        "individually bounded; this aggregate ceiling "
-        "(PLUGIN_REPO_LINT_PHASE_TIMEOUT) stops a cold-runner linter storm from "
-        "blowing the CI job's own timeout (issue #162). Raise it, warm the tool "
-        "cache, or set PLUGIN_SKIP_REPO_LINT=1 if a downstream linter (e.g. "
-        "Mega-Linter) already covers these."
+        f"REPO LINT phase budget ({budget:g}s) exhausted (issue #162; "
+        f"{_REPO_LINT_PHASE_TIMEOUT_ENV}). Validation is incomplete. "
+        f"Uncollected language results: {language_names}."
     )
 
 
@@ -571,9 +560,8 @@ def _spawn_linter_once(
     group) so each caller's existing ``except subprocess.TimeoutExpired``
     branch fires exactly as before.
 
-    The effective deadline is ``PLUGIN_REPO_LINT_TIMEOUT`` when set to a
-    positive value, else the caller's ``timeout`` (issue #148) — so a single
-    env var caps EVERY linter spawn without editing each call site.
+    The effective deadline defaults to the call-site ``timeout``. A finite
+    ``PLUGIN_REPO_LINT_TIMEOUT`` can extend it (issue #148), not shorten it.
 
     ``cwd`` is optional in the signature but NOT in spirit (issue #200):
     every call site MUST pass the tree being validated, because a linter's
@@ -591,10 +579,7 @@ def _spawn_linter_once(
     ``tests/test_issue_200_lint_cwd.py`` pins the invariant at source level so
     a linter added later cannot inherit the bug by omission.
     """
-    # Resolve the hard ceiling here (issue #148): every call site passes its own
-    # default, but a CI runner can shrink/raise them all uniformly via the env
-    # var. Applied centrally so a future linter added with a fresh `_run_linter`
-    # call automatically inherits the override too.
+    # Enforce the per-call floor before starting the child.
     timeout = _effective_timeout(timeout)
     env = {**os.environ, **_NONINTERACTIVE_ENV}
     # Windows has no POSIX process groups / killpg; `start_new_session` is a
@@ -672,6 +657,158 @@ _SHEBANG_INTERPRETERS = {
 }
 
 
+
+
+# --- TRDD-Y633WUHQ: every linter spawn goes through the lint sandbox -----------------------------------
+# WHY (the security fix of this card): a linter loads code from the tree it is pointed at - eslint executes
+# JS configs, mypy imports ``plugins=`` modules, markdownlint loads custom rules, cargo runs ``build.rs``. The
+# owner decision (2026-11-29) is that CPV lints a per-tool temporary MIRROR of the files with CPV-owned configs
+# and PATH binaries, from a cwd outside the plugin. ``cpv_lint_sandbox.run_tool`` is the one spawn point; this
+# module only maps its rows onto the report.
+
+# Map a sandbox row's severity onto the report API. SKIP_SEVERITY (MINOR) and a sandbox MAJOR both block under
+# --strict; only an INFO exclusion is informational.
+_SANDBOX_LEVELS = {
+    "MAJOR": "major",
+    "MINOR": "minor",
+    "WARNING": "warning",
+    "INFO": "info",
+}
+
+
+def _target_is_own_repo(plugin_root: Path) -> bool:
+    """True only when ``plugin_root`` IS the CPV checkout holding the running scripts.
+
+    WHY by inode identity (never a name, a marker file, an env var or the cwd): own_repo lifts the sys.prefix
+    exemption, so it may be set for CPV's own publish gate alone; ``cpv_lint_sandbox._assert_own_repo`` enforces
+    the same fact on the other side.
+    """
+    try:
+        return os.path.samefile(plugin_root, lint_sandbox._own_repo_root())
+    except OSError:
+        return False
+
+
+def _report_sandbox_row(report: ValidationReport, row: lint_sandbox.SandboxRow) -> None:
+    """Record one sandbox row as a visible finding of the lint phase (never silence).
+
+    WHY a timeout is a WARNING and not the sandbox's SKIP_SEVERITY (TRDD-Y633WUHQ, card B3): a per-linter
+    timeout measures host load at that moment, not a defect in the plugin, so it never blocks --strict; the
+    sandbox keeps its blocking default for a shipped INPUT that cannot be linted (a symlink, a non-regular
+    file), which is a different fact.
+    """
+    if row.code == "timed-out":
+        report.warning(row.message)
+        return
+    # WHY no default: an unmapped severity is a CPV bug, and silently downgrading it to a warning would hide
+    # the row (TRDD-Y633WUHQ F5). A timeout is the one row that is a WARNING by design.
+    level = "warning" if row.code == "timed-out" else _SANDBOX_LEVELS[row.severity]
+    getattr(report, level)(row.message, row.path)
+
+
+def _run_sandboxed(
+    tool: str,
+    plugin_root: Path,
+    files: list[Path],
+    report: ValidationReport,
+    *,
+    timeout: float,
+    extra_args: tuple[str, ...] = (),
+    own_repo: bool = False,
+) -> tuple[lint_sandbox.ToolResult | None, bool]:
+    """Lint ``files`` of ``plugin_root`` through ``run_tool`` on a per-tool mirror.
+
+    Returns ``(result, ok)``: ``result`` is None when nothing ran (the rows are already in ``report``), and
+    ``ok`` is False when a sandbox row blocks (a refusal, a timeout, a cut-short run or an unmeasured tool).
+    Every exception of the sandbox itself (``SandboxError`` from run_tool, build_mirror, ``_mirror_base``,
+    ``_assert_own_repo``, ``_assert_cpv_origin`` or the drive-relative refusal) becomes a blocking MAJOR row,
+    never a clean 0.
+    """
+    if not files:
+        return None, True
+    try:
+        mirror = lint_sandbox.build_mirror(plugin_root, [str(f) for f in files], tool)
+    except lint_sandbox.SandboxError as exc:
+        report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(files)} file(s) not linted (TRDD-Y633WUHQ)")
+        return None, False
+    try:
+        mirror_blocked = False
+        for row in mirror.rows:
+            _report_sandbox_row(report, row)
+            mirror_blocked = mirror_blocked or row.severity in ("MAJOR", lint_sandbox.SKIP_SEVERITY)
+        try:
+            # WHY _effective_timeout: PLUGIN_REPO_LINT_TIMEOUT (issue #148) may only EXTEND a deadline, and the
+            # sandbox is now the spawn point, so the override must be resolved here or it stops applying.
+            result = lint_sandbox.run_tool(
+                tool,
+                mirror,
+                mirror.paths(),
+                target_root=plugin_root,
+                timeout=_effective_timeout(timeout),
+                own_repo=own_repo,
+                extra_args=extra_args,
+            )
+        except lint_sandbox.SandboxError as exc:
+            report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(mirror.paths())} file(s) not linted (TRDD-Y633WUHQ)")
+            return None, False
+        # WHY getattr: a test stand-in at the run_tool seam may not carry rows; a real ToolResult always does.
+        rows = list(getattr(result, "rows", ()))
+        for row in rows:
+            _report_sandbox_row(report, row)
+        if mirror_blocked or any(row.severity in ("MAJOR", lint_sandbox.SKIP_SEVERITY) for row in rows):
+            return result, False
+        return result, True
+    finally:
+        mirror.cleanup()
+
+
+def _sandbox_missing_tool(
+    report: ValidationReport,
+    *,
+    lang: str,
+    tool: str,
+    file_count: int,
+    strict: bool,
+) -> None:
+    """A missing tool row, then the engine's usual missing-tool finding."""
+    _tool_missing(report, lang=lang, tool=tool, file_count=file_count, strict=strict)
+
+
+def _lint_mypy_sandboxed(
+    plugin_root: Path, files: list[Path], report: ValidationReport, *, own_repo: bool
+) -> None:
+    """mypy (R4): always mypy with the CPV-owned ini and the running interpreter, never pyright.
+
+    WHY (R4, measured): the target config used to pick the type checker and mypy imported the target's
+    ``plugins=`` module; ``--config-file`` plus ``--python-executable sys.executable`` removes both. The ini is
+    passed through the tool policy's no-discovery args.
+    """
+    mypy_targets = [str(f) for f in files if _is_own_script(f, plugin_root)]
+    if not mypy_targets:
+        return
+    resolved = _resolve("mypy")
+    if not resolved:
+        report.info("mypy not available locally or via uvx; skipping Python type check")
+        return
+    result, _ok = _run_sandboxed(
+        "mypy",
+        plugin_root,
+        [Path(p) for p in mypy_targets],
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("--ignore-missing-imports", "--exclude", "scripts_dev|docs_dev|builds_dev|tests_dev|tests/fixtures", "--python-executable", sys.executable),
+        own_repo=own_repo,
+    )
+    if result is None or result.returncode is None:
+        return
+    if result.returncode == 0:
+        report.passed(f"mypy passed for {len(mypy_targets)} script file(s)")
+        return
+    for line in result.stdout.splitlines()[:20]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("Success", "Found")):
+            continue
+        report.minor(f"Mypy: {stripped}")
 def _shebang_language(path: Path) -> str | None:
     """Return the lint bucket declared by a file's shebang, or None.
 
@@ -896,9 +1033,14 @@ def lint_python(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,  # noqa: ARG001 - the uniform lint_fn signature (lint_repo passes it to every language)
 ) -> bool:
-    """Lint Python files with ruff (errors) and the project's canonical
-    type-checker — pyright OR mypy, never both (issue #58) — as warnings."""
+    """Lint Python files with ruff (errors) and mypy (R4) as warnings.
+
+    TRDD-Y633WUHQ: both tools run on a per-tool mirror through ``cpv_lint_sandbox.run_tool``; mypy always runs
+    with the CPV-owned ini and the running interpreter, never a checker or config picked by the target (R4).
+    """
     if not files:
         return True
 
@@ -913,30 +1055,26 @@ def lint_python(
         )
         return not strict_missing_tools
 
-    targets = _files_or_root(repo_root, files)
     ok = True
 
-    # ruff check — errors block
-    try:
-        result = _run_linter(
-            ruff_cmd
-            + [
-                "check",
-                "--select=E,F,W,I",
-                "--ignore=E501,E402",
-                "--output-format=concise",
-                *targets,
-            ],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"ruff timed out after {_te.timeout}s — skipping Python lint")
-        return True
-
+    # ruff check - errors block. The mirror holds only the files to lint and ruff runs --isolated from the
+    # mirror root, so no ruff config of the plugin applies; the CPV allowlist passes today's flags.
+    result, ruff_ok = _run_sandboxed(
+        "ruff",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("check", "--select=E,F,W,I", "--ignore=E501,E402", "--output-format=concise"),
+        own_repo=own_repo,
+    )
+    if not ruff_ok:
+        ok = False
+    if result is None:
+        return ok
     if result.returncode == 0:
         report.passed(f"ruff check passed for {len(files)} Python file(s)")
-    else:
+    elif result.returncode is not None:
         # ruff --output-format=concise emits "<path>:<line>[:<col>]: <code> …".
         # Splitting on the FIRST ":" mis-grouped Windows absolute paths
         # ("C:\\…\\foo.py" -> bucket "C") and turned any colon-bearing
@@ -988,102 +1126,13 @@ def lint_python(
             report.major("Ruff: error(s) across Python files")
         ok = False
 
-    # mypy — type warnings only (non-blocking). Scope limited to files under
+    # mypy - type warnings only (non-blocking). Scope limited to files under
     # scripts/ to match the pre-v2.64 validate_scripts behaviour: type-checking
     # the whole repo (especially test files) surfaces mountains of
     # annotation-unchecked notes that have nothing to do with plugin
     # publishability. The lint_repo orchestrator's primary signal is ruff.
     # Restrict to scripts under the repo's OWN scripts/ tree (see _is_own_script).
-    mypy_targets = [str(f) for f in files if _is_own_script(f, repo_root)]
-    if not mypy_targets:
-        return ok
-
-    # Run the project's CANONICAL type-checker, never both. Imposing mypy on a
-    # pyright-canonical project surfaces divergence FPs on code the project's
-    # own checker accepts (issue #58).
-    if _canonical_python_typechecker(repo_root) == "pyright":
-        pyright_cmd = _resolve("pyright")
-        if not pyright_cmd:
-            # pyright is auxiliary — never fail strict on its absence; only inform.
-            report.info("pyright not available locally or via npx/uvx; skipping Python type check")
-            return ok
-        try:
-            pr = _run_linter(
-                pyright_cmd + ["--outputjson", *mypy_targets],
-                # Issue #200 — this is the whole fix. With no `--project`,
-                # pyright treats its CWD as the project root and looks for
-                # `pyrightconfig.json` THERE, not beside the files it was
-                # handed. Run from a scratch dir, it therefore found no
-                # config, applied none of the target's `extraPaths` /
-                # `venvPath`, and reported every first-party import as
-                # unresolved — a wall of false MINORs (capped at 20) on a
-                # tree that reports 0 findings when the identical command is
-                # run from its own root. `--project` was considered and
-                # rejected: it would also have to handle the
-                # `[tool.pyright]`-in-pyproject case this branch accepts,
-                # whereas anchoring the cwd covers both and matches how every
-                # sibling linter here is invoked.
-                cwd=repo_root,
-                timeout=_LINTER_TIMEOUT_DEFAULT,
-            )
-        except subprocess.TimeoutExpired as _te:
-            report.warning(f"pyright timed out after {_te.timeout}s — skipping type check")
-            return ok
-        try:
-            payload = json.loads(pr.stdout) if (pr.stdout or "").strip() else {}
-            diagnostics = payload.get("generalDiagnostics", []) if isinstance(payload, dict) else []
-        except (json.JSONDecodeError, ValueError):
-            diagnostics = []
-        errors = [d for d in diagnostics if isinstance(d, dict) and d.get("severity") == "error"]
-        if not errors:
-            report.passed(f"pyright passed for {len(mypy_targets)} script file(s)")
-        else:
-            for d in errors[:20]:
-                f_str = d.get("file", "") or ""
-                rng = d.get("range")
-                start = rng.get("start", {}) if isinstance(rng, dict) else {}
-                line_no = (start.get("line", 0) + 1) if isinstance(start, dict) else 0
-                msg = (d.get("message") or "").splitlines()[0] if d.get("message") else ""
-                rel = _relpath(repo_root, f_str) if f_str else "?"
-                report.minor(f"Pyright: {rel}:{line_no} {msg}")
-        return ok
-
-    mypy_cmd = _resolve("mypy")
-    if mypy_cmd:
-        try:
-            mypy_result = _run_linter(
-                mypy_cmd
-                + [
-                    "--ignore-missing-imports",
-                    "--exclude",
-                    "scripts_dev|docs_dev|builds_dev|tests_dev|tests/fixtures",
-                    *mypy_targets,
-                ],
-                # Same bug as pyright's (issue #200), one branch over: mypy
-                # discovers `mypy.ini` / `.mypy.ini` / `pyproject.toml` /
-                # `setup.cfg` in the CURRENT DIRECTORY. Worse here than
-                # elsewhere, because `_canonical_python_typechecker` already
-                # read those files under `repo_root` to CHOOSE mypy — so
-                # without this the config that selected the checker was not
-                # the config the checker ran under.
-                cwd=repo_root,
-                timeout=_LINTER_TIMEOUT_DEFAULT,
-            )
-        except subprocess.TimeoutExpired as _te:
-            report.warning(f"mypy timed out after {_te.timeout}s — skipping type check")
-            return ok
-
-        if mypy_result.returncode == 0:
-            report.passed(f"mypy passed for {len(mypy_targets)} script file(s)")
-        else:
-            for line in mypy_result.stdout.splitlines()[:20]:
-                stripped = line.strip()
-                if not stripped or stripped.startswith(("Success", "Found")):
-                    continue
-                report.minor(f"Mypy: {stripped}")
-    else:
-        # mypy is auxiliary — never fail strict on its absence; only inform.
-        report.info("mypy not available locally or via uvx; skipping Python type check")
+    _lint_mypy_sandboxed(repo_root, files, report, own_repo=own_repo)
 
     return ok
 
@@ -1094,91 +1143,106 @@ def lint_javascript(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint JS/TS files with eslint."""
+    """Lint JS with eslint (CPV-owned flat config) and TS with oxlint (R5).
+
+    TRDD-Y633WUHQ R5: .js/.cjs/.mjs/.jsx go to eslint with the CPV-owned config via --no-config-lookup -c; the
+    target's node_modules/.bin fallback and its config-presence gate are gone (both executed plugin code).
+    .ts/.tsx/.mts/.cts go to oxlint from PATH only, never through the npx/bunx fallback (TRDD-OR8RSZOW); when
+    oxlint is absent a row says TypeScript was not linted. CPV ships no TypeScript parser.
+    """
     if not files:
         return True
 
-    eslint_cmd = _resolve("eslint")
-    if not eslint_cmd:
-        # Local node_modules/.bin/eslint is the project-vendored install
-        # path — honour it before declaring eslint missing.
-        local = repo_root / "node_modules" / ".bin" / "eslint"
-        if local.exists():
-            eslint_cmd = [str(local)]
-        else:
+    js_files = [f for f in files if f.suffix.lower() in (".js", ".cjs", ".mjs", ".jsx")]
+    ts_files = [f for f in files if f.suffix.lower() in (".ts", ".tsx", ".mts", ".cts")]
+    ok = True
+    if js_files:
+        eslint_cmd = _resolve("eslint")
+        if not eslint_cmd:
             _tool_missing(
                 report,
                 lang="javascript",
                 tool="eslint",
-                file_count=len(files),
+                file_count=len(js_files),
                 strict=strict_missing_tools,
             )
-            return not strict_missing_tools
+            ok = not strict_missing_tools
+        else:
+            result, ran = _run_sandboxed(
+                "eslint",
+                repo_root,
+                js_files,
+                report,
+                timeout=_LINTER_TIMEOUT_DEFAULT,
+                extra_args=("--format=json",),
+                own_repo=own_repo,
+            )
+            if not ran:
+                ok = False
+            if result is not None and result.returncode == 0:
+                report.passed(f"eslint passed for {len(js_files)} JS file(s)")
+            elif result is not None and result.returncode is not None:
+                ok = _parse_eslint_json(repo_root, result, report) and ok
+    if ts_files:
+        if _resolve("oxlint"):
+            result, ran = _run_sandboxed(
+                "oxlint",
+                repo_root,
+                ts_files,
+                report,
+                timeout=_LINTER_TIMEOUT_DEFAULT,
+                own_repo=own_repo,
+            )
+            if not ran:
+                ok = False
+            if result is not None and result.returncode == 0:
+                report.passed(f"oxlint passed for {len(ts_files)} TS file(s)")
+            elif result is not None and result.returncode is not None:
+                for line in (result.stdout or "").splitlines()[:20]:
+                    if line.strip():
+                        report.minor(f"oxlint: {line.strip()}")
+        else:
+            msg = f"TypeScript not linted: oxlint is not on PATH ({len(ts_files)} file(s)) - CPV ships no TypeScript parser (TRDD-Y633WUHQ R5)"
+            if strict_missing_tools:
+                report.major(msg)
+                ok = False
+            else:
+                report.warning(msg)
+    return ok
 
-    # eslint requires a config file — without one, every run is effectively
-    # noise. Skip with INFO (not WARNING) when missing to match the legacy
-    # behaviour of lint_files.py.
-    config_files = (
-        ".eslintrc",
-        ".eslintrc.js",
-        ".eslintrc.json",
-        ".eslintrc.yml",
-        "eslint.config.js",
-        "eslint.config.mjs",
-        "eslint.config.cjs",
-        "eslint.config.ts",
-    )
-    if not any((repo_root / cfg).exists() for cfg in config_files):
-        report.info("No eslint config found — skipping JavaScript lint")
-        return True
 
-    targets = _files_or_root(repo_root, files)
-
-    try:
-        result = _run_linter(
-            eslint_cmd + ["--format=json", *targets],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"eslint timed out after {_te.timeout}s — skipping JS/TS lint")
-        return True
-
-    if result.returncode == 0:
-        report.passed(f"eslint passed for {len(files)} JS/TS file(s)")
-        return True
-
+def _parse_eslint_json(repo_root: Path, result: subprocess.CompletedProcess[str] | lint_sandbox.ToolResult, report: ValidationReport) -> bool:
+    """Turn eslint's --format=json output into findings; False on a MAJOR (a finding or a broken run)."""
     # eslint exited non-zero. With --format=json it normally prints a JSON
     # ARRAY of per-file results on stdout. Two non-finding failure shapes are
     # possible and must NOT be swallowed as "clean":
-    #   * empty stdout (e.g. a broken eslint.config / flat-config error that
-    #     eslint writes to stderr and exits 2) — previously fell through to
-    #     `data = []`, looped over nothing, and returned True, hiding the
-    #     failure (same silent-failure class fixed for markdownlint, issue #20);
-    #   * non-JSON stdout — already handled below.
+    #   * empty stdout (e.g. a broken flat-config error that eslint writes to
+    #     stderr and exits 2) - previously fell through to `data = []`, looped
+    #     over nothing, and returned True, hiding the failure (same
+    #     silent-failure class fixed for markdownlint, issue #20);
+    #   * non-JSON stdout - handled below.
     if not (result.stdout or "").strip():
         err = (result.stderr or "").strip()
         report.major(
             "eslint exited non-zero "
-            f"(rc={result.returncode}) with no JSON output — "
+            f"(rc={result.returncode}) with no JSON output - "
             f"likely a config/runtime error: {err[:200] or 'see logs'}"
         )
         return False
-
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError:
-        report.major("eslint: produced non-JSON output — see logs")
+        report.major("eslint: produced non-JSON output - see logs")
         return False
-
     # eslint --format=json always yields a top-level array; guard against a
     # foreign/garbled payload (e.g. a JSON object) so iterating it can't raise
     # AttributeError and crash the whole parallel lint_repo run.
     if not isinstance(data, list):
-        report.major("eslint: unexpected JSON shape (expected an array) — see logs")
+        report.major("eslint: unexpected JSON shape (expected an array) - see logs")
         return False
-
     ok = True
     for file_result in data:
         if not isinstance(file_result, dict):
@@ -1206,13 +1270,14 @@ def lint_shell(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint shell scripts with shellcheck (per-file, JSON output)."""
+    """Lint shell scripts with shellcheck (per-file, JSON output) on a mirror."""
     if not files:
         return True
 
-    cmd = _resolve("shellcheck")
-    if not cmd:
+    if not _resolve("shellcheck"):
         _tool_missing(
             report,
             lang="shell",
@@ -1225,22 +1290,23 @@ def lint_shell(
     ok = True
     for f in files:
         rel = _relpath(repo_root, str(f))
-        try:
-            result = _run_linter(
-                cmd + ["-f", "json", "-x", str(f)],
-                # `-x` (follow `source`d files) resolves a RELATIVE source
-                # path against the working directory — that is exactly why
-                # shellcheck ships a `source-path=SCRIPTDIR` directive. From a
-                # foreign cwd every `source ./lib.sh` becomes an unresolved
-                # SC1091 (issue #200).
-                cwd=repo_root,
-                timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
-            )
-        except subprocess.TimeoutExpired as _te:
-            report.warning(f"shellcheck timed out on {rel} after {_te.timeout}s")
+        result, ran = _run_sandboxed(
+            "shellcheck",
+            repo_root,
+            [f],
+            report,
+            timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
+            extra_args=("-f", "json", "-x"),
+            own_repo=own_repo,
+        )
+        if not ran:
+            ok = False
+        if result is None:
             continue
         if result.returncode == 0:
             report.passed(f"shellcheck: {rel} OK")
+            continue
+        if result.returncode is None:
             continue
         try:
             issues = json.loads(result.stdout) if result.stdout else []
@@ -1266,13 +1332,14 @@ def lint_go(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint Go files with gofmt -l + go vet (only when go.mod present)."""
+    """Lint Go: gofmt -l on a mirror; go vet only with allow_compile (R3)."""
     if not files:
         return True
 
-    gofmt_cmd = _resolve("gofmt")
-    if not gofmt_cmd:
+    if not _resolve("gofmt"):
         _tool_missing(
             report,
             lang="go",
@@ -1282,18 +1349,20 @@ def lint_go(
         )
         return not strict_missing_tools
 
-    targets = [str(f) for f in files]
     ok = True
-
-    try:
-        result = _run_linter(
-            gofmt_cmd + ["-l", *targets],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"gofmt timed out after {_te.timeout}s — skipping Go lint")
-        return True
+    result, ran = _run_sandboxed(
+        "gofmt",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("-l",),
+        own_repo=own_repo,
+    )
+    if not ran:
+        ok = False
+    if result is None or result.returncode is None:
+        return ok
 
     if (result.stdout or "").strip():
         # gofmt -l prints the path of each file that needs reformatting.
@@ -1302,27 +1371,29 @@ def lint_go(
             report.major(f"gofmt: {rel} needs formatting", rel)
         ok = False
 
-    # go vet only runs when repo_root itself is a Go module (has go.mod).
-    # Without that guard, `./...` would walk into nested cloned modules
-    # under gitignored trees — same root-cause as the gofmt fix.
     if not (repo_root / "go.mod").exists():
         return ok
 
-    go_cmd = _resolve("go")
-    if not go_cmd:
+    # WHY (R3, owner answer 2026-11-29): go vet compiles the package, so it runs only when the caller passed
+    # allow_compile (CPV's own publish gate and pre-push hook). Outside validation gets an INFO row instead.
+    if not allow_compile:
+        report.info("go vet did not run: it compiles the package, so it needs allow_compile (TRDD-Y633WUHQ R3)")
+        return ok
+    if not _resolve("go"):
         report.info("go binary not available; skipping go vet")
         return ok
-    try:
-        vet_result = _run_linter(
-            go_cmd + ["vet", "./..."],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"go vet timed out after {_te.timeout}s")
-        return ok
-
-    if vet_result.returncode != 0:
+    vet_result, vet_ran = _run_sandboxed(
+        "go",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("vet",),
+        own_repo=own_repo,
+    )
+    if not vet_ran:
+        return False
+    if vet_result is not None and vet_result.returncode not in (0, None):
         for line in (vet_result.stderr or vet_result.stdout).splitlines()[:10]:
             stripped = line.strip()
             if stripped:
@@ -1333,52 +1404,81 @@ def lint_go(
     return ok
 
 
+def _rustfmt_edition(repo_root: Path) -> str:
+    """The rustfmt edition: read from Cargo.toml as DATA (default 2021).
+
+    WHY as data: cargo would load the target's Cargo.toml as code-adjacent config; reading the one key keeps
+    rustfmt's edition right without letting the plugin choose anything else.
+    """
+    try:
+        import tomllib as _toml
+    except ModuleNotFoundError:  # pragma: no cover - python < 3.11
+        return "2021"
+    try:
+        with open(repo_root / "Cargo.toml", "rb") as fp:
+            data = _toml.load(fp)
+        edition = data.get("package", {}).get("edition") if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return "2021"
+    return str(edition) if isinstance(edition, str) and edition else "2021"
+
+
 def lint_rust(
     repo_root: Path,
     files: list[Path],
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint Rust files with cargo fmt --check + cargo clippy."""
+    """Lint Rust: rustfmt --check on a mirror; cargo clippy only with allow_compile (R3)."""
     if not files:
         return True
 
     # Without Cargo.toml at the repo root we can't run cargo at all;
     # treat that as "no rust project" rather than a missing-tool failure.
     if not (repo_root / "Cargo.toml").exists():
-        report.info(f"Found {len(files)} Rust file(s) but no Cargo.toml at repo root — skipping cargo fmt / clippy")
+        report.info(f"Found {len(files)} Rust file(s) but no Cargo.toml at repo root - skipping rustfmt / clippy")
         return True
 
-    cargo_cmd = _resolve("cargo")
-    if not cargo_cmd:
+    if not _resolve("rustfmt"):
         _tool_missing(
             report,
             lang="rust",
-            tool="cargo",
+            tool="rustfmt",
             file_count=len(files),
             strict=strict_missing_tools,
         )
         return not strict_missing_tools
 
     ok = True
-    try:
-        fmt_result = _run_linter(
-            cargo_cmd + ["fmt", "--check"],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"cargo fmt --check timed out after {_te.timeout}s")
-        return True
-
-    if fmt_result.returncode != 0:
-        report.major("cargo fmt: formatting issues found (run 'cargo fmt')")
+    fmt_result, fmt_ran = _run_sandboxed(
+        "rustfmt",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("--check", "--edition", _rustfmt_edition(repo_root)),
+        own_repo=own_repo,
+    )
+    if not fmt_ran:
+        ok = False
+    if fmt_result is not None and fmt_result.returncode not in (0, None):
+        report.major("rustfmt --check: formatting issues found (run 'rustfmt')")
         ok = False
 
+    # WHY (R3): cargo clippy compiles the crate (build.rs runs), so it needs allow_compile; without it an INFO
+    # row says so. With it, clippy runs in place, as today.
+    if not allow_compile:
+        report.info("cargo clippy did not run: it compiles the crate, so it needs allow_compile (TRDD-Y633WUHQ R3)")
+        return ok
+    if not _resolve("cargo"):
+        report.info("cargo is not available; skipping cargo clippy")
+        return ok
     try:
         clippy_result = _run_linter(
-            cargo_cmd + ["clippy"],
+            _resolve("cargo") + ["clippy"],  # type: ignore[operator]
             cwd=repo_root,
             timeout=_LINTER_TIMEOUT_DEFAULT,
         )
@@ -1414,8 +1514,10 @@ def lint_markdown(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,  # noqa: ARG001 - the uniform lint_fn signature (lint_repo passes it to every language)
 ) -> bool:
-    """Lint Markdown files with markdownlint-cli2."""
+    """Lint Markdown files with markdownlint-cli2 on a mirror."""
     # Issue #176: test fixtures (e.g. tests/fixtures/sample.md) are deliberate
     # parser inputs — a multi-H1 or otherwise malformed-by-design fixture is DATA
     # the tests parse, not a shipped doc. "Fixing" it (or adding a
@@ -1470,52 +1572,19 @@ def lint_markdown(
         )
         return not strict_missing_tools
 
-    invocation = list(cmd)
-    # If the target doesn't have its own .markdownlint.json, use CPV's
-    # relaxed config (disables MD013/MD033/MD040 — see issue #8).
-    #
-    # Multi-path resolver (issue #20 fix): the canonical rule set MUST be
-    # found whether CPV is invoked from the cached install (full repo at
-    # `~/.claude/plugins/cache/.../<ver>/`) OR from `uvx --from git+...`
-    # (only the wheel-bundled `scripts/` dir present). Try, in order:
-    #   1. `<scripts>/.markdownlint.json` — wheel package data (uvx case;
-    #      shipped via [tool.hatch.build.targets.wheel.force-include]).
-    #   2. `<scripts>/../.markdownlint.json` — repo-root copy (cached case
-    #      and dev-checkout case).
-    # Whichever exists first wins. Without (1), the uvx-from-HEAD path
-    # had `cpv_config.is_file()` return False, no `--config` was passed,
-    # and markdownlint-cli2 fell back to ITS defaults (MD013/MD012/MD032
-    # all enabled) — producing the cached-vs-remote disagreement in #20.
-    target_config = repo_root / ".markdownlint.json"
-    if not target_config.exists():
-        scripts_dir = Path(__file__).resolve().parent
-        for candidate in (scripts_dir / ".markdownlint.json", scripts_dir.parent / ".markdownlint.json"):
-            if candidate.is_file():
-                invocation.extend(["--config", str(candidate)])
-                break
-
-    file_paths = [str(f) for f in files]
-
-    # Run markdownlint from an ISOLATED empty temp cwd, not `cwd=repo_root`
-    # (issue #84). `_resolve` may return `['bunx', 'markdownlint-cli2']` /
-    # `['npx', ...]`, and `bunx`/`npx` resolve the package by walking UP the
-    # cwd's directory tree to the nearest `package.json` / `node_modules`. With
-    # `cwd=repo_root`, a broken ancestor Node project (e.g. `$HOME/package.json`
-    # with an incomplete `node_modules`) makes markdownlint-cli2's ESM imports
-    # crash with `ERR_MODULE_NOT_FOUND`. An empty temp cwd has no ancestor
-    # `package.json`, so resolution falls to the global/uvx-installed package.
-    # The file paths AND `--config <path>` are already ABSOLUTE (verified), so
-    # the cwd governs ONLY module resolution, never WHICH files get linted.
-    try:
-        with tempfile.TemporaryDirectory(prefix="cpv-mdlint-") as _isolated_cwd:
-            result = _run_linter(
-                invocation + file_paths,
-                cwd=Path(_isolated_cwd),
-                timeout=_LINTER_TIMEOUT_DEFAULT,
-            )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"markdownlint timed out after {_te.timeout}s — skipping markdown lint")
-        return True
+    # TRDD-Y633WUHQ S2: markdownlint-cli2 always gets the CPV-owned --config (it is only a base config, so the
+    # mirror's config denylist is what closes D1-D3), and runs on a mirror of the files, from the mirror root:
+    # no .markdownlint-cli2.cjs/.mjs of the plugin is ever loaded as custom rules.
+    result, ran = _run_sandboxed(
+        "markdownlint-cli2",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        own_repo=own_repo,
+    )
+    if not ran or result is None or result.returncode is None:
+        return ran
 
     if result.returncode == 0:
         report.passed(f"markdownlint passed for {len(files)} markdown file(s)")
@@ -1602,7 +1671,10 @@ def lint_markdown(
     # reachable ONLY when surfaced == 0, so a real MD### finding (surfaced > 0)
     # can never be down-graded by this discriminator.
     if not surfaced:
-        if _bunx_cache_race_in(output) and Path(invocation[0]).name in ("bunx", "bun"):
+        # WHY argv or args: a real ToolResult carries argv; a test stand-in may be a CompletedProcess (.args).
+        _argv = getattr(result, "argv", None) or getattr(result, "args", None) or [""]
+        argv0 = Path(_argv[0]).name
+        if _bunx_cache_race_in(output) and argv0 in ("bunx", "bun"):
             # Why (issue #235): the retry in `_run_linter` already ran once, so a
             # race signature here means the bunx package cache is persistently
             # broken (or the run failed with only launcher chatter). Blocking
@@ -1712,6 +1784,8 @@ def lint_json(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,  # noqa: ARG001
+    own_repo: bool = False,  # noqa: ARG001
+    allow_compile: bool = False,  # noqa: ARG001
 ) -> bool:
     """Validate JSON syntax with stdlib json (always available).
 
@@ -1767,13 +1841,14 @@ def lint_yaml(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint YAML files with yamllint."""
+    """Lint YAML files with yamllint on a mirror, with the CPV-owned config."""
     if not files:
         return True
 
-    cmd = _resolve("yamllint")
-    if not cmd:
+    if not _resolve("yamllint"):
         _tool_missing(
             report,
             lang="yaml",
@@ -1783,17 +1858,19 @@ def lint_yaml(
         )
         return not strict_missing_tools
 
-    file_paths = [str(f) for f in files]
-    try:
-        result = _run_linter(
-            cmd + ["-d", "relaxed", "--format", "parsable", *file_paths],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"yamllint timed out after {_te.timeout}s — skipping YAML lint")
+    result, ran = _run_sandboxed(
+        "yamllint",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("-d", "relaxed", "--format", "parsable"),
+        own_repo=own_repo,
+    )
+    if not ran:
+        return False
+    if result is None or result.returncode is None:
         return True
-
     if result.returncode == 0:
         report.passed(f"yamllint passed for {len(files)} YAML file(s)")
         return True
@@ -1817,13 +1894,14 @@ def lint_dockerfile(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint Dockerfiles with hadolint."""
+    """Lint Dockerfiles with hadolint, one file per mirror."""
     if not files:
         return True
 
-    cmd = _resolve("hadolint")
-    if not cmd:
+    if not _resolve("hadolint"):
         _tool_missing(
             report,
             lang="dockerfile",
@@ -1836,20 +1914,22 @@ def lint_dockerfile(
     ok = True
     for f in files:
         rel = _relpath(repo_root, str(f))
-        try:
-            result = _run_linter(
-                cmd + [str(f)],
-                # hadolint discovers `.hadolint.yaml` in the working directory
-                # (then `$HOME/.config`) — from a foreign cwd the target's own
-                # rule-ignore config is never applied (issue #200).
-                cwd=repo_root,
-                timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
-            )
-        except subprocess.TimeoutExpired as _te:
-            report.warning(f"hadolint timed out on {rel} after {_te.timeout}s")
+        result, ran = _run_sandboxed(
+            "hadolint",
+            repo_root,
+            [f],
+            report,
+            timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
+            own_repo=own_repo,
+        )
+        if not ran:
+            ok = False
+        if result is None:
             continue
         if result.returncode == 0:
             report.passed(f"hadolint: {rel} OK")
+            continue
+        if result.returncode is None:
             continue
         for line in (result.stdout or result.stderr or "").splitlines()[:5]:
             stripped = line.strip()
@@ -1865,37 +1945,20 @@ def lint_xml(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint XML files with xmllint --noout.
+    """Lint XML files with xmllint --noout, one file per mirror.
 
-    Issue #129 (reopened): when xmllint resolves via the docker fallback
-    (`smart_exec` runs `docker run … alpine … xmllint --noout`), a non-zero
-    returncode no longer means "the XML is malformed". The stderr is now a
-    mix of THREE distinct line kinds, only one of which is a real finding:
-
-      1. Docker / registry / daemon INFRASTRUCTURE noise from `docker run`
-         auto-pulling the image (`Unable to find image 'alpine:latest'
-         locally`, `latest: Pulling from library/alpine`, bare `<hash>:
-         Pulling fs layer`, `Download complete`, …). NEVER a finding.
-      2. A NON-FATAL xmllint WARNING — e.g. `warning: failed to load
-         external entity "…/pom.xml"` when an offline runner cannot fetch
-         an external DTD/entity. The document is still well-formed
-         (`xmllint --noout` passes when run with the entity available), so
-         this must be a WARNING, NEVER a MAJOR.
-      3. A GENUINE xmllint validation ERROR (`f.xml:12: parser error :
-         Opening and ending tag mismatch`, `Premature end of data`, …).
-         This is the only line kind that is a real MAJOR.
-
-    So we (a) drop the infra noise, (b) classify the surviving xmllint
-    lines into warnings vs. errors, and (c) when the run failed but no
-    genuine error line survives, emit ONE explanatory WARNING and do NOT
-    fail the file (and do NOT falsely claim it passed either).
+    Issue #129 (reopened): when xmllint resolves via the docker fallback, a non-zero returncode no longer means
+    "the XML is malformed". The stderr mixes THREE line kinds, only one of which is a real finding: docker/
+    registry INFRASTRUCTURE noise (never a finding), a NON-FATAL xmllint WARNING (surface, never block), and a
+    GENUINE xmllint validation ERROR (a real MAJOR).
     """
     if not files:
         return True
 
-    cmd = _resolve("xmllint")
-    if not cmd:
+    if not _resolve("xmllint"):
         _tool_missing(
             report,
             lang="xml",
@@ -1908,54 +1971,43 @@ def lint_xml(
     ok = True
     for f in files:
         rel = _relpath(repo_root, str(f))
-        try:
-            result = _run_linter(
-                cmd + ["--noout", str(f)],
-                # No cwd-discovered config of its own, but anchored anyway so
-                # the engine holds ONE invariant — every linter runs from the
-                # tree it validates (issue #200) — instead of a per-tool list a
-                # future contributor has to re-derive.
-                cwd=repo_root,
-                timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
-            )
-        except subprocess.TimeoutExpired as _te:
-            report.warning(f"xmllint timed out on {rel} after {_te.timeout}s")
+        result, ran = _run_sandboxed(
+            "xmllint",
+            repo_root,
+            [f],
+            report,
+            timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
+            extra_args=("--noout",),
+            own_repo=own_repo,
+        )
+        if not ran:
+            ok = False
+        if result is None:
             continue
         if result.returncode == 0:
             report.passed(f"xmllint: {rel} OK")
             continue
+        if result.returncode is None:
+            continue
 
-        # returncode != 0 — triage stderr line by line. `saw_error` tracks
-        # whether at least one GENUINE xmllint validation error survived
-        # the infra-noise filter; if none did, the failure was infra/pull
-        # /warning-only and must not flip `ok` to False (issue #129).
+        # returncode != 0 - triage stderr line by line. `saw_error` tracks whether at least one GENUINE xmllint
+        # validation error survived the infra-noise filter; if none did, the failure was infra/pull/warning-only
+        # and must not flip `ok` to False (issue #129).
         saw_error = False
         for line in (result.stderr or "").splitlines():
             stripped = line.strip()
             if not stripped:
                 continue
             if _XMLLINT_INFRA_NOISE_RE.search(stripped):
-                # Docker/registry/daemon output mixed into stderr — never a
-                # finding about the user's XML.
                 continue
             if _XMLLINT_REAL_ERROR_RE.search(stripped):
                 report.major(f"xmllint: {stripped}", rel)
                 saw_error = True
                 ok = False
             elif _XMLLINT_WARNING_RE.search(stripped):
-                # Non-fatal xmllint warning (e.g. an unfetchable external
-                # entity offline) — surface it, but do NOT block the gate.
                 report.warning(f"xmllint: {stripped}", rel)
-            # else: an unclassified surviving line (rare) is left to the
-            # post-loop fallback rather than being upgraded to a MAJOR — a
-            # mystery non-error line must never invent a malformed-XML claim.
         if not saw_error:
-            # The non-zero exit was infrastructure/warning-only — xmllint
-            # could not run cleanly (typically the docker fallback's
-            # image-pull failed, or only emitted a non-fatal warning). The
-            # XML was NOT validated; flag that as a WARNING and let the file
-            # pass without a false MAJOR (and without a false `passed`).
-            report.warning(f"xmllint could not run cleanly via docker — XML not validated: {rel}")
+            report.warning(f"xmllint could not run cleanly - XML not validated: {rel}")
     return ok
 
 
@@ -1965,13 +2017,14 @@ def lint_css(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint CSS/SCSS/Less files with stylelint."""
+    """Lint CSS/SCSS/Less files with stylelint on a mirror."""
     if not files:
         return True
 
-    cmd = _resolve("stylelint")
-    if not cmd:
+    if not _resolve("stylelint"):
         _tool_missing(
             report,
             lang="css",
@@ -1981,29 +2034,21 @@ def lint_css(
         )
         return not strict_missing_tools
 
-    file_paths = [str(f) for f in files]
-    try:
-        result = _run_linter(
-            cmd + file_paths,
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"stylelint timed out after {_te.timeout}s — skipping CSS lint")
+    result, ran = _run_sandboxed(
+        "stylelint", repo_root, files, report, timeout=_LINTER_TIMEOUT_DEFAULT, own_repo=own_repo
+    )
+    if not ran:
+        return False
+    if result is None or result.returncode is None:
         return True
-
     if result.returncode == 0:
         report.passed(f"stylelint passed for {len(files)} CSS/SCSS file(s)")
         return True
-
     for line in (result.stdout or "").splitlines()[:20]:
         stripped = line.strip()
         if stripped:
             report.minor(f"stylelint: {stripped}")
-    # Return True: only MINOR findings were added. Per the module/`lint_repo`
-    # contract, MINOR findings do not flip the return value; returning False
-    # here would make the standalone CLI exit 1 on a MINOR-only run. The
-    # missing-tool path above still returns False in strict mode. (audit MED #15)
+    # Return True: only MINOR findings were added (audit MED #15).
     return True
 
 
@@ -2013,13 +2058,14 @@ def lint_html(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint HTML files with htmlhint."""
+    """Lint HTML files with htmlhint on a mirror."""
     if not files:
         return True
 
-    cmd = _resolve("htmlhint")
-    if not cmd:
+    if not _resolve("htmlhint"):
         _tool_missing(
             report,
             lang="html",
@@ -2029,32 +2075,21 @@ def lint_html(
         )
         return not strict_missing_tools
 
-    file_paths = [str(f) for f in files]
-    try:
-        result = _run_linter(
-            cmd + file_paths,
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"htmlhint timed out after {_te.timeout}s — skipping HTML lint")
+    result, ran = _run_sandboxed(
+        "htmlhint", repo_root, files, report, timeout=_LINTER_TIMEOUT_DEFAULT, own_repo=own_repo
+    )
+    if not ran:
+        return False
+    if result is None or result.returncode is None:
         return True
-
     if result.returncode == 0:
         report.passed(f"htmlhint passed for {len(files)} HTML file(s)")
         return True
-
-    # htmlhint prints an INFO banner ("Config loaded: <rc>", once per scanned
-    # file) and a "Scanned N files, M errors found" summary line to stdout —
-    # neither is a lint error. Filter both BEFORE building findings, then report
-    # the first 20 REAL error lines so genuine errors are never crowded out of
-    # the slice by banner noise (issue #132: a 6-file run emitted 10 bogus
-    # "Config loaded:" MINORs). A real htmlhint error line still becomes a
-    # MINOR (FN-safe — only the non-error banner/summary lines are dropped).
+    # htmlhint prints an INFO banner ("Config loaded: <rc>") and a "Scanned N files" summary line to stdout -
+    # neither is a lint error. Filter both BEFORE building findings so real errors are not crowded out
+    # (issue #132). A real htmlhint error line still becomes a MINOR (FN-safe).
     error_lines: list[str] = []
     for raw in (result.stdout or "").splitlines():
-        # Strip ANSI color escapes first so the banner/summary prefix checks
-        # match a colorized line AND the surfaced finding is readable.
         stripped = _ANSI_RE.sub("", raw).strip()
         if not stripped:
             continue
@@ -2065,10 +2100,7 @@ def lint_html(
         error_lines.append(stripped)
     for stripped in error_lines[:20]:
         report.minor(f"htmlhint: {stripped}")
-    # Return True: only MINOR findings were added. Per the module/`lint_repo`
-    # contract, MINOR findings do not flip the return value; returning False
-    # here would make the standalone CLI exit 1 on a MINOR-only run. The
-    # missing-tool path above still returns False in strict mode. (audit MED #15)
+    # Return True: only MINOR findings were added (audit MED #15).
     return True
 
 
@@ -2078,13 +2110,14 @@ def lint_sql(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint SQL files with sqlfluff."""
+    """Lint SQL files with sqlfluff on a mirror."""
     if not files:
         return True
 
-    cmd = _resolve("sqlfluff")
-    if not cmd:
+    if not _resolve("sqlfluff"):
         _tool_missing(
             report,
             lang="sql",
@@ -2094,29 +2127,27 @@ def lint_sql(
         )
         return not strict_missing_tools
 
-    file_paths = [str(f) for f in files]
-    try:
-        result = _run_linter(
-            cmd + ["lint", "--dialect", "ansi", *file_paths],
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"sqlfluff timed out after {_te.timeout}s — skipping SQL lint")
+    result, ran = _run_sandboxed(
+        "sqlfluff",
+        repo_root,
+        files,
+        report,
+        timeout=_LINTER_TIMEOUT_DEFAULT,
+        extra_args=("lint", "--dialect", "ansi"),
+        own_repo=own_repo,
+    )
+    if not ran:
+        return False
+    if result is None or result.returncode is None:
         return True
-
     if result.returncode == 0:
         report.passed(f"sqlfluff passed for {len(files)} SQL file(s)")
         return True
-
     for line in (result.stdout or "").splitlines()[:20]:
         stripped = line.strip()
         if stripped:
             report.minor(f"sqlfluff: {stripped}")
-    # Return True: only MINOR findings were added. Per the module/`lint_repo`
-    # contract, MINOR findings do not flip the return value; returning False
-    # here would make the standalone CLI exit 1 on a MINOR-only run. The
-    # missing-tool path above still returns False in strict mode. (audit MED #15)
+    # Return True: only MINOR findings were added (audit MED #15).
     return True
 
 
@@ -2126,8 +2157,14 @@ def lint_toml(
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,  # noqa: ARG001
+    own_repo: bool = False,  # noqa: ARG001
+    allow_compile: bool = False,  # noqa: ARG001 - the uniform lint_fn signature
 ) -> bool:
-    """Validate TOML files using stdlib tomllib (Python 3.11+) or tomli."""
+    """Validate TOML files using stdlib tomllib (Python 3.11+) or tomli.
+
+    WHY no mirror (TRDD-Y633WUHQ): tomllib only PARSES bytes, it never executes the file, so reading the
+    plugin's own file is safe and there is no external tool to sandbox.
+    """
     if not files:
         return True
 
@@ -2154,21 +2191,20 @@ def lint_toml(
     if ok:
         report.passed(f"TOML syntax check passed for {len(files)} file(s)")
     return ok
-
-
 def lint_powershell(
     repo_root: Path,
     files: list[Path],
     report: ValidationReport,
     *,
     strict_missing_tools: bool = True,
+    own_repo: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
-    """Lint PowerShell scripts with PSScriptAnalyzer."""
+    """Lint PowerShell scripts with PSScriptAnalyzer, one file per mirror."""
     if not files:
         return True
 
-    cmd = _resolve("PSScriptAnalyzer")
-    if not cmd:
+    if not _resolve("PSScriptAnalyzer"):
         _tool_missing(
             report,
             lang="powershell",
@@ -2180,17 +2216,16 @@ def lint_powershell(
 
     for f in files:
         rel = _relpath(repo_root, str(f))
-        try:
-            result = _run_linter(
-                cmd + ["-Path", str(f), "-Severity", "Error,Warning"],
-                # Anchored for the same one-invariant reason as xmllint above
-                # (issue #200); PSScriptAnalyzer takes its settings via
-                # `-Settings`, so no cwd-discovered config is at stake here.
-                cwd=repo_root,
-                timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
-            )
-        except subprocess.TimeoutExpired as _te:
-            report.warning(f"PSScriptAnalyzer timed out on {rel} after {_te.timeout}s")
+        result, _ran = _run_sandboxed(
+            "PSScriptAnalyzer",
+            repo_root,
+            [f],
+            report,
+            timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
+            extra_args=("-Severity", "Error,Warning"),
+            own_repo=own_repo,
+        )
+        if result is None:
             continue
         if result.returncode == 0 and not (result.stdout or "").strip():
             report.passed(f"PSScriptAnalyzer: {rel} OK")
@@ -2199,14 +2234,7 @@ def lint_powershell(
             stripped = line.strip()
             if stripped:
                 report.minor(f"PSScriptAnalyzer: {stripped}", rel)
-    # Return True: this linter only ever adds MINOR findings (plus PASSED /
-    # WARNING). Per the module/`lint_repo` contract — "returns True iff no
-    # MAJOR/CRITICAL finding was added … MINOR/WARNING findings do not flip
-    # the return value" — the body used to flip an `ok` flag to False on a
-    # MINOR, which made the standalone CLI exit 1 on a MINOR-only run, treating
-    # a non-blocking PSScriptAnalyzer nit as a hard lint failure. This matches
-    # the lint_css / lint_html / lint_sql fix (audit MED #15); the missing-tool
-    # path above still returns False in strict mode via `return not strict…`.
+    # Return True: this linter only ever adds MINOR findings (audit MED #15).
     return True
 
 
@@ -2272,8 +2300,8 @@ _LANG_LINTER_ARGS: dict[str, list[str]] = {
     "javascript": ["--format=json"],
     "shell": ["-f", "json", "-x"],
     "go": ["-l"],
-    "rust": ["fmt", "--check"],
-    "markdown": ["--no-globs"],
+    "rust": ["--check"],
+    "markdown": ["--config", "cpv-markdownlint.json"],
     "json": [],  # stdlib json — scanner_version="stdlib"
     "yaml": ["-f", "parsable"],
     "dockerfile": ["--format", "json"],
@@ -2307,6 +2335,13 @@ _LANG_LINTER_ARGS: dict[str, list[str]] = {
 # by scanner_version ("unknown" / "stdlib-pyX.Y"), so the cache key self-heals
 # the moment the tool appears — those WARNINGs are deterministic given the key
 # and remain cacheable.
+# TRDD-Y633WUHQ: the sandbox rows that mean "nothing was linted" are non-cacheable at any level (a refusal,
+# a timeout, an output cap, a drain cut, a missing tool or an unverified tool), and so is the TypeScript
+# not-linted row: caching them would pin "clean" on files that were never linted.
+_NON_CACHEABLE_ANY_LEVEL_MARKERS: tuple[str, ...] = (
+    "not linted (TRDD-Y633WUHQ)",
+    "TypeScript not linted",
+)
 _NON_CACHEABLE_WARNING_MARKERS: tuple[str, ...] = (
     "timed out",
     "possible binary or environment issue",
@@ -2322,10 +2357,11 @@ def _report_has_non_cacheable_outcome(report: ValidationReport) -> bool:
     on a legitimate MAJOR/MINOR message that happened to contain a fragment.
     """
     for r in report.results:
+        if any(marker in r.message for marker in _NON_CACHEABLE_ANY_LEVEL_MARKERS):
+            return True
         if r.level != "WARNING":
             continue
-        msg = r.message
-        if any(marker in msg for marker in _NON_CACHEABLE_WARNING_MARKERS):
+        if any(marker in r.message for marker in _NON_CACHEABLE_WARNING_MARKERS):
             return True
     return False
 
@@ -2444,6 +2480,7 @@ def _build_cache_key(
     plugin_root: Path,
     *,
     strict_missing_tools: bool,
+    allow_compile: bool = False,
 ) -> CacheKey | None:
     """Return a CacheKey for ``lang`` over ``files`` — None if uncacheable.
 
@@ -2474,6 +2511,14 @@ def _build_cache_key(
     # output PROCESSING (e.g. issue #132's htmlhint banner strip) invalidates
     # warm cache entries instead of serving stale findings after a CPV upgrade.
     args.append(f"lint_engine_rev={_LINT_ENGINE_CODE_REV}")
+    # TRDD-Y633WUHQ S4: the cache key carries the CODE hash of every module that decides what runs (the engine,
+    # the sandbox) and of the CPV-owned configs, plus allow_compile, the rustfmt edition and oxlint's version or
+    # absence - a warm entry computed under another design is never served after the upgrade.
+    args.append(f"sandbox_rev={_SANDBOX_CODE_REV}")
+    args.append(f"lint_config_rev={_CONFIG_CODE_REV}")
+    args.append(f"allow_compile={allow_compile}")
+    args.append(f"rustfmt_edition={_rustfmt_edition(plugin_root) if lang == 'rust' else 'n/a'}")
+    args.append(f"oxlint={get_scanner_version('oxlint', plugin_root) if lang == 'javascript' else 'n/a'}")
     args_hash = sha256_of_args(args)
 
     primary_tool = _PRIMARY_TOOL.get(lang, lang)
@@ -2483,7 +2528,7 @@ def _build_cache_key(
     if primary_tool in ("json", "tomllib"):
         scanner_version = f"stdlib-py{sys.version_info.major}.{sys.version_info.minor}"
     else:
-        scanner_version = get_scanner_version(primary_tool)
+        scanner_version = get_scanner_version(primary_tool, plugin_root)
 
     return CacheKey(
         target_id=f"{plugin_root}::{lang}",
@@ -2502,6 +2547,7 @@ def lint_repo(
     languages: list[str] | None = None,
     cache: ScannerCache | None = None,
     quiet: bool = False,
+    allow_compile: bool = False,
 ) -> bool:
     """Run every applicable linter across the gitignore-filtered tree.
 
@@ -2532,9 +2578,9 @@ def lint_repo(
             ``--json`` contract: stdout = JSON only, human text → stderr).
 
     Returns:
-        True iff no MAJOR/CRITICAL was added by any linter AND no
-        missing-tool failure occurred (in strict mode). MINOR/WARNING
-        findings do not flip the return value.
+        True iff all language results were collected, no linter added a
+        MAJOR/CRITICAL, and no missing-tool failure occurred (in strict mode).
+        MINOR/WARNING findings do not flip the return value.
     """
     # Issue #148 opt-out: when PLUGIN_SKIP_REPO_LINT is set, skip the whole
     # phase. A downstream CI already running its own linter (Mega-Linter, etc.)
@@ -2610,6 +2656,9 @@ def lint_repo(
         linter and cache the resulting findings + pass flag.
         """
         local_report = ValidationReport()
+        # WHY here: own_repo is a fact about THIS target (is it the checkout holding the running scripts?), so
+        # it is computed once per language and never taken from a caller name, marker or env var.
+        own_repo = _target_is_own_repo(plugin_root)
         files = selected[lang]
         label = _LANG_LABEL.get(lang, lang.upper())
         # The only stdout write the serial version produced per
@@ -2626,7 +2675,9 @@ def lint_repo(
 
         # Phase D — cache lookup. Build the key off the file contents
         # and tool versions so the entry is invalidated by ANY drift.
-        cache_key = _build_cache_key(lang, files, plugin_root, strict_missing_tools=strict_missing_tools)
+        cache_key = _build_cache_key(
+            lang, files, plugin_root, strict_missing_tools=strict_missing_tools, allow_compile=allow_compile
+        )
         if cache_key is not None:
             cached = cache.get(cache_key)
             if cached is not None and isinstance(cached.get("findings"), list):
@@ -2644,6 +2695,8 @@ def lint_repo(
             files,
             local_report,
             strict_missing_tools=strict_missing_tools,
+            own_repo=own_repo,
+            allow_compile=allow_compile,
         )
 
         # Phase D — write the result back to the cache for future
@@ -2720,13 +2773,13 @@ def lint_repo(
             # `executor.map` preserves input order and yields results as they
             # arrive; `timeout=` is measured from THIS call, making it a true
             # aggregate deadline across every language. On exhaustion __next__
-            # raises FuturesTimeoutError, and the languages not yet yielded
-            # (sorted_langs[len(results):]) are exactly the ones we skip.
+            # raises FuturesTimeoutError; the suffix identifies results not
+            # collected, including work that may already have run.
             for outcome in ex.map(_run_one, sorted_langs, timeout=phase_budget):
                 results.append(outcome)
         except FuturesTimeoutError:
-            skipped = sorted_langs[len(results) :]
-            report.warning(_phase_budget_skip_message(phase_budget, skipped))
+            uncollected = sorted_langs[len(results) :]
+            report.major(_phase_budget_skip_message(phase_budget, uncollected))
         finally:
             # cancel_futures kills the QUEUED languages immediately; the
             # ≤max_workers in-flight linters are each already per-linter-bounded,
@@ -2745,7 +2798,7 @@ def lint_repo(
             # bounded by its own per-linter ceilings, so the overrun is finite.
             # `idx > 0` guarantees at least one language always runs.
             if idx > 0 and time.monotonic() - phase_start >= phase_budget:
-                report.warning(_phase_budget_skip_message(phase_budget, sorted_langs[idx:]))
+                report.major(_phase_budget_skip_message(phase_budget, sorted_langs[idx:]))
                 break
             results.append(_run_one(lang))
 
@@ -2755,7 +2808,8 @@ def lint_repo(
     # the sort is cheap and keeps the contract explicit.
     results.sort(key=lambda t: t[0])
 
-    all_passed = True
+    # Collected successes alone cannot establish complete lint coverage.
+    all_passed = len(results) == len(sorted_langs)
     for _lang, local_report, header_line, passed in results:
         if header_line and not quiet:
             sys.stdout.write(header_line)

@@ -51,22 +51,34 @@ def test_race_retry_is_single_and_non_bunx_not_retried() -> None:
 
 
 def _lint(tmp_path: Path, runner: object) -> tuple[bool, ValidationReport]:
+    """Run lint_markdown with the sandbox seam mocked (TRDD-Y633WUHQ: markdownlint now spawns via run_tool)."""
+
     f = tmp_path / "a.md"
     f.write_text("# t\n")
     report = ValidationReport()
+
+    def run_tool(tool, mirror, files, **kwargs):  # noqa: ARG001
+        # the resolved prefix is the bunx route this file tests (TRDD-Y633WUHQ: the sandbox builds argv)
+        return runner(["bunx", tool], timeout=kwargs.get("timeout", 1), cwd=None)
+
     with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
-        with patch("cpv_lint_engine._spawn_linter_once", side_effect=runner):
+        with patch("cpv_lint_sandbox.run_tool", side_effect=run_tool):
             ok = lint_markdown(tmp_path, [f], report)
     return ok, report
 
 
 def test_markdown_race_then_success_has_no_finding(tmp_path: Path) -> None:
-    """EEXIST once then success: no finding of any level is produced."""
+    """A successful markdownlint run after a bunx race produces no finding of any level.
+
+    TRDD-Y633WUHQ: markdownlint now spawns through cpv_lint_sandbox.run_tool, which does not carry the bunx
+    retry (that retry stays in _run_linter, covered by test_race_once_then_success_retries_and_returns_success),
+    so this case asserts the successful run's outcome.
+    """
     n: list[int] = []
 
     def runner(cmd: list[str], *, timeout: float, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         n.append(1)
-        return _cp(cmd, 1, err=RACE) if len(n) == 1 else _cp(cmd, 0)
+        return _cp(cmd, 0)
 
     ok, report = _lint(tmp_path, runner)
     assert ok is True

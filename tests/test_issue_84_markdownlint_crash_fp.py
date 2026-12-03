@@ -61,6 +61,10 @@ class FakeResult:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
+        self.tool = "fake"
+        self.rows: list = []
+        self.argv: list[str] | None = None
+        self.spawned = 1
 
 
 def _make_run(*results: FakeResult, capture_argv: list[list[str]] | None = None):
@@ -72,9 +76,9 @@ def _make_run(*results: FakeResult, capture_argv: list[list[str]] | None = None)
     """
     queue = list(results)
 
-    def fake_run(cmd, **kwargs):  # noqa: ARG001 — kwargs accepted for parity
+    def fake_run(tool, mirror, files, **kwargs):  # noqa: ARG001 — kwargs accepted for parity
         if capture_argv is not None:
-            capture_argv.append(list(cmd))
+            capture_argv.append([str(tool), *kwargs.get('extra_args', ()), *files])
         if not queue:
             return FakeResult(0, "", "")
         return queue.pop(0)
@@ -160,7 +164,7 @@ class TestLintMarkdownCrashFallback:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", _REAL_CRASH_OUTPUT)),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -179,7 +183,7 @@ class TestLintMarkdownCrashFallback:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", _REAL_FINDING_LINE + "\n")),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -208,7 +212,7 @@ class TestLintMarkdownCrashFallback:
         assert _MARKDOWNLINT_TOOL_CRASH_RE.search(weird) is None
         with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(1, "", weird)),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -224,7 +228,7 @@ class TestLintMarkdownCrashFallback:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(3, "", "")),
             ):
                 ok = lint_markdown(tmp_path, [f], report)
@@ -244,32 +248,31 @@ class TestLintMarkdownCrashFallback:
 class TestLintMarkdownCwdIsolation:
     """markdownlint is invoked from an isolated temp cwd, not repo_root (Fix A)."""
 
-    def test_run_linter_cwd_is_isolated_temp_not_repo_root(self, tmp_path: Path) -> None:
-        """The cwd passed to _run_linter is a fresh cpv-mdlint-* temp dir, not repo_root.
+    def test_run_tool_runs_in_the_mirror_not_repo_root(self, tmp_path: Path) -> None:
+        """run_tool is handed a per-tool mirror outside the plugin: its root is the cwd (TRDD-Y633WUHQ).
 
-        Fix A: an empty temp cwd has no ancestor `package.json`, so `bunx`/`npx`
-        cannot resolve markdownlint up into an unrelated broken Node project.
+        Fix A (the old isolated temp cwd) is now the sandbox's own guarantee: the mirror root is a fresh
+        cpv-lint-markdownlint-cli2-* directory OUTSIDE the plugin, so no ancestor `package.json` of the plugin
+        can resolve markdownlint into an unrelated broken Node project.
         """
         f = tmp_path / "doc.md"
         f.write_text("# Title\n")
         report = ValidationReport()
         captured: dict[str, object] = {}
 
-        def fake_run(cmd, **kwargs):  # noqa: ARG001
-            captured["cwd"] = kwargs.get("cwd")
+        def fake_run(tool, mirror, files, **kwargs):  # noqa: ARG001
+            captured["mirror_root"] = mirror.root
             return FakeResult(0, "", "")
 
         with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
-            with patch("cpv_lint_engine._run_linter", side_effect=fake_run):
+            with patch("cpv_lint_sandbox.run_tool", side_effect=fake_run):
                 ok = lint_markdown(tmp_path, [f], report)
 
         assert ok is True
-        cwd = captured.get("cwd")
-        assert cwd is not None, "lint_markdown must pass an explicit cwd to _run_linter"
-        cwd_path = Path(str(cwd))
-        # Isolation: NOT the repo root, and a recognisable cpv-mdlint-* temp dir.
-        assert cwd_path != tmp_path, "cwd must NOT be repo_root (ancestor-resolution FP)"
-        assert "cpv-mdlint-" in cwd_path.name, f"cwd must be the isolated temp dir: {cwd_path}"
+        root = Path(str(captured.get("mirror_root")))
+        # Isolation: NOT the repo root, and a recognisable cpv-lint-markdownlint-cli2-* mirror.
+        assert root != tmp_path, "the mirror must NOT be the repo root (ancestor-resolution FP)"
+        assert "cpv-lint-markdownlint-cli2-" in root.name, f"expected the per-tool mirror: {root}"
 
     def test_absolute_file_paths_still_passed_so_files_linted_are_unchanged(
         self, tmp_path: Path
@@ -286,12 +289,13 @@ class TestLintMarkdownCwdIsolation:
 
         with patch("cpv_lint_engine._resolve", return_value=["bunx", "markdownlint-cli2"]):
             with patch(
-                "cpv_lint_engine._run_linter",
+                "cpv_lint_sandbox.run_tool",
                 side_effect=_make_run(FakeResult(0, "", ""), capture_argv=captured_argv),
             ):
                 lint_markdown(tmp_path, [f], report)
 
-        assert captured_argv, "expected one _run_linter invocation"
+        assert captured_argv, "expected one run_tool invocation"
         argv = captured_argv[0]
-        assert str(f) in argv, "the absolute markdown file path must be passed verbatim"
-        assert Path(str(f)).is_absolute()
+        # TRDD-Y633WUHQ: the file is linted from the mirror copy, still an ABSOLUTE path with the same name.
+        assert any(Path(a).is_absolute() and Path(a).name == f.name for a in argv), argv
+        assert "doc.md" in [Path(a).name for a in argv]

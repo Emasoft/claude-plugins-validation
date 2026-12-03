@@ -351,3 +351,42 @@ def valid_fixture_plugin(fixtures_dir):
 def invalid_fixture_plugin(fixtures_dir):
     """Return path to the invalid_plugin fixture."""
     return fixtures_dir / "invalid_plugin"
+
+
+# ----------------------------------------------------------------------------
+# TRDD-Y633WUHQ: the lint engine, the hook linter and the scanner cache spawn every linter through
+# cpv_lint_sandbox.run_tool on a per-tool mirror. Unit tests keep mocking the OUTERMOST seam (run_tool), so
+# they never copy files or spawn a process; build_mirror is replaced by a stand-in that lists real files.
+# ----------------------------------------------------------------------------
+class _FakeMirror:
+    """A build_mirror stand-in: every listed file is a real file under ``root``."""
+
+    def __init__(self, root, target, files):
+        self.root = root
+        self.target = target
+        self.rows = []
+        self._files = []
+        for f in files:
+            p = root / Path(f).name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x\n")
+            self._files.append(p)
+
+    def paths(self):
+        return [str(p) for p in self._files]
+
+    def cleanup(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+def fake_build_mirror(target_root, files, tool, label=None):  # noqa: ARG001
+    """build_mirror stand-in used by the sandboxed-linter tests (no copy, real paths)."""
+    root = Path(tempfile.mkdtemp(prefix="fake-mirror-"))
+    return _FakeMirror(root, Path(target_root), [Path(f) for f in files])
+
+
+def sandbox_result(returncode=0, stdout="", stderr="", rows=None, tool="fake"):
+    """A lint_sandbox.ToolResult stand-in."""
+    import cpv_lint_sandbox as sb
+
+    return sb.ToolResult(tool, returncode, stdout, stderr, list(rows or []))

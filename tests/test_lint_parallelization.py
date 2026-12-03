@@ -57,7 +57,7 @@ def _make_sleeping_lint(name: str, sleep_s: float, *, passes: bool = True, log: 
     so the test can verify completion timing/order.
     """
 
-    def fn(plugin_root, files, report, *, strict_missing_tools: bool = True):  # noqa: ARG001
+    def fn(plugin_root, files, report, *, strict_missing_tools: bool = True, own_repo=False, allow_compile=False):  # noqa: ARG001
         time.sleep(sleep_s)
         if log is not None:
             log.append(name)

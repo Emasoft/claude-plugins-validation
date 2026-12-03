@@ -8,11 +8,10 @@ it bounds each linter, never their SUM. ~17 linters each capped at 60-180s is
 first-run fetches on a global cache lock — so the parallel fan-out degrades
 toward serial and the phase marches past the CI job's own ``timeout-minutes``,
 getting the job SIGKILL'd with the orphaned ``uv``/``python`` children #162
-reported. The fix is an AGGREGATE wall-clock budget for the whole phase
-(``PLUGIN_REPO_LINT_PHASE_TIMEOUT``, default 600s): once exhausted the remaining
-languages are WARNING-skipped (never blocking — the same degrade as a per-linter
-timeout and ``PLUGIN_SKIP_REPO_LINT``) and the phase returns promptly, so REPO
-LINT can never approach the job wall-clock.
+reported. An aggregate budget (``PLUGIN_REPO_LINT_PHASE_TIMEOUT``, default
+600s) bounds result collection in parallel and stops new languages from
+starting in serial. Uncollected results block validation while the
+collected findings are retained.
 
 Every behavioral check uses fake sleeping lint functions (monkeypatched
 ``detect_languages`` + ``_DISPATCH`` + ``_build_cache_key``) so the tests are
@@ -38,7 +37,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import cpv_lint_engine  # noqa: E402
 from cpv_lint_engine import lint_repo  # noqa: E402
 from cpv_scanner_cache import ScannerCache  # noqa: E402
-from cpv_validation_common import ValidationReport  # noqa: E402
+from cpv_validation_common import EXIT_MAJOR, ValidationReport  # noqa: E402
 
 LINT_ENGINE_SRC = SCRIPTS_DIR / "cpv_lint_engine.py"
 PHASE_ENV = "PLUGIN_REPO_LINT_PHASE_TIMEOUT"
@@ -52,12 +51,11 @@ def _isolated_cache(tmp_path: Path) -> ScannerCache:
 def _sleeper_lint(sleep_s: float, marker: str) -> Callable[..., bool]:
     """A fake lint function that sleeps then records a per-language marker.
 
-    The marker lands in the per-language local report; it only reaches the shared
-    report if that language's result is actually MERGED — so a skipped language's
-    marker is ABSENT, which is exactly how the tests prove what ran vs was skipped.
+    A marker reaches the shared report only if that result is collected and
+    merged. Its absence does not prove the linter never started.
     """
 
-    def _fn(plugin_root: Path, files: list[Path], report: ValidationReport, *, strict_missing_tools: bool = True) -> bool:
+    def _fn(plugin_root: Path, files: list[Path], report: ValidationReport, *, strict_missing_tools: bool = True, own_repo=False, allow_compile=False) -> bool:
         time.sleep(sleep_s)
         report.info(marker)
         return True
@@ -85,8 +83,18 @@ def _install_fake_langs(
     return markers
 
 
-def _phase_warnings(report: ValidationReport) -> list[str]:
-    return [r.message for r in report.results if r.level == "WARNING" and "phase budget" in r.message]
+def _phase_findings(report: ValidationReport) -> list[tuple[str, str]]:
+    return [(r.level, r.message) for r in report.results if "phase budget" in r.message]
+
+
+def _assert_incomplete_phase(report: ValidationReport, uncollected: str) -> None:
+    findings = _phase_findings(report)
+    assert len(findings) == 1, findings
+    level, message = findings[0]
+    assert level == "MAJOR"
+    assert message.endswith(f"Uncollected language results: {uncollected}.")
+    assert report.exit_code == EXIT_MAJOR
+    assert report.exit_code_strict() == EXIT_MAJOR
 
 
 def _infos(report: ValidationReport) -> list[str]:
@@ -121,7 +129,7 @@ class TestPhaseTimeoutEnvParsing:
 
 
 class TestPhaseBudgetMessage:
-    """The skip WARNING names the knob, the budget, the issue, and every skipped lang."""
+    """The diagnostic names the budget, issue, setting, and missing results."""
 
     def test_message_content(self) -> None:
         msg = cpv_lint_engine._phase_budget_skip_message(600.0, ["python", "rust"])
@@ -159,12 +167,10 @@ class TestParallelMapHasAggregateTimeout:
 
 
 class TestPhaseBudgetTripsParallel:
-    """The parallel path stops at the aggregate deadline and WARNING-skips the rest."""
+    """The parallel path stops collecting at the aggregate deadline."""
 
     def test_partial_completion_parallel(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """Fast early languages complete and merge; the slow later ones are skipped
-        as a non-blocking WARNING, and the phase returns FAR sooner than the slow
-        linters' own duration (it did not wait for them)."""
+        """Retain the fast results and block without waiting on the slow ones."""
         markers = _install_fake_langs(
             monkeypatch, tmp_path, {"aaa": 0.02, "bbb": 0.02, "ccc": 4.0, "ddd": 4.0}
         )
@@ -176,19 +182,15 @@ class TestPhaseBudgetTripsParallel:
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
         elapsed = time.monotonic() - start
 
-        assert ok is True, "a budget-forced skip is a WARNING, never a blocking failure"
+        assert ok is False
         assert elapsed < 3.0, f"phase waited on the 4s slow linters instead of stopping at the budget ({elapsed:.1f}s)"
-        warns = _phase_warnings(report)
-        assert warns, "budget exhaustion must record a phase-budget WARNING"
-        assert "ccc" in warns[0] and "ddd" in warns[0], f"WARNING must name the skipped langs: {warns[0]!r}"
+        _assert_incomplete_phase(report, "ccc, ddd")
         infos = _infos(report)
         assert markers["aaa"] in infos and markers["bbb"] in infos, "fast early languages must complete and merge"
-        assert markers["ccc"] not in infos and markers["ddd"] not in infos, "skipped languages must not merge"
-        assert not any(r.level in {"MAJOR", "CRITICAL"} for r in report.results)
+        assert markers["ccc"] not in infos and markers["ddd"] not in infos, "uncollected results must not merge"
 
     def test_all_skipped_parallel_does_not_crash(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """Edge: the budget trips before the FIRST result — zero merged, all skipped,
-        empty-results merge loop is safe, and the phase still returns True."""
+        """A deadline before the first result blocks without crashing."""
         _install_fake_langs(monkeypatch, tmp_path, {"aaa": 3.0})
         monkeypatch.delenv("CPV_LINT_PARALLEL", raising=False)
         monkeypatch.setenv(PHASE_ENV, "0.5")
@@ -198,10 +200,9 @@ class TestPhaseBudgetTripsParallel:
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
         elapsed = time.monotonic() - start
 
-        assert ok is True
+        assert ok is False
         assert elapsed < 2.0, f"phase waited on the 3s slow linter ({elapsed:.1f}s)"
-        warns = _phase_warnings(report)
-        assert warns and "aaa" in warns[0]
+        _assert_incomplete_phase(report, "aaa")
 
 
 # ---------------------------------------------------------------------------
@@ -213,8 +214,7 @@ class TestPhaseBudgetTripsSerial:
     """The serial fallback stops launching new languages once the budget is spent."""
 
     def test_partial_completion_serial(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """The first (slow) language runs and merges; once elapsed >= budget the
-        remaining languages are WARNING-skipped."""
+        """The first language merges; any missing results block validation."""
         markers = _install_fake_langs(
             monkeypatch, tmp_path, {"aaa": 1.0, "bbb": 0.02, "ccc": 0.02, "ddd": 0.02}
         )
@@ -224,14 +224,11 @@ class TestPhaseBudgetTripsSerial:
 
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
 
-        assert ok is True
-        warns = _phase_warnings(report)
-        assert warns, "serial budget exhaustion must record a phase-budget WARNING"
-        assert "bbb" in warns[0] and "ccc" in warns[0] and "ddd" in warns[0]
-        assert "aaa" not in warns[0], "the completed first language must not be in the skipped list"
+        assert ok is False
+        _assert_incomplete_phase(report, "bbb, ccc, ddd")
         infos = _infos(report)
         assert markers["aaa"] in infos, "the first (slow) language ran and merged before the budget tripped"
-        assert markers["bbb"] not in infos, "languages after the budget must be skipped"
+        assert all(markers[lang] not in infos for lang in ("bbb", "ccc", "ddd"))
 
     def test_at_least_one_language_always_runs_serial(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """Even a near-zero budget runs the FIRST language (the ``idx > 0`` guard)
@@ -243,11 +240,10 @@ class TestPhaseBudgetTripsSerial:
 
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
 
-        assert ok is True
+        assert ok is False
         infos = _infos(report)
         assert markers["aaa"] in infos, "the first language must ALWAYS run regardless of budget"
-        warns = _phase_warnings(report)
-        assert warns and "bbb" in warns[0], "the tiny budget honored: subsequent languages skipped"
+        _assert_incomplete_phase(report, "bbb")
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +252,7 @@ class TestPhaseBudgetTripsSerial:
 
 
 class TestPhaseBudgetDoesNotTripFastRun:
-    """FN-safe sibling: a normal (fast) run lints every language with no WARNING."""
+    """A normal run collects every result and emits no phase finding."""
 
     def test_fast_run_completes_all_parallel(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         markers = _install_fake_langs(monkeypatch, tmp_path, {"aaa": 0.02, "bbb": 0.02, "ccc": 0.02, "ddd": 0.02})
@@ -267,7 +263,8 @@ class TestPhaseBudgetDoesNotTripFastRun:
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
 
         assert ok is True
-        assert not _phase_warnings(report), "a fast run must not emit a phase-budget WARNING"
+        assert not _phase_findings(report)
+        assert report.exit_code_strict() == 0
         infos = _infos(report)
         assert all(m in infos for m in markers.values()), "every language must complete and merge on a fast run"
 
@@ -280,7 +277,8 @@ class TestPhaseBudgetDoesNotTripFastRun:
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
 
         assert ok is True
-        assert not _phase_warnings(report)
+        assert not _phase_findings(report)
+        assert report.exit_code_strict() == 0
         infos = _infos(report)
         assert all(m in infos for m in markers.values())
 
@@ -295,6 +293,7 @@ class TestPhaseBudgetDoesNotTripFastRun:
         ok = lint_repo(report=report, plugin_root=tmp_path, cache=_isolated_cache(tmp_path), quiet=True)
 
         assert ok is True
-        assert not _phase_warnings(report)
+        assert not _phase_findings(report)
+        assert report.exit_code_strict() == 0
         infos = _infos(report)
         assert all(m in infos for m in markers.values())

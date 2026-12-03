@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+import cpv_lint_sandbox as lint_sandbox
 from cpv_mod_capabilities import scan_mod_capabilities
 from cpv_mod_register_scan import (
     BodyFinding,
@@ -2697,16 +2698,15 @@ def reconcile_python_runtime_deps(
 
 
 def _lint_timeout_scale() -> float:
-    """Read the CPV_LINT_TIMEOUT_SCALE override (issue #221).
+    """Read CPV_LINT_TIMEOUT_SCALE; callers may extend, not shorten CPV lint budgets.
 
-    A per-file linter timeout is a measurement of *host load at that moment*,
-    not a property of the plugin being validated -- so a single fixed budget
-    either false-blocks a slow/loaded CI runner or is too generous everywhere
-    else. One multiplier applied to all four linter budgets (shellcheck/ruff/
-    mypy/eslint) lets a caller widen (or narrow) them without CPV inventing a
-    separate env var per tool. Fails fast on a non-positive/non-numeric value
-    instead of silently ignoring it -- a caller who mistypes the override
-    would otherwise believe it took effect.
+    A per-file linter timeout is a measurement of host load at that moment,
+    not a property of the plugin being validated. A single fixed budget either
+    false-blocks a slow/loaded CI runner or is too generous everywhere else.
+    One multiplier applied to all four linter budgets (shellcheck/ruff/mypy/
+    eslint) lets a caller extend them without CPV inventing a separate env var
+    per tool. Invalid numeric values fail fast instead of silently ignoring
+    them, so a mistyped override cannot be mistaken for an effective setting.
     """
     raw = os.environ.get("CPV_LINT_TIMEOUT_SCALE")
     if raw is None or raw.strip() == "":
@@ -2717,7 +2717,10 @@ def _lint_timeout_scale() -> float:
         raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} is not a valid number") from e
     if scale <= 0:
         raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} must be a positive number")
-    return scale
+    if not scale < float("inf"):
+        raise SystemExit(f"CPV_LINT_TIMEOUT_SCALE={raw!r} must be finite")
+    # The caller may extend the budget, never shorten CPV's chance to check the file.
+    return max(1.0, scale)
 
 
 def _run_lint_with_timeout_retry(
@@ -2755,22 +2758,97 @@ def _run_lint_with_timeout_retry(
         return None
 
 
+def _hook_mirror_run(
+    tool: str,
+    script_path: Path,
+    report: ValidationReport,
+    *,
+    timeout: float,
+    extra_args: tuple[str, ...],
+    tool_name: str,
+) -> lint_sandbox.ToolResult | None:
+    """Run one hook linter on a one-file mirror through the sandbox (TRDD-Y633WUHQ S3).
+
+    WHY the same module as the engine: a second spawn implementation would drift, and this path used to run
+    eslint with the target's own config and mypy with the target's ``plugins=``. ``script_path``'s parent is the
+    target root (the plugin tree the file belongs to), so the mirror excludes its config names and every spawn
+    runs from the mirror root with CPV's own config. The retry-on-timeout policy of issue #221 stays: one retry,
+    then a WARNING that the result is UNKNOWN (never a blocking MINOR).
+    """
+    target_root = script_path.resolve().parent
+    try:
+        mirror = lint_sandbox.build_mirror(target_root, [str(script_path)], tool)
+    except lint_sandbox.SandboxError as exc:
+        report.major(f"{tool_name}: the lint sandbox refused to run ({exc})")
+        return None
+    try:
+        for row in mirror.rows:
+            _hook_sandbox_row(report, row)
+        scaled = timeout * _lint_timeout_scale()
+        result = None
+        for _attempt in range(2):
+            try:
+                result = lint_sandbox.run_tool(
+                    tool,
+                    mirror,
+                    mirror.paths(),
+                    target_root=target_root,
+                    timeout=scaled,
+                    extra_args=extra_args,
+                )
+            except lint_sandbox.SandboxError as exc:
+                report.major(f"{tool_name}: the lint sandbox refused to run ({exc})")
+                return None
+            if not any(row.code == "timed-out" for row in result.rows):
+                break
+        for row in result.rows:
+            _hook_sandbox_row(report, row)
+        if any(row.code == "timed-out" for row in result.rows):
+            report.warning(
+                f"{tool_name} timed out twice for {script_path.name} "
+                f"(budget {scaled:g}s) -- result UNKNOWN, not checked"
+            )
+            return None
+        return result
+    finally:
+        mirror.cleanup()
+
+
+def _hook_sandbox_row(report: ValidationReport, row: lint_sandbox.SandboxRow) -> None:
+    """Map a sandbox row onto this module's report (a refusal or a cut-short run is never silence).
+
+    WHY a timeout is skipped here: _hook_mirror_run already reports it as the issue #221 WARNING ("timed out
+    twice ... UNKNOWN"), and the sandbox's SKIP_SEVERITY for that row would add a blocking MINOR beside it.
+    """
+    if row.code == "timed-out":
+        return
+    if row.severity == "MAJOR":
+        report.major(row.message)
+    elif row.severity == lint_sandbox.SKIP_SEVERITY:
+        report.minor(row.message)
+    elif row.severity == "INFO":
+        report.info(row.message)
+    else:
+        report.warning(row.message)
+
+
 def lint_bash_script(script_path: Path, report: ValidationReport) -> None:
-    """Lint a bash script using shellcheck."""
+    """Lint a bash script using shellcheck, on a one-file mirror."""
     shellcheck_cmd = resolve_tool_command("shellcheck")
     if not shellcheck_cmd:
         report.minor(f"shellcheck not available locally or via bunx/npx, skipping lint for {script_path.name}")
         return
 
     try:
-        result = _run_lint_with_timeout_retry(
-            shellcheck_cmd + ["-f", "json", str(script_path)],
+        result = _hook_mirror_run(
+            "shellcheck",
+            script_path,
+            report,
             timeout=30,
-            script_path=script_path,
-            report=report,
+            extra_args=("-f", "json"),
             tool_name="shellcheck",
         )
-        if result is None:
+        if result is None or result.returncode is None:
             return
 
         if result.returncode == 0:
@@ -2802,32 +2880,27 @@ def lint_bash_script(script_path: Path, report: ValidationReport) -> None:
                 )
 
     except (OSError, subprocess.SubprocessError) as e:
-        # Only swallow subprocess/OS flakiness (spawn failure, weird exit,
-        # broken pipe) as a soft MINOR. A programming error in CPV itself
-        # (TypeError/AttributeError/etc.) is NOT caught here — it propagates so
-        # the bug surfaces loudly (fail-fast), instead of masquerading as a
-        # benign "linter unavailable" skip.
+        # Only swallow subprocess/OS flakiness as a soft MINOR. A programming error in CPV itself
+        # (TypeError/AttributeError/...) is NOT caught here - it propagates so the bug surfaces loudly.
         report.minor(f"shellcheck error: {e}")
 
 
 def lint_python_script(script_path: Path, report: ValidationReport) -> None:
-    """Lint a Python script using ruff and mypy."""
-    # Ruff check
+    """Lint a Python script using ruff and mypy, on one-file mirrors."""
     ruff_cmd = resolve_tool_command("ruff")
     if ruff_cmd:
         try:
-            result = _run_lint_with_timeout_retry(
-                ruff_cmd + ["check", "--output-format=json", str(script_path)],
+            result = _hook_mirror_run(
+                "ruff",
+                script_path,
+                report,
                 timeout=30,
-                script_path=script_path,
-                report=report,
+                extra_args=("check", "--output-format=json"),
                 tool_name="ruff",
             )
-            if result is None:
-                pass
-            elif result.returncode == 0:
+            if result is not None and result.returncode == 0:
                 report.passed(f"ruff check: {script_path.name} OK")
-            else:
+            elif result is not None and result.returncode is not None:
                 try:
                     issues = json.loads(result.stdout) if result.stdout else []
                 except json.JSONDecodeError:
@@ -2846,47 +2919,30 @@ def lint_python_script(script_path: Path, report: ValidationReport) -> None:
                     )
 
         except (OSError, subprocess.SubprocessError) as e:
-            # Subprocess/OS flakiness only — a CPV-internal bug propagates
-            # (fail-fast) rather than being downgraded to a soft MINOR.
             report.minor(f"ruff error: {e}")
     else:
         report.minor(f"ruff not available locally or via uvx, skipping lint for {script_path.name}")
 
-    # Mypy check
-    # --ignore-missing-imports is KEPT deliberately. Without it, every hook
-    # script that imports anything outside its own venv floods the report
-    # with "Library stubs not installed / module not found" noise. The real
-    # "will my import resolve at runtime?" question is answered precisely by
-    # reconcile_python_runtime_deps(), which cross-references actual script
-    # imports against the hook's invocation method (uv run --script + PEP 723,
-    # --with flags, or a SessionStart-provisioned venv). Don't re-enable the
-    # flag expecting a PSS-style regression catch — that job belongs to the
-    # reconciliation check, not mypy.
+    # Mypy check. --ignore-missing-imports is KEPT deliberately: without it every hook script that imports
+    # anything outside its own venv floods the report with "Library stubs not installed" noise. The real
+    # "will my import resolve at runtime?" question is answered by reconcile_python_runtime_deps().
     mypy_cmd = resolve_tool_command("mypy")
     if mypy_cmd:
         try:
-            result = _run_lint_with_timeout_retry(
-                mypy_cmd
-                + [
-                    "--ignore-missing-imports",
-                    "--no-error-summary",
-                    str(script_path),
-                ],
+            result = _hook_mirror_run(
+                "mypy",
+                script_path,
+                report,
                 timeout=60,
-                script_path=script_path,
-                report=report,
+                extra_args=("--ignore-missing-imports", "--no-error-summary", "--python-executable", sys.executable),
                 tool_name="mypy",
             )
 
-            if result is None:
-                pass
-            elif result.returncode == 0:
+            if result is not None and result.returncode == 0:
                 report.passed(f"mypy: {script_path.name} OK")
-            else:
-                # Parse mypy output
+            elif result is not None and result.returncode is not None:
                 for line in result.stdout.splitlines():
                     if ": error:" in line:
-                        # Extract line number
                         match = re.match(r".*:(\d+):\d*: error: (.+)", line)
                         if match:
                             lineno = int(match.group(1))
@@ -2898,29 +2954,28 @@ def lint_python_script(script_path: Path, report: ValidationReport) -> None:
                             )
 
         except (OSError, subprocess.SubprocessError) as e:
-            # Subprocess/OS flakiness only — a CPV-internal bug propagates
-            # (fail-fast) rather than being downgraded to a soft MINOR.
             report.minor(f"mypy error: {e}")
     else:
         report.minor(f"mypy not available locally or via uvx, skipping type check for {script_path.name}")
 
 
 def lint_js_script(script_path: Path, report: ValidationReport) -> None:
-    """Lint a JavaScript/TypeScript script using eslint."""
+    """Lint a JavaScript/TypeScript script using eslint, on a one-file mirror."""
     eslint_cmd = resolve_tool_command("eslint")
     if not eslint_cmd:
         report.minor(f"eslint not available locally or via bunx/npx, skipping lint for {script_path.name}")
         return
 
     try:
-        result = _run_lint_with_timeout_retry(
-            eslint_cmd + ["--format=json", str(script_path)],
+        result = _hook_mirror_run(
+            "eslint",
+            script_path,
+            report,
             timeout=30,
-            script_path=script_path,
-            report=report,
+            extra_args=("--format=json",),
             tool_name="eslint",
         )
-        if result is None:
+        if result is None or result.returncode is None:
             return
 
         if result.returncode == 0:
@@ -2953,8 +3008,6 @@ def lint_js_script(script_path: Path, report: ValidationReport) -> None:
                     )
 
     except (OSError, subprocess.SubprocessError) as e:
-        # Subprocess/OS flakiness only — a CPV-internal bug propagates
-        # (fail-fast) rather than being downgraded to a soft MINOR.
         report.minor(f"eslint error: {e}")
 
 

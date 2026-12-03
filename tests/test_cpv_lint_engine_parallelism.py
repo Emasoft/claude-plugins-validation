@@ -65,7 +65,7 @@ def _make_lint(name: str, sleep_s: float, *, passes: bool = True, extra_findings
     teeth (not just "one finding per language").
     """
 
-    def fn(plugin_root, files, report, *, strict_missing_tools: bool = True):  # noqa: ARG001
+    def fn(plugin_root, files, report, *, strict_missing_tools: bool = True, own_repo=False, allow_compile=False):  # noqa: ARG001
         if sleep_s > 0:
             time.sleep(sleep_s)
         if passes:
