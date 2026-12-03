@@ -84,7 +84,7 @@ def _wire_megalinter_workflow(root: Path) -> None:
 class _FakeProc:
     """Stand-in for subprocess.CompletedProcess with the fields the gates read."""
 
-    def __init__(self, returncode: int, stdout: str = "", stderr: str = "") -> None:
+    def __init__(self, returncode: int, stdout: str | bytes = "", stderr: str | bytes = "") -> None:
         self.returncode = returncode
         self.stdout = stdout
         self.stderr = stderr
@@ -110,8 +110,13 @@ def _patch_tool(
         return f"/usr/bin/{name}" if name in present else None
 
     def fake_run(argv: list[str], **_kw: object) -> _FakeProc:
-        # argv[0] is the resolved tool path `/usr/bin/<name>`; key on the name.
+        # argv[0] is the resolved tool path `/usr/bin/<name>`; key on the name. A git
+        # invocation reaches here too now that the unshipped-path probe goes through
+        # the hardened _git_run helper, which decodes BYTES output (HD4ANIV5): git
+        # gets an empty byte stdout unless a test maps one, never a str.
         name = Path(argv[0]).name
+        if name == "git":
+            return run_result.get(name, _FakeProc(0, stdout=b""))
         return run_result.get(name, _FakeProc(0))
 
     monkeypatch.setattr(cpv_ci_preflight.shutil, "which", fake_which)
@@ -403,6 +408,10 @@ def test_bandit_enabled_clean_passes(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     def fake_run(argv: list[str], **_kw: object) -> _FakeProc:
         captured.append(argv)
+        # git reaches this fake too (the unshipped-path probe through _git_run, which
+        # decodes BYTES): an empty byte stdout keeps the real decode path exercised.
+        if Path(argv[0]).name == "git":
+            return _FakeProc(0, stdout=b"")
         return _FakeProc(0)
 
     monkeypatch.setattr(cpv_ci_preflight.shutil, "which", fake_which)

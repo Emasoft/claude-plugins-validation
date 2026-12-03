@@ -888,15 +888,15 @@ def _tracked_snapshot(root: Path) -> Iterator[Path | None]:
     on disk (deleted, not yet committed) and directories (gitlinks / submodules) are skipped.
     """
     try:
-        proc = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "-z", "--cached"],
-            capture_output=True,
-            text=True,
-            errors="surrogateescape",
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        from cpv_validation_common import _git_run  # noqa: PLC0415
+
+        # WHY the hardened helper (TRDD-HD4ANIV5): the target tree can carry its own
+        # .git whose config turns a plain git call into code execution. It returns
+        # BYTES; -z output is NUL-separated, so decode without touching the separators.
+        proc = _git_run(str(root), "ls-files", "-z", "--cached", timeout=60)
+    except ImportError:
+        proc = None
+    if proc is None:
         yield None
         return
     if proc.returncode != 0:
@@ -904,7 +904,7 @@ def _tracked_snapshot(root: Path) -> Iterator[Path | None]:
         return
     with tempfile.TemporaryDirectory(prefix="cpv-preflight-tracked-") as tmp:
         dest_root = Path(tmp)
-        for rel in proc.stdout.split("\0"):
+        for rel in proc.stdout.decode("utf-8", "surrogateescape").split("\0"):
             if not rel:
                 continue
             src = root / rel
