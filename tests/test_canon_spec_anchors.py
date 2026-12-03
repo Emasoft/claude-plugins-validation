@@ -5,14 +5,19 @@ merge that moves code cannot invalidate it. A rename or a deletion still can,
 and a stale anchor is worse than a stale line number: it looks stable. The
 module resolves to exactly one `scripts/**.py` file by path (a dotted ref such
 as `cpvppc.verify` is a path, a bare stem such as `publish` is a file name), and
-every inner span must appear in that module source. Inner spans are matched by
-word, not by AST: the publish stages the spec anchors (`stage_commit_and_push`)
-are GENERATED text inside `gen_publish_py`, so they exist only as string
-content of the generator, never as module-level symbols.
+every inner span must appear in that module source. SCORE: when the first inner
+span names a module-level symbol, the remaining spans are searched only inside
+that symbol's AST segment -- so `publish` (`stage_commit_tag_push`, `git push
+--atomic`) fails if the push moves out of its stage, instead of passing on a
+stray mention elsewhere in the file. When it names no module-level symbol (the
+publish stages are GENERATED text inside the `gen_publish_py` template string),
+the search falls back to the whole module source, matched by word: there the
+check proves the NAME survives, not that the symbol resolves.
 """
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -62,6 +67,25 @@ def test_every_generator_anchor_resolves_to_one_script_module() -> None:
     assert not missing, f"anchors name modules no single script file matches: {missing}"
 
 
+def _symbol_segment(source: str, name: str) -> str | None:
+    """The source of the FIRST module-level function/class/assignment called `name`."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    for node in tree.body:
+        names: list[str] = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names = [node.target.id]
+        if name in names:
+            return ast.get_source_segment(source, node)
+    return None
+
+
 def test_every_inner_span_appears_in_its_anchor_module() -> None:
     bad = []
     for ref, inner in _anchors():
@@ -69,9 +93,15 @@ def test_every_inner_span_appears_in_its_anchor_module() -> None:
         if path is None:
             continue
         source = path.read_text(encoding="utf-8", errors="ignore")
-        for span in inner:
+        scope = source
+        spans = list(inner)
+        if spans:
+            segment = _symbol_segment(source, spans[0])
+            if segment is not None:
+                scope, spans = segment, spans[1:]
+        for span in spans:
             words = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", span)
-            if not all(re.search(rf"\b{re.escape(w)}\b", source) for w in words):
+            if not all(re.search(rf"\b{re.escape(w)}\b", scope) for w in words):
                 bad.append((ref, span, str(path)))
     assert not bad, f"inner spans not found in their anchor module: {bad}"
 
