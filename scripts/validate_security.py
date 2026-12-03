@@ -1621,8 +1621,11 @@ _DEV_SCRATCH_DIR_PARTS = (
     # NOT "/reports/": it is git-TRACKED (final sanitized reports), so exempting it would
     # hide findings in shipped content (scan-evasion). An untracked gitignored reports/
     # is still dropped by _external_finding_is_gitignored.
-    *_TRDD_LIFECYCLE_DIR_PARTS,
-    *_DESIGN_DOC_DIR_PARTS,  # #271(c): PRRD + specs, same never-loaded corpus
+    # The design corpus (_TRDD_LIFECYCLE_DIR_PARTS, _DESIGN_DOC_DIR_PARTS) is NOT exempted here
+    # (TRDD-YXQGLDVG, #298): a tracked design card SHIPS, so a folder name must not exempt it from
+    # the scan. Untracked gitignored cards are still dropped by the shipped-surface check
+    # (gitignored AND untracked); on a non-git tree every design file is scanned (the shipped-surface
+    # check is disabled there, though _SKIP_IF_UNSHIPPED_DIRS still name-skips its own depth-1 dirs).
     # v2.45 FP3 — Claude Code chat history exports (raw transcripts,
     # gitignored, never executed) and anthropic_dev/ (vendored Anthropic
     # docs / env-var references downloaded for development reference,
@@ -1641,10 +1644,10 @@ _DEV_SCRATCH_DIR_PARTS = (
 
 
 def _is_dev_scratch_path(plugin_rel: str) -> bool:
-    """True for files inside a gitignored dev-scratch / design-spec dir AT THE PLUGIN ROOT.
+    """True for files inside a gitignored dev-scratch dir AT THE PLUGIN ROOT.
 
-    These dirs (docs_dev/, scripts_dev/, the design/ TRDD lifecycle zones, …)
-    are NEVER shipped — they're listed in _plugin_compute_hashes.py's
+    These dirs (docs_dev/, scripts_dev/, reports_dev/, …) are NEVER shipped
+    — they're listed in _plugin_compute_hashes.py's
     `skip_dirs` so they have no manifest entry. They're also documentation by
     example: audit reports in docs_dev/ legitimately quote secret-pattern
     fixtures, and TRDDs describe wire formats that include pattern strings.
@@ -1652,8 +1655,16 @@ def _is_dev_scratch_path(plugin_rel: str) -> bool:
     they can't reach a runtime code path because they're not imported and not
     loaded by Claude Code.
 
-    All FOUR lifecycle zones qualify, not just tasks/ — see
-    `_TRDD_LIFECYCLE_DIR_PARTS`. This function is what governs IN-PROCESS
+    The design corpus is NOT one of them any more (TRDD-YXQGLDVG, #298): a
+    design card is git-TRACKED and SHIPS, so its folder name must not exempt
+    it. `_TRDD_LIFECYCLE_DIR_PARTS` still feeds the `trdd-` filename checks
+    (`_is_self_scan_eligible`, `is_security_fix_reference`) and
+    `_DESIGN_DOC_DIR_PARTS` keeps its own meaning; neither feeds this
+    predicate. Untracked gitignored cards are still dropped by the
+    shipped-surface check (gitignored AND untracked); on a non-git tree
+    every design file is scanned.
+
+    This function is what governs IN-PROCESS
     skillaudit findings (via `validate_plugin._run_skillaudit_native`), not
     only external-scanner output, which is why keying on one zone was
     observable as a plugin flipping red purely by archiving a card (#184).
