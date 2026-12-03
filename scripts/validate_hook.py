@@ -2801,6 +2801,9 @@ def _hook_mirror_run(
                 return None
             if not any(row.code == "timed-out" for row in result.rows):
                 break
+        if result is None:
+            # WHY: a SandboxError on both attempts returns None above; never dereference it.
+            return None
         for row in result.rows:
             _hook_sandbox_row(report, row)
         if any(row.code == "timed-out" for row in result.rows):
