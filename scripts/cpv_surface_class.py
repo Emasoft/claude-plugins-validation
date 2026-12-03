@@ -146,6 +146,13 @@ def is_documentation_only_path(file_path: str) -> bool:
     basename = norm.split("/")[-1]
     if basename in INSTRUCTION_LOADABLE_BASENAMES:
         return False
+    # WHY design/ is never doc-only by folder name (TRDD-YXQGLDVG, #298): the design
+    # corpus is git-TRACKED and ships in the archive Claude Code installs, so a
+    # folder name must not exempt it. design/specs/x.md once matched the "specs/"
+    # prefix and was silently skipped while design/requirements/x.md fired -- the
+    # same shipped surface decided by a parent folder name.
+    if norm == "design" or norm.startswith("design/"):
+        return basename in DOC_ONLY_BASENAMES
     if basename in DOC_ONLY_BASENAMES:
         return True
     return any(norm.startswith(p) or ("/" + p) in ("/" + norm) for p in DOC_ONLY_DIR_PREFIXES)

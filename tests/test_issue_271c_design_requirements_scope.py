@@ -38,14 +38,14 @@ def _scan(tmp_path: Path, rel: str) -> list[str]:
 
 
 @pytest.mark.parametrize("zone", ["requirements", "specs"])
-def test_design_corpus_zone_does_not_fire(tmp_path: Path, zone: str) -> None:
-    """The line in design/requirements/ or design/specs/ does not fire INDIRECT_PROMPT_INJECT."""
-    assert _scan(tmp_path, f"design/{zone}/x.md") == []
+def test_design_corpus_zone_FIRES_because_it_ships(tmp_path: Path, zone: str) -> None:
+    """Reversed by TRDD-YXQGLDVG: design/{requirements,specs}/ ships, so the line fires."""
+    assert _scan(tmp_path, f"design/{zone}/x.md") == [f"design/{zone}/x.md"]
 
 
-def test_control_tasks_zone_does_not_fire(tmp_path: Path) -> None:
-    """Control: design/tasks/ (the pre-existing exclusion) stays silent on the same line."""
-    assert _scan(tmp_path, "design/tasks/x.md") == []
+def test_control_tasks_zone_also_fires(tmp_path: Path) -> None:
+    """Control: design/tasks/ is the same shipped corpus and fires the same way."""
+    assert _scan(tmp_path, "design/tasks/x.md") == ["design/tasks/x.md"]
 
 
 def test_control_skill_md_still_fires(tmp_path: Path) -> None:
