@@ -197,7 +197,15 @@ class TestSurface2LintSubcommand:
         # main() routes through lint_repo -> lint_python; mock the seam so no
         # real ruff is needed and only python is "detected".
         with patch("cpv_lint_engine._resolve", side_effect=_ruff_present):
-            with patch("cpv_lint_sandbox.run_tool", side_effect=_make_run(FakeResult(1, ruff_stdout, ""))):
+            # Two queued results: the scanner runs a ruff --version probe in the
+            # sandbox BEFORE the lint itself (the version feeds the cache key).
+            # One result made _make_run's empty-queue fallback answer the real
+            # lint with rc=0, so rc came back 0. Mirrors the clean-repo test
+            # below, which already queues two.
+            with patch(
+                "cpv_lint_sandbox.run_tool",
+                side_effect=_make_run(FakeResult(0, "ruff 0.0.0", ""), FakeResult(1, ruff_stdout, "")),
+            ):
                 rc = main([str(tmp_path)])
 
         out = capsys.readouterr().out
