@@ -1162,19 +1162,22 @@ def lint_javascript(
     #
     # Deliberately NARROWER than lint_markdown's blanket `"fixtures" not in
     # f.parts`: a plugin under validation may legitimately ship `fixtures/*.js`
-    # as real code (the markdown exclusion is style-tier on its own tree), and
-    # silently unlinting shipped code would be a scope widening, not a fix.
-    # Scope correction only — the security scanners still walk the full tree.
-    _fx_root = repo_root.resolve()
-    _test_fixtures = _fx_root / "tests" / "fixtures"
+    # as real code, and silently unlinting shipped code would be a scope
+    # widening, not a fix. The security scanners still walk the full tree —
+    # only this style-tier phase rebinds its own list.
+    #
+    # The `tests` pre-check keeps the common fixture-free run free of a resolve()
+    # syscall per file: only a file already under a `tests` segment is resolved.
+    if any("tests" in p.parts for p in files):
+        _prefix = (repo_root.resolve() / "tests" / "fixtures").parts
 
-    def _is_test_fixture(p: Path) -> bool:
-        try:
-            p.resolve().relative_to(_test_fixtures)
-        except (ValueError, OSError):
-            return False
-        return True
+        def _is_test_fixture(p: Path) -> bool:
+            try:
+                return p.resolve().parts[: len(_prefix)] == _prefix
+            except OSError:
+                return False
 
+        files = [f for f in files if not _is_test_fixture(f)]
     files = [f for f in files if not _is_test_fixture(f)]
     if not files:
         return True
