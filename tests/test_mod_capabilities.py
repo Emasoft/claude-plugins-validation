@@ -21,6 +21,7 @@ from cpv_mod_capabilities import (  # noqa: E402
     RULE_ENV_LOADER,
     RULE_GATE_OPEN,
     RULE_INVENTORY,
+    RULE_SCAN_INCOMPLETE,
     Finding,
     scan_mod_capabilities,
 )
@@ -340,24 +341,26 @@ def test_oversized_module_is_one_info(tmp_path: Path) -> None:
     assert "larger than 2 MiB" in findings[0].message
 
 
-def test_non_utf8_module_is_one_info(tmp_path: Path) -> None:
-    """Invalid UTF-8 is one INFO, no exception."""
+def test_non_utf8_module_is_one_major(tmp_path: Path) -> None:
+    """Invalid UTF-8 is one MAJOR (MOD-CAP-SCAN-INCOMPLETE), no exception."""
     module = tmp_path / "hooks" / "register.js"
     module.parent.mkdir(parents=True)
     module.write_bytes(b"export function register(on) {} // \xff\xfe\n")
     findings = scan_mod_capabilities(module, tmp_path)
     assert len(findings) == 1
+    assert findings[0].severity == "major"
     assert "not valid UTF-8" in findings[0].message
 
 
 @pytest.mark.parametrize(
     "src", ['export function register(on) { $.env.set("PATH", "x"', 'const s = "unterminated\n', "{{{"]
 )
-def test_unlexable_module_is_one_info_never_major(tmp_path: Path, src: str) -> None:
-    """Whatever the lexer rejects is could not decide, never a MAJOR and never an exception."""
+def test_unlexable_module_is_one_major_never_info(tmp_path: Path, src: str) -> None:
+    """Whatever the lexer rejects is could not decide: a MAJOR, never an INFO and never an exception."""
     findings = scan(tmp_path, src)
     assert len(findings) == 1
-    assert findings[0].severity == "info"
+    assert findings[0].severity == "major"
+    assert findings[0].rule == RULE_SCAN_INCOMPLETE
     assert "could not decide" in findings[0].message
 
 

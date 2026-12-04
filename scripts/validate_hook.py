@@ -1299,6 +1299,14 @@ def validate_modules_entry(data: dict[str, Any], plugin_root: Path | None, repor
                             f"mods hooks module not found: {entry} "
                             f"('modules[{i}]' referenced module does not exist)"
                         )
+                    elif not resolved.is_file():
+                        # TRDD-XU8AWPBX: a directory (or other non-regular file)
+                        # with an allowed suffix is NOT "missing" and was
+                        # silently accepted; a required module must be a file.
+                        report.major(
+                            f"mods hooks module is not a regular file: {entry} "
+                            f"('modules[{i}]' resolves to a non-file)"
+                        )
 
 
 def _register_finding_message(entry: str, verdict: RegisterVerdict) -> str:
