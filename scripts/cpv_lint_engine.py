@@ -1153,15 +1153,29 @@ def lint_javascript(
     .ts/.tsx/.mts/.cts go to oxlint from PATH only, never through the npx/bunx fallback (TRDD-OR8RSZOW); when
     oxlint is absent a row says TypeScript was not linted. CPV ships no TypeScript parser.
     """
-    # Issue #176 precedent: test fixtures (e.g. tests/fixtures/mods_native_parity/...)
-    # are deliberately malformed test data, not shipped plugin code. The mypy
-    # (`--exclude ...|tests/fixtures`) and markdown-style linters already drop any
-    # path with a `fixtures` segment; eslint did not, so 88 no-unused-vars findings
-    # came from fixtures alone. Correct the RULE here rather than dropping a match:
-    # fixtures are out of scope for the lint phase. This is a scope correction, not a
-    # suppression — the same file list still feeds every other phase (security scan
-    # included), which retains its own path policy.
-    files = [f for f in files if "fixtures" not in f.parts]
+    # Issue #176 precedent: fixtures under `tests/fixtures/` are deliberately
+    # malformed test DATA, not shipped plugin code — the same scope the mypy
+    # exclusion names (`--exclude ...|tests/fixtures`). eslint had no such
+    # exclusion, so the 5.33.0 gate reported 88 no-unused-vars plus 1 no-undef
+    # from `tests/fixtures/mods_native_parity/` alone. Correct the RULE here:
+    # test fixtures are out of scope for the JS/TS lint phase.
+    #
+    # Deliberately NARROWER than lint_markdown's blanket `"fixtures" not in
+    # f.parts`: a plugin under validation may legitimately ship `fixtures/*.js`
+    # as real code (the markdown exclusion is style-tier on its own tree), and
+    # silently unlinting shipped code would be a scope widening, not a fix.
+    # Scope correction only — the security scanners still walk the full tree.
+    _fx_root = repo_root.resolve()
+    _test_fixtures = _fx_root / "tests" / "fixtures"
+
+    def _is_test_fixture(p: Path) -> bool:
+        try:
+            p.resolve().relative_to(_test_fixtures)
+        except (ValueError, OSError):
+            return False
+        return True
+
+    files = [f for f in files if not _is_test_fixture(f)]
     if not files:
         return True
 
