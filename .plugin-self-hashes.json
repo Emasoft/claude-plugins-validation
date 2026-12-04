@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-04T23:27:48+00:00",
+  "computed_at": "2026-12-04T23:32:00+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -328,7 +328,7 @@
     "scripts/cpv_lint_configs/cpv-stylelint.json": "sha256:f1b508d9975c573a791175fe5a461834ad18d41186cfa245fdeea48c5faf231f",
     "scripts/cpv_lint_configs/cpv-yamllint.yaml": "sha256:cfbf84458704d4b1720f3f84844fc8f7e569c76dcde8c007d10868697044412a",
     "scripts/cpv_lint_configs/rustfmt.toml": "sha256:37b2ef916f656a6cce10c46ec7966fb9b808d33e06834e385ef114f9183e7621",
-    "scripts/cpv_lint_engine.py": "sha256:a3ba4eb5379954113f5997b5d18631c0b81bd27188e1c43c5888cf05e9bcc300",
+    "scripts/cpv_lint_engine.py": "sha256:a2213219afa7b3ae80ba0505d29c122ee009bd63cf282b8f278098c2ea046971",
     "scripts/cpv_lint_sandbox.py": "sha256:855237467726dd127324c87343b086c65b309261f08af36585df38c753014c81",
     "scripts/cpv_management_common.py": "sha256:a7af09a1e36af921af7664b4a9e2e136f8bc921effe60781dd3938f3539a54fe",
     "scripts/cpv_marketplace_input.py": "sha256:3151eaec0805383277ca0a29158e506a575d898dc71bbf0a64cd0f519eebfb52",
@@ -1821,7 +1821,7 @@
     "tests/test_issue_101_audit_consent_sentinel.py": "sha256:f30210648cd81d8cf186fa39bd8b87cbc166762791827c17d9e620c8da786f85",
     "tests/test_issue_102_jwt_vuln_doc.py": "sha256:575b64f39315cde385fe6959702b8d4f996741cb3dc82b482beebe9e580b6f48",
     "tests/test_issue_105_html_cdn_supply_chain.py": "sha256:b659295f7f30b8b76b77560e12998d1f4a258037d3b97f050d6a7713ceb65f1e",
-    "tests/test_issue_108_ruff_finding_detail.py": "sha256:51278b4844179da4f9d4d5dff85822636aa363a1adc3215076b2900f6a612469",
+    "tests/test_issue_108_ruff_finding_detail.py": "sha256:7b35068329eb8f6270c82ac64f45e48769bd0cef4ed556a5aded3794507b86fc",
     "tests/test_issue_116_workflow_build_artifact.py": "sha256:c74b1d44883dbe062fb2006bd1128f7f082a99f9497179cc33cb52e1be489483",
     "tests/test_issue_117_rust_release_binaries.py": "sha256:1f96940ea5708d21c61d008630db3509af31234eb44c755e8295e0ef3ee947a6",
     "tests/test_issue_119_pkg_repo_url.py": "sha256:88e10f44c0fbd5588134d6da13a3b1c8e7ee0a1ada9964698c3f11982c43031c",
