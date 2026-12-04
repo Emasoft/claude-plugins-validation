@@ -2857,6 +2857,7 @@ def _run_skillaudit_native(plugin_root: Path, report: ValidationReport) -> None:
     # scanner is still mandatory; just slightly noisier on CPV self-scan).
     try:
         from validate_security import (  # noqa: PLC0415
+            _normalize_to_relpath,
             _set_cpv_self_scan,
             cpv_self_scan_skip,
             cpv_self_scan_skip_line,
@@ -2910,26 +2911,46 @@ def _run_skillaudit_native(plugin_root: Path, report: ValidationReport) -> None:
 
             gitignore_check = _is_gitignored
 
-        judge = make_path_judge(plugin_root)  # TRDD-N4GLZXZ6 (#259)
-
+        # TRDD-N4GLZXZ6 (#270): the segment filters below route through the
+        # judge, the one ladder validate_security uses for every other chain,
+        # so a future change to it cannot miss this chain.
+        judge = make_path_judge(plugin_root)
         def _should_skip(file_path: str, line: int | None) -> bool:
             if not file_path:
                 return False
+            # R2 round 4 (A4): skillaudit falls back to an ABSOLUTE path for a
+            # file it could not relativise, so normalise first — the segment
+            # predicates below must see the PLUGIN-RELATIVE path, or the
+            # directories above the plugin root decide. A path outside the
+            # root is never skipped (reported at intrinsic severity).
+            rel = _normalize_to_relpath(file_path, plugin_root)
+            if rel is None:
+                return False
             if cpv_self_scan_skip(file_path):
                 return True
-            # TRDD-N4GLZXZ6 (#259): judged on the plugin-relative path; folders above
-            # the plugin root never exempt its findings.
-            if judge.exempt(file_path):
+            # TRDD-N4GLZXZ6 (#270): vendored / dev-scratch / test-file verdicts
+            # come from the shared judge, never from the raw predicates here.
+            if judge.exempt(rel):
                 return True
             # v2.99.1 — gitignored content during self-scan only.
-            if gitignore_check is not None and gitignore_check(file_path):
+            if gitignore_check is not None and gitignore_check(rel):
                 return True
             if isinstance(line, int) and line > 0:
                 try:
-                    fpath = Path(file_path)
-                    if not fpath.is_absolute():
-                        fpath = plugin_root / fpath
-                    if fpath.is_file() and fpath.stat().st_size < 2_000_000:
+                    fpath = plugin_root / rel
+                    # R2 round 4b: `plugin_root / rel` FOLLOWS a symlink, so
+                    # an in-root link to a file OUTSIDE the plugin would let
+                    # content the plugin does not own (an FP-corpus marker, a
+                    # self-scan pattern line) decide whether this in-root
+                    # finding is dropped. Run the content checks only when
+                    # the read target resolves inside the root; otherwise the
+                    # finding is kept.
+                    try:
+                        fpath.resolve().relative_to(plugin_root.resolve())
+                        read_inside_root = True
+                    except (ValueError, RuntimeError):
+                        read_inside_root = False
+                    if read_inside_root and fpath.is_file() and fpath.stat().st_size < 2_000_000:
                         # errors="replace" (not "ignore"): the body is consumed
                         # by line-anchored matchers (cpv_self_scan_skip_line uses
                         # the reported line number). "ignore" DROPS undecodable
@@ -2937,9 +2958,9 @@ def _run_skillaudit_native(plugin_root: Path, report: ValidationReport) -> None:
                         # "replace" substitutes U+FFFD and preserves line/offset
                         # alignment so the line lookup stays accurate.
                         body = fpath.read_text(encoding="utf-8", errors="replace")
-                        if cpv_self_scan_skip_line(file_path, body, int(line)):
+                        if cpv_self_scan_skip_line(rel, body, int(line)):
                             return True
-                        if judge.is_fp_corpus(file_path, body):
+                        if judge.is_fp_corpus(rel, body):
                             return True
                 except OSError:
                     pass

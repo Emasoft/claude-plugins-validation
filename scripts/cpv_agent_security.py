@@ -329,8 +329,8 @@ class AgentSecurityResult:
 # ---------------------------------------------------------------------------
 
 
-def _resolve_should_skip() -> Callable[[str, int | None], bool]:
-    """The suppression predicate, imported from its ONE definition.
+def _resolve_should_skip() -> Callable[[Path], Callable[[str, int | None], bool]]:
+    """The suppression-predicate FACTORY, imported from its ONE definition.
 
     Deferred import: ``validate_security`` is a large module and this keeps
     ``cpv_agent_security`` cheap to import (the closure resolver and the tests
@@ -339,10 +339,14 @@ def _resolve_should_skip() -> Callable[[str, int | None], bool]:
     dev-scratch, test, fp-corpus, per-line pattern-source) has exactly one
     definition, so the plugin scan and the agent scan can never disagree about
     whether a given file:line is a finding.
-    """
-    from validate_security import skillaudit_should_skip  # noqa: PLC0415
 
-    return skillaudit_should_skip
+    R2 round 4 (A2): it is a factory over the plugin root because each closure
+    group is reported relative to ITS OWN root; the caller builds one predicate
+    per group so the segment checks and the disk reads use that root.
+    """
+    from validate_security import make_skillaudit_should_skip  # noqa: PLC0415
+
+    return make_skillaudit_should_skip
 
 
 @contextmanager
@@ -703,7 +707,7 @@ def _scan_agent_inner(
     agent_path = _safe_resolve(agent_path)
     closure = resolve_agent_closure(agent_path, roots=roots, max_depth=max_depth)
     skill_roots = [Path(r) for r in closure.skill_roots]
-    should_skip = _resolve_should_skip()
+    make_should_skip = _resolve_should_skip()
 
     report = ValidationReport()
 
@@ -760,6 +764,9 @@ def _scan_agent_inner(
 
     # --- the gating pass ------------------------------------------------------
     for root, files, _dropped in gating_groups:
+        # One predicate per owning root (R2 round 4, A2): findings are relative
+        # to THIS root, so the segment checks and disk reads must use it.
+        should_skip = make_should_skip(root)
         scan = run_skillaudit_scan_files(root, files)
         if not scan.invoked:
             # A missing rule catalog is a CPV PACKAGING defect, not an opt-out.
@@ -792,6 +799,7 @@ def _scan_agent_inner(
 
     # --- the unreachable pass (reported, never gating) ------------------------
     for root, files, _dropped in unreachable_groups:
+        should_skip = make_should_skip(root)  # per owning root, as above
         scan = run_skillaudit_scan_files(root, files)
         if not scan.invoked:  # pragma: no cover — the gating pass proved it loads
             continue

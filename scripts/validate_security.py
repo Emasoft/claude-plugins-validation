@@ -1973,20 +1973,43 @@ def _normalize_to_relpath(file_path: str, plugin_root: Path) -> str | None:
     relative to plugin_root, using forward slashes.
 
     Returns None if file_path resolves outside plugin_root — such files
-    can never be self-scan candidates.
+    can never be self-scan candidates, and every caller treats None as
+    "never skip / report at intrinsic severity".
     """
     try:
         p = Path(file_path)
         if p.is_absolute():
+            # R2 round 4b: resolve only the PARENT, never the final component.
+            # `p.resolve()` followed a final-component symlink, so an absolute
+            # `<root>/skills/evil.md -> ../tests/payload.md` (the shape
+            # trufflehog/semgrep/tirith/cc-audit and the skillaudit fallback
+            # report) came back as `tests/payload.md` and the `tests/`
+            # predicate dropped it. Claude Code dereferences internal symlinks
+            # on install, so the shipped `skills/evil.md` carries the payload
+            # and must be judged by its OWN path — same fix as the #227
+            # GitignoreFilter prefix canonicalisation. A trailing `..` has no
+            # name of its own to keep, so that case resolves whole.
+            anchored = p.resolve() if p.name in ("", "..") else p.parent.resolve() / p.name
             try:
-                rel = p.resolve().relative_to(plugin_root.resolve())
+                rel = anchored.relative_to(plugin_root.resolve())
             except ValueError:
                 return None  # Outside plugin_root.
             return str(rel).replace("\\", "/")
-    except (OSError, ValueError):
+    # A symlink loop makes resolve() raise RuntimeError on 3.12; returning None keeps the finding, never drops it.
+    except (OSError, ValueError, RuntimeError):
         return None
-    # Relative path — strip leading slash if any.
-    return file_path.replace("\\", "/").lstrip("/")
+    # TRDD-FHBHTZMD (R2 round 4, A7): a RELATIVE input used to be returned
+    # as-is, so a scanner-reported `../x/tests/y` counted as in-root and its
+    # `tests/` segment let the segment predicates DROP a finding that lives
+    # outside the plugin. Reject a `..` escape LEXICALLY. Deliberately NOT
+    # `resolve()`: the reported path is what ships (Claude Code dereferences
+    # internal symlinks on install), so an in-root symlink must be judged by
+    # its own path — resolving `skills/evil.md -> ../tests/payload.md` to its
+    # target would hand the `tests/` predicate a way to drop the finding.
+    norm = posixpath.normpath(file_path.replace("\\", "/").lstrip("/"))
+    if norm == ".." or norm.startswith("../"):
+        return None
+    return norm
 
 
 def _is_self_scan_eligible(file_path: str) -> bool:
@@ -7140,6 +7163,10 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     """
     # Resolve the launch prefix: persistent binary (faster) > npx (slower).
     persistent = shutil.which("cc-audit")
+    # TRDD-N4GLZXZ6 (#270): the segment filters below route through the judge,
+    # the same predicate PathJudge.exempt/is_fp_corpus give the other scanner
+    # chains, so a later change to that ladder cannot miss this chain.
+    judge = make_path_judge(plugin_path)
     npx_path = shutil.which("npx")
     if persistent:
         launcher: list[str] = ["cc-audit"]
@@ -7320,16 +7347,19 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                     fpath = Path(str(file_ref))
                     if fpath.is_file() and fpath.stat().st_size < 2_000_000:
                         body = fpath.read_text(encoding="utf-8", errors="ignore")
-                        if cpv_self_scan_skip_line(str(file_ref), body, int(line)):
+                        # R2 round 4 (A1): the plugin-relative `rel`, not the
+                        # absolute `file_ref` — the path-shaped branch of the
+                        # helper must not see the directories above the root.
+                        if cpv_self_scan_skip_line(rel, body, int(line)):
                             continue
                 except OSError:
                     pass
 
             # v2.43 — drop findings inside vendored / cached / build dirs.
-            if file_ref and _is_vendored_dep_path(rel):
+            # v2.43/v2.44 — drop findings the judge places inside vendored /
+            # cached / build dirs or gitignored dev-scratch dirs (TRDD-N4GLZXZ6).
+            if file_ref and judge.exempt(rel):
                 continue
-            # v2.44 — drop findings inside gitignored dev-scratch dirs.
-            if file_ref and _is_dev_scratch_path(rel):
                 continue
             # Issue #67 — drop findings inside ANY path the plugin's own
             # .gitignore excludes (generalises the hardcoded dev-scratch list
@@ -7346,7 +7376,8 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             # `check_phase1_supply_chain_rules`, RC-21 / RC-65 in their
             # respective phase scanners) already early-exit on
             # `_is_test_file_path`; this brings cc-audit in line.
-            if file_ref and _is_test_file_path(rel):
+            if file_ref and judge.exempt(rel):
+                continue
                 continue
             # v2.48 P-3 — drop findings on rule-corpus markdown.
             # `is_fp_corpus_markdown` requires both directory shape AND
@@ -7357,7 +7388,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                     fpath = Path(str(file_ref))
                     if fpath.is_file() and fpath.stat().st_size < 2_000_000:
                         body = fpath.read_text(encoding="utf-8", errors="ignore")
-                        if is_fp_corpus_markdown(rel, body):
+                        if judge.is_fp_corpus(rel, body):
                             continue
                 except OSError:
                     pass
@@ -7549,6 +7580,9 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         return 0
 
     prefix, mode = runner
+    # TRDD-N4GLZXZ6 (#270): the finding filters below share PathJudge with
+    # every other scanner chain, so one ladder decides a path for all of them.
+    judge = make_path_judge(plugin_path)
 
     # Identity probe BEFORE trusting the scan output (TRDD-DLMX817H, defense in
     # depth). The name is shared with an unrelated PyPI "tirith" package (a WAMP
@@ -7842,13 +7876,10 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
             f_abs = str(plugin_path / rel)
             if _is_always_skip_basename(rel):
                 continue
-            if cpv_self_scan_skip(f_abs):
+            # TRDD-N4GLZXZ6 (#270): the segment filters route through the judge,
+            # so this chain cannot drift from the one ladder the others use.
+            if judge.exempt(rel):
                 continue
-            if _is_vendored_dep_path(rel):
-                continue
-            if _is_dev_scratch_path(rel):
-                continue
-            if _is_test_file_path(rel):
                 continue
             # Issue #67 — drop findings inside ANY gitignored path (generalises
             # the hardcoded dev-scratch list above to the actual .gitignore).
@@ -7864,7 +7895,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
                             continue
                         # FP-corpus markdown skip (file-level, requires
                         # both directory shape AND in-file marker).
-                        if is_fp_corpus_markdown(rel, body):
+                        if judge.is_fp_corpus(rel, body):
                             continue
                 except OSError:
                     pass
@@ -8767,8 +8798,6 @@ def make_path_judge(plugin_root: Path | None) -> PathJudge:
     return PathJudge(roots=roots)
 
 
-# Shared: a root-less judge holds no per-plugin state; skillaudit_should_skip runs per finding.
-_RELATIVE_ONLY_JUDGE = make_path_judge(None)
 
 
 def _rc76_is_source_code_file(rel_path: str) -> bool:
@@ -10757,41 +10786,74 @@ def check_ai_triage(
     return triage_findings
 
 
-def skillaudit_should_skip(file_path: str, line: int | None) -> bool:
-    """Apply CPV's full self-scan filter chain to one skillaudit finding.
+def make_skillaudit_should_skip(plugin_root: Path) -> "Callable[[str, int | None], bool]":
+    """Build CPV's full self-scan filter chain for skillaudit findings under
+    ``plugin_root``.
 
-    Mirrors ``_cisco_should_skip`` so that when CPV scans itself the skillaudit
-    pass doesn't surface CPV's own rule catalogs, regex sources, fixture
-    markdown, or test files as findings.
+    Mirrors ``make_cisco_should_skip`` so that when CPV scans itself the
+    skillaudit pass doesn't surface CPV's own rule catalogs, regex sources,
+    fixture markdown, or test files as findings.
 
     MODULE-LEVEL, not a closure inside ``validate_security``, because the
     single-agent scan (``cpv_agent_security``, spec §4) must honour the SAME
     chain over its closure file set. Two copies would drift, and a drifted
     suppression chain makes the two entry points disagree about whether the
     identical file is a finding.
+
+    R2 round 4 (A2/A3): a FACTORY over the plugin root, like the Cisco and
+    Snyk predicates. The old root-less predicate fed the raw reported path to
+    the segment predicates (skillaudit falls back to an ABSOLUTE path when a
+    file is not under its root, so the directories ABOVE the plugin decided)
+    and read the file for the line-level checks relative to the process CWD,
+    so a same-named file in the CWD could decide the skip. ``cpv_agent_security``
+    builds one predicate per owning root.
     """
-    if not file_path:
+
+    # TRDD-N4GLZXZ6: the segment verdicts come from the shared PathJudge, so
+    # this chain and every other scanner chain cannot drift apart.
+    judge = make_path_judge(plugin_root)
+    def _skip_skillaudit_finding(file_path: str, line: int | None) -> bool:
+        if not file_path:
+            return False
+        # Segment predicates see the PLUGIN-RELATIVE path; a path outside the
+        # root is never skipped (reported at intrinsic severity).
+        rel = _normalize_to_relpath(file_path, plugin_root)
+        if rel is None:
+            return False
+        # Absolute ref: `cpv_self_scan_skip` normalises against the ARMED
+        # self-scan root, which in `cpv_agent_security` can differ from this
+        # group's root — a bare `rel` would be looked up under the wrong root.
+        if cpv_self_scan_skip(str(plugin_root / rel)):
+            return True
+        if judge.exempt(rel):
+            return True
+            return True
+        if isinstance(line, int) and line > 0:
+            try:
+                # Read the PLUGIN's file, never a CWD-relative one (A3).
+                fpath = plugin_root / rel
+                # R2 round 4b: `plugin_root / rel` FOLLOWS a symlink, so an
+                # in-root link to a file OUTSIDE the plugin would let content
+                # the plugin does not own (an FP-corpus marker, a self-scan
+                # pattern line) decide whether this in-root finding is
+                # dropped. Run the content checks only when the read target
+                # resolves inside the root; otherwise the finding is kept.
+                try:
+                    fpath.resolve().relative_to(plugin_root.resolve())
+                    read_inside_root = True
+                except (ValueError, RuntimeError):
+                    read_inside_root = False
+                if read_inside_root and fpath.is_file() and fpath.stat().st_size < 2_000_000:
+                    body = fpath.read_text(encoding="utf-8", errors="ignore")
+                    if cpv_self_scan_skip_line(rel, body, int(line)):
+                        return True
+                    if judge.is_fp_corpus(rel, body):
+                        return True
+            except OSError:
+                pass
         return False
-    if cpv_self_scan_skip(file_path):
-        return True
-    # TRDD-N4GLZXZ6 (#259): this entry point receives plugin-relative paths, so judge
-    # them relative; an absolute path gets no path exemption (folders above the
-    # plugin must never drop its findings).
-    judge = _RELATIVE_ONLY_JUDGE
-    if judge.exempt(file_path):
-        return True
-    if isinstance(line, int) and line > 0:
-        try:
-            fpath = Path(file_path)
-            if fpath.is_file() and fpath.stat().st_size < 2_000_000:
-                body = fpath.read_text(encoding="utf-8", errors="ignore")
-                if cpv_self_scan_skip_line(file_path, body, int(line)):
-                    return True
-                if judge.is_fp_corpus(file_path, body):
-                    return True
-        except OSError:
-            pass
-    return False
+
+    return _skip_skillaudit_finding
 
 
 def validate_security(
@@ -11599,7 +11661,9 @@ def validate_security(
         skillaudit_result,
         plugin_path,
         report,
-        should_skip=skillaudit_should_skip,
+        # R2 round 4 (A2/A3): root-aware predicate — segment checks see the
+        # plugin-relative path and line checks read the plugin's file.
+        should_skip=make_skillaudit_should_skip(plugin_path),
     )
     new_results = report.results[report_len_before:]
     skillaudit_findings_count = sum(1 for r in new_results if r.level in ("CRITICAL", "MAJOR", "MINOR", "NIT"))

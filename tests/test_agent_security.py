@@ -435,9 +435,25 @@ class TestOutOfRootClosureSkill:
 # ---------------------------------------------------------------------------
 
 
+
 def _git(root: Path, *args: str) -> None:
+    # core.hooksPath=/dev/null: a machine-global pre-commit hook (the janitor UBS
+    # shield) refuses any commit whose staged files carry scan payloads, which is
+    # exactly what these fixtures stage. The fixture asserts on git state, never on
+    # a hook, so the hooks must be off for the commit to be hermetic.
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.excludesFile=/dev/null", *args],
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "core.hooksPath=/dev/null",
+            *args,
+        ],
         cwd=root,
         check=True,
         capture_output=True,
@@ -759,15 +775,16 @@ class TestSsotWiring:
 
     def test_the_suppression_chain_is_imported_not_reimplemented(self) -> None:
         from cpv_agent_security import _resolve_should_skip
-        from validate_security import skillaudit_should_skip
+        from validate_security import make_skillaudit_should_skip
 
-        assert _resolve_should_skip() is skillaudit_should_skip
+        assert _resolve_should_skip() is make_skillaudit_should_skip
 
     def test_validate_security_still_uses_the_shared_chain(self) -> None:
-        """The plugin path must call the SAME function, else the two can drift."""
+        """The plugin path must call the SAME factory, else the two can drift."""
         source = (scripts_dir / "validate_security.py").read_text(encoding="utf-8")
-        assert "should_skip=skillaudit_should_skip" in source
-        assert "def _skillaudit_should_skip" not in source
+        assert "should_skip=make_skillaudit_should_skip(plugin_path)" in source
+        assert source.count("def make_skillaudit_should_skip(") == 1
+        assert "def skillaudit_should_skip" not in source
 
     def test_the_self_scan_exemption_is_armed_and_then_disarmed(self) -> None:
         """The chain is a NO-OP unless armed, and a left-armed flag leaks to the next plugin.

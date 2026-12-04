@@ -83,7 +83,7 @@ def test_skillaudit_filter_keeps_findings_on_manifest_named_files(tmp_path: Path
     plugin = _minimal_plugin(tmp_path / "plug")
     target = plugin / "skills" / "s" / ".cpv-self-hashes.json"
     target.write_text(PAYLOAD, encoding="utf-8")
-    assert vs.skillaudit_should_skip(str(target), 1) is False
+    assert vs.make_skillaudit_should_skip(plugin)(str(target), 1) is False
 
 
 @pytest.mark.parametrize("name", [".plugin-self-hashes.json", ".cpv-self-hashes.json", ".cpv-cisco-scan.json"])

@@ -177,10 +177,9 @@ def test_cisco_filter_regression_neutral_parents(tmp_path: Path, parent: str) ->
     assert vs.make_cisco_should_skip(plug)(str(plug / "skills" / "s" / "payload.md"), 1) is False
 
 
-def test_skillaudit_filter_gives_absolute_paths_no_path_exemption(tmp_path: Path) -> None:
-    """skillaudit_should_skip judges relative input only: an absolute path under reports/ is kept."""
+    """make_skillaudit_should_skip judges relative input only: an absolute path under reports/ is kept."""
     plug = _plugin(tmp_path, "reports")
-    assert vs.skillaudit_should_skip(str(plug / "skills" / "s" / "payload.md"), 1) is False
+    assert vs.make_skillaudit_should_skip(plug)(str(plug / "skills" / "s" / "payload.md"), 1) is False
 
 
 def test_in_plugin_reports_dev_dir_is_exempt_but_tracked_reports_is_not(tmp_path: Path) -> None:
@@ -190,12 +189,12 @@ def test_in_plugin_reports_dev_dir_is_exempt_but_tracked_reports_is_not(tmp_path
     inside.mkdir()
     (inside / "x.md").write_text(PAYLOAD, encoding="utf-8")
     assert vs.make_cisco_should_skip(plug)(str(inside / "x.md"), 1) is True
-    assert vs.skillaudit_should_skip("reports_dev/x.md", 1) is True
+    assert vs.make_skillaudit_should_skip(plug)("reports_dev/x.md", 1) is True
     tracked = plug / "reports"
     tracked.mkdir()
     (tracked / "x.md").write_text(PAYLOAD, encoding="utf-8")
     assert vs.make_cisco_should_skip(plug)(str(tracked / "x.md"), 1) is False
-    assert vs.skillaudit_should_skip("reports/x.md", 1) is False
+    assert vs.make_skillaudit_should_skip(plug)("reports/x.md", 1) is False
 
 
 def test_pytest_tmp_root_matches_none_of_the_predicates(tmp_path: Path) -> None:
@@ -408,7 +407,7 @@ SECURITY_FUNCS = [
     "check_semgrep",
     "make_cisco_should_skip",
     "make_snyk_should_skip",
-    "skillaudit_should_skip",
+    "make_skillaudit_should_skip",
 ]
 
 
