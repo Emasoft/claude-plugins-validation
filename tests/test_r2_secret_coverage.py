@@ -49,6 +49,15 @@ _GITHUB = "gh" + "p_" + "Q7zR2mK9vT4xW1bN8cJ5hL3pF6sD0aY2eU9i"
 
 _LEAK_USER = "zqleakuser"
 
+# Text where `dev` and _LEAK_USER appear only as non-home segments or inside
+# other words. Shared by the no-fire test and its mutation proof.
+_CLEAN_TEXT = (
+    "mounted at /opt/device/x and /srv/devices/y\n"
+    f"see /Users/{_LEAK_USER}ish/notes and /home/x{_LEAK_USER}/y\n"
+    "the dev team and our device driver\n"
+    "redirect to /dev/null, build in /opt/dev/x\n"
+)
+
 
 def _make_plugin(root: Path) -> Path:
     plugin = root / "third-party-plugin"
@@ -213,11 +222,7 @@ def test_username_inside_another_word_does_not_fire(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(ccm, "PRIVATE_USERNAMES", {"dev", _LEAK_USER})
 
     clean = tmp_path / "clean.txt"
-    clean.write_text(
-        "mounted at /opt/device/x and /srv/devices/y\n"
-        f"see /Users/{_LEAK_USER}ish/notes and /home/x{_LEAK_USER}/y\n"
-        "the dev team and our device driver\n"
-    )
+    clean.write_text(_CLEAN_TEXT)
     report = ValidationReport()
     assert scan_file_for_private_usernames(clean, report, "clean.txt") == 0
     assert not [r for r in report.results if r.level == "CRITICAL"]
@@ -228,3 +233,134 @@ def test_username_inside_another_word_does_not_fire(tmp_path: Path, monkeypatch:
     assert scan_file_for_private_usernames(leak, report, "leak.txt") >= 2
     crit = [r for r in report.results if r.level == "CRITICAL"]
     assert {r.line for r in crit} == {1, 2}
+
+
+# ---------------------------------------------------------------------------
+# Round 2 — home-anchored matching, its mutation proof, in-process secrets,
+# absolute-path normalisation of the trufflehog filters
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cd /home/dev/x\n",
+        "cd /Users/dev/x\n",
+        'p = "/Users/dev"\n',
+        "see ~dev/notes\n",
+        '{"p": "C:\\\\Users\\\\dev\\\\x"}\n',
+        "C:\\Users\\dev\\x\n",
+        "C:/Users/dev/x\n",
+    ],
+)
+def test_home_anchored_username_fires_critical(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """Every home-anchored form of the username is CRITICAL."""
+    monkeypatch.setattr(ccm, "PRIVATE_USERNAMES", {"dev"})
+    f = tmp_path / "f.txt"
+    f.write_text(text)
+    report = ValidationReport()
+    assert scan_file_for_private_usernames(f, report, "f.txt") >= 1
+    assert all(r.level == "CRITICAL" for r in report.results)
+
+
+@pytest.mark.parametrize("text", ["cat x > /dev/null\n", "cd /opt/dev/x\n", "/srv/dev/y\n", "~devops/x\n"])
+def test_non_home_segment_does_not_fire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """A bare `/dev/` segment outside a home root is not a leak for user `dev`."""
+    monkeypatch.setattr(ccm, "PRIVATE_USERNAMES", {"dev"})
+    f = tmp_path / "f.txt"
+    f.write_text(text)
+    report = ValidationReport()
+    assert scan_file_for_private_usernames(f, report, "f.txt") == 0
+
+
+def test_mutation_substring_pattern_would_be_caught(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mutation proof for the no-fire test: a substring matcher makes _CLEAN_TEXT fire.
+
+    If this ever passes with zero findings, the no-fire assertions above are
+    vacuous (the scan is not reading the patterns we think it reads).
+    """
+    import re
+
+    monkeypatch.setattr(ccm, "PRIVATE_USERNAMES", {"dev", _LEAK_USER})
+    real = ccm.build_home_anchored_username_patterns
+
+    def _mutant(usernames: set[str]) -> list:
+        return real(usernames) + [(re.compile(re.escape(u), re.IGNORECASE), "mutant substring") for u in usernames]
+
+    monkeypatch.setattr(ccm, "build_home_anchored_username_patterns", _mutant)
+    f = tmp_path / "clean.txt"
+    f.write_text(_CLEAN_TEXT)
+    report = ValidationReport()
+    assert scan_file_for_private_usernames(f, report, "clean.txt") > 0
+
+
+def test_line_numbers_survive_undecodable_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """errors='replace' keeps the reported line pointing at the real line."""
+    monkeypatch.setattr(ccm, "PRIVATE_USERNAMES", {_LEAK_USER})
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"\xff\xfe junk\n\xc3 more\nx = '/home/" + _LEAK_USER.encode() + b"/a'\n")
+    report = ValidationReport()
+    scan_file_for_private_usernames(f, report, "f.txt")
+    assert [r.line for r in report.results] == [3]
+
+
+# -- in-process scan_for_secrets ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "tests/fixtures/x.py",
+        "tests/test_x.py",
+        "tests/unit/x.py",
+        "src/a.spec.ts",
+        "fixtures/x.py",
+        "latest_config.py",  # old skip matched "test_" anywhere in the path
+        "scripts/x.py",  # control
+    ],
+)
+def test_scan_for_secrets_reports_test_paths(rel: str) -> None:
+    """A committed token is CRITICAL in every test-shaped path, like in scripts/."""
+    from validate_security import scan_for_secrets
+
+    report = ValidationReport()
+    assert scan_for_secrets(f'GH = "{_GITHUB}"\n', rel, report) == 1
+    assert [r.level for r in report.results] == ["CRITICAL"]
+
+
+def test_scan_for_secrets_placeholder_filter_still_applies_in_tests() -> None:
+    """FP control: the precise example-secret filter still clears a documented example in tests/."""
+    from validate_security import scan_for_secrets
+
+    example = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+    report = ValidationReport()
+    assert scan_for_secrets(f'KEY = "{example}"\n', "tests/test_x.py", report) == 0
+
+
+def test_scan_for_secrets_research_data_scope_unchanged() -> None:
+    """Scope boundary: a NON-test research-data dir keeps its existing skip (not R2's call)."""
+    from validate_security import scan_for_secrets
+
+    report = ValidationReport()
+    assert scan_for_secrets(f'GH = "{_GITHUB}"\n', "datasets/x.py", report) == 0
+
+
+# -- trufflehog under a parent named tests/ or vendor/ -----------------------
+
+
+@pytest.mark.parametrize("parent", ["tests", "vendor", "fixtures", "reports"])
+def test_trufflehog_filters_ignore_dirs_above_plugin_root(tmp_path: Path, parent: str) -> None:
+    """A plugin checked out under /x/<parent>/ still reports, undemoted, a secret in scripts/."""
+    assert shutil.which("trufflehog"), "trufflehog is a CPV dependency and must be installed for this test"
+    plugin = _make_plugin(tmp_path / parent)
+    (plugin / "scripts").mkdir()
+    (plugin / "scripts" / "x.py").write_text(f'SLACK = "{_SLACK}"\n')
+
+    report = ValidationReport()
+    check_trufflehog(plugin, report)
+
+    hits = _findings_for(report, "scripts/x.py")
+    assert hits, f"secret dropped for plugin under /{parent}/: {[r.message for r in report.results]}"
+    assert all(r.level in ("CRITICAL", "MAJOR") for r in hits), f"demoted by a dir above the root: {hits}"
+    # Reported path is plugin-relative, not the absolute checkout path.
+    assert all(r.file == "scripts/x.py" for r in hits)

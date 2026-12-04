@@ -5110,28 +5110,28 @@ def scan_for_secrets(content: str, file_path: str, report: ValidationReport) -> 
     # v2.48 — non-executable data files (lockfiles, research, CSV/TSV,
     # .ipynb). DB-conn `://x:y@z` pattern matches Google-Fonts URLs
     # and dataset rows by accident.
+    #
+    # R2 (TRDD-GOXSY4RT): `_is_research_data_path` includes `fixtures/` —
+    # the canonical TEST fixture dir — so on its own it re-created the
+    # test-path skip removed below. A test path is never a reason to skip a
+    # secret scanner, so the research-data skip does not apply to one. This
+    # is an UN-skip use of `_is_test_file_path`, not a skip.
     if (
         is_lockfile(file_path)
-        or _is_research_data_path(file_path)
+        or (_is_research_data_path(file_path) and not _is_test_file_path(file_path))
         or _is_tabular_data_file(file_path)
         or _is_jupyter_notebook(file_path)
     ):
         return 0
 
-    # Skip test files — they contain intentional example/mock secrets.
-    # Detection covers Python (`test_*.py`, `*_test.py`), JS/TS
-    # (`*.test.{js,ts,jsx,tsx,mjs,cjs}`, `*.spec.{js,ts,...}` —
-    # Mocha/Jest/Vitest convention), and any path under tests/. Tests
-    # are pattern fixtures by design; scanning them produces noise.
-    file_normalized = file_lower.replace("\\", "/")
-    if (
-        "test_" in file_lower
-        or "_test.py" in file_lower
-        or "/tests/" in file_normalized
-        or file_normalized.startswith("tests/")
-        or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_lower)
-    ):
-        return 0
+    # R2 (TRDD-GOXSY4RT): NO test-path skip. A committed secret is a leak
+    # wherever it sits — `tests/`, `test_*.py` and `*.spec.ts` ship with the
+    # plugin, and a real token there is as usable as one in `scripts/`. The
+    # old skip also matched `"test_"` ANYWHERE in the path, so any file named
+    # e.g. `latest_config.py` or under `contest_data/` was never scanned.
+    # Deliberate fixture values are handled by the precise filters below
+    # (KNOWN_EXAMPLE_SECRETS, `_is_placeholder_secret_line`), never by not
+    # looking. Do not re-add a test-path skip.
 
     # Skip documentation markdown — contains example credentials for illustration
     # But scan AI-facing markdown (skills, agents) — secrets in system prompts are real leaks
@@ -7097,7 +7097,7 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
             stats["files_scanned"] += 1
 
             # Re-use the existing secret regex suite. scan_for_secrets skips
-            # validator scripts and test files, and non-AI markdown — none of
+            # validator scripts and non-AI markdown — none of
             # those guards apply to IDE config paths (.json/.xml), so the
             # suite runs the regexes against the file content directly.
             stats["secret_issues"] += scan_for_secrets(content, rel_path, report)
@@ -10166,8 +10166,18 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
         source_metadata = finding.get("SourceMetadata", {}) or {}
         data = source_metadata.get("Data", {}) if isinstance(source_metadata, dict) else {}
         filesystem = data.get("Filesystem", {}) if isinstance(data, dict) else {}
-        rel = filesystem.get("file", "?") if isinstance(filesystem, dict) else "?"
+        raw_file = filesystem.get("file", "?") if isinstance(filesystem, dict) else "?"
         line_no = filesystem.get("line", 0) if isinstance(filesystem, dict) else 0
+        # R2 (TRDD-GOXSY4RT): trufflehog emits ABSOLUTE paths. Every filter
+        # below (dev-scratch, vendored-dep, effective_severity's test/doc
+        # demotion, FP-corpus) matches on directory SEGMENTS, so on an
+        # absolute path it also matched the directories ABOVE the plugin
+        # root: a plugin checked out under `/x/vendor/` had every secret
+        # dropped, one under `/x/tests/` had every secret demoted. Convert
+        # to plugin-relative FIRST so only the plugin's own layout decides.
+        # A path outside the root (cannot normally happen) keeps its raw
+        # form — reported, never silently dropped.
+        rel = _normalize_to_relpath(str(raw_file), plugin_path) or str(raw_file)
 
         # Apply CPV's FP-reduction — demote in test/doc/sample contexts.
         # Also skip CPV's own validator-source files + tests + fixtures

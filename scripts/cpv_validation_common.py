@@ -8537,6 +8537,34 @@ def _is_config_file_comment_line(filepath: Path, content: str, match_start: int)
     return match_start >= marker_offset
 
 
+def build_home_anchored_username_patterns(usernames: set[str]) -> list[tuple[re.Pattern[str], str]]:
+    """Patterns that match a private username ONLY where it names a home dir.
+
+    Forms: `/Users/<u>`, `/home/<u>`, `<drive>:\\Users\\<u>` (single or
+    JSON-doubled backslashes), `<drive>:/Users/<u>`, and `~<u>/`. The name must
+    be followed by a non-name character (`/`, `\\`, quote, space, end) so
+    `/Users/<u>ish` does not match. A bare `/<u>/` segment is deliberately NOT
+    matched: for a common-word name it fires on `/dev/null`, `/opt/dev/x`.
+    Case-insensitive, like the path conventions it models.
+    """
+    patterns: list[tuple[re.Pattern[str], str]] = []
+    end = r"(?![\w.\-])"
+    for username in usernames:
+        u = re.escape(username)
+        patterns.extend(
+            [
+                (re.compile(rf"/Users/{u}{end}", re.IGNORECASE), f"macOS private path with username '{username}'"),
+                (re.compile(rf"/home/{u}{end}", re.IGNORECASE), f"Linux private path with username '{username}'"),
+                (
+                    re.compile(rf"\b[A-Za-z]:(?:\\{{1,2}}|/)Users(?:\\{{1,2}}|/){u}{end}", re.IGNORECASE),
+                    f"Windows private path with username '{username}'",
+                ),
+                (re.compile(rf"(?<![\w~])~{u}/", re.IGNORECASE), f"home shorthand with username '{username}'"),
+            ]
+        )
+    return patterns
+
+
 def scan_file_for_private_usernames(
     filepath: Path,
     report: ValidationReport,
@@ -8552,9 +8580,13 @@ def scan_file_for_private_usernames(
     harmless (R2, TRDD-GOXSY4RT). Split out of `scan_file_for_absolute_paths`
     so the two rules can have different file scopes.
 
-    Matching uses `build_private_path_patterns`: the username only counts as a
-    home-path segment (`/Users/<u>/`, `/home/<u>/`, `C:\\Users\\<u>\\`) or as a
-    whole `/`-bounded path segment — never as a substring inside another word.
+    Matching uses `build_home_anchored_username_patterns`: the username only
+    counts directly after a home root (`/Users/<u>`, `/home/<u>`,
+    `C:\\Users\\<u>`, `~<u>/`) and must end at a non-name character — never as
+    a substring of another word, and never as a bare segment elsewhere
+    (`/dev/null` is not a leak for a user named `dev`). The wider-scope
+    `build_private_path_patterns` (bare `/<u>/` segment) stays for the
+    private-info scanner; it is too loose for a CRITICAL on every file.
 
     Known limit, by design: `PRIVATE_USERNAMES` is read at CALL time and holds
     only what this machine can tell us. On a CI runner the login, `$HOME` and
@@ -8567,12 +8599,14 @@ def scan_file_for_private_usernames(
         Number of private-username findings.
     """
     try:
-        content = filepath.read_text(errors="ignore")
+        # errors="replace": every undecodable byte becomes one U+FFFD, so the
+        # text keeps its shape and reported line numbers match the file.
+        content = filepath.read_text(errors="replace")
     except Exception:
         return 0
 
     issues_found = 0
-    for pattern, desc in build_private_path_patterns(PRIVATE_USERNAMES):
+    for pattern, desc in build_home_anchored_username_patterns(PRIVATE_USERNAMES):
         for match in pattern.finditer(content):
             line_num = content[: match.start()].count("\n") + 1
             issues_found += 1
