@@ -2809,7 +2809,9 @@ def validate_skill(
         # TRDD-94e06820: the body must not invoke a tool the declared field does
         # not grant — that call fails silently at runtime. Skipped when the field
         # is absent (all tools allowed).
-        from cpv_tool_permission_match import validate_body_tool_consistency  # noqa: PLC0415
+        from cpv_tool_permission_match import (
+            validate_body_tool_consistency,  # noqa: PLC0415
+        )
 
         validate_body_tool_consistency(
             frontmatter.get("allowed-tools"), body, report, filename="SKILL.md", field_name="allowed-tools"

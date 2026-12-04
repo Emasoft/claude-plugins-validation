@@ -29,7 +29,9 @@ if str(SCRIPTS) not in sys.path:
 
 def _findings(root: Path) -> list[str]:
     from cpv_validation_common import ValidationReport  # type: ignore[import-not-found]
-    from validate_plugin import check_dependency_resolution_tags  # type: ignore[import-not-found]
+    from validate_plugin import (
+        check_dependency_resolution_tags,  # type: ignore[import-not-found]
+    )
 
     report = ValidationReport()
     check_dependency_resolution_tags(root, report)
@@ -137,7 +139,10 @@ class TestCanonicalTemplateEmitsTheDependencyTag:
     """
 
     def _generated(self) -> str:
-        from generate_plugin_repo import PluginParams, gen_publish_py  # type: ignore[import-not-found]
+        from generate_plugin_repo import (  # type: ignore[import-not-found]
+            PluginParams,
+            gen_publish_py,
+        )
 
         return gen_publish_py(
             PluginParams(
@@ -192,8 +197,12 @@ class TestNonBlocking:
         must not invent a publish gate the spec does not have. The finding must be
         visible without failing --strict.
         """
-        from cpv_validation_common import ValidationReport  # type: ignore[import-not-found]
-        from validate_plugin import check_dependency_resolution_tags  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            ValidationReport,  # type: ignore[import-not-found]
+        )
+        from validate_plugin import (
+            check_dependency_resolution_tags,  # type: ignore[import-not-found]
+        )
 
         root = _plugin(tmp_path, "claude-menu-system")
         _git_repo(root, ["v0.2.0"])

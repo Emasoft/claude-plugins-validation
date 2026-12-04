@@ -94,7 +94,9 @@ class TestSkillOpenSpecFieldsReachThePlainValidator:
     """`license` / `compatibility` must be known to validate_skill.py too."""
 
     def test_openspec_fields_are_known(self) -> None:
-        from cpv_validation_common import SKILL_FRONTMATTER_FIELDS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            SKILL_FRONTMATTER_FIELDS,  # type: ignore[import-not-found]
+        )
 
         assert "license" in SKILL_FRONTMATTER_FIELDS
         assert "compatibility" in SKILL_FRONTMATTER_FIELDS
@@ -106,7 +108,9 @@ class TestSkillOpenSpecFieldsReachThePlainValidator:
         while `SKILL_FRONTMATTER_FIELDS` did not, so which validator you ran
         decided whether a spec-correct skill was clean.
         """
-        from cpv_validation_common import SKILL_FRONTMATTER_FIELDS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            SKILL_FRONTMATTER_FIELDS,  # type: ignore[import-not-found]
+        )
         from validate_skill_comprehensive import (  # type: ignore[import-not-found]
             OPENSPEC_ALLOWED_FIELDS,
         )
@@ -115,7 +119,9 @@ class TestSkillOpenSpecFieldsReachThePlainValidator:
 
     def test_near_miss_spelling_is_still_unknown(self) -> None:
         """Control: `licence` (the British spelling) is NOT a spec field."""
-        from cpv_validation_common import SKILL_FRONTMATTER_FIELDS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            SKILL_FRONTMATTER_FIELDS,  # type: ignore[import-not-found]
+        )
 
         assert "licence" not in SKILL_FRONTMATTER_FIELDS
         assert "compatability" not in SKILL_FRONTMATTER_FIELDS
@@ -148,20 +154,26 @@ class TestBuiltinSlashCommandAliases:
     )
 
     def test_new_command_is_known(self) -> None:
-        from cpv_validation_common import BUILTIN_SLASH_COMMANDS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            BUILTIN_SLASH_COMMANDS,  # type: ignore[import-not-found]
+        )
 
         for name in self.NEW:
             assert name in BUILTIN_SLASH_COMMANDS
 
     def test_documented_aliases_are_known(self) -> None:
-        from cpv_validation_common import BUILTIN_SLASH_COMMANDS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            BUILTIN_SLASH_COMMANDS,  # type: ignore[import-not-found]
+        )
 
         for name in self.ALIASES:
             assert name in BUILTIN_SLASH_COMMANDS, f"/{name} is a documented alias"
 
     def test_an_undocumented_name_is_still_not_builtin(self) -> None:
         """Control: the set did not become a catch-all."""
-        from cpv_validation_common import BUILTIN_SLASH_COMMANDS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            BUILTIN_SLASH_COMMANDS,  # type: ignore[import-not-found]
+        )
 
         for name in ("cpv-validate", "definitely-not-a-builtin", "androids"):
             assert name not in BUILTIN_SLASH_COMMANDS
@@ -175,13 +187,17 @@ class TestNoChangeNeededSurfaces:
     """
 
     def test_archive_and_command_marketplace_sources_present(self) -> None:
-        from validate_marketplace import VALID_SOURCE_TYPES  # type: ignore[import-not-found]
+        from validate_marketplace import (
+            VALID_SOURCE_TYPES,  # type: ignore[import-not-found]
+        )
 
         assert "archive" in VALID_SOURCE_TYPES  # v2.1.224
         assert "command" in VALID_SOURCE_TYPES  # v2.1.229
 
     def test_directory_added_hook_event_present(self) -> None:
-        from cpv_validation_common import VALID_HOOK_EVENTS  # type: ignore[import-not-found]
+        from cpv_validation_common import (
+            VALID_HOOK_EVENTS,  # type: ignore[import-not-found]
+        )
 
         assert "DirectoryAdded" in VALID_HOOK_EVENTS  # v2.1.219
 

@@ -24,7 +24,12 @@ scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_validation_common import EXIT_CRITICAL, EXIT_MAJOR, EXIT_MINOR, EXIT_OK  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    EXIT_CRITICAL,
+    EXIT_MAJOR,
+    EXIT_MINOR,
+    EXIT_OK,
+)
 from validate_marketplace_pipeline import (  # noqa: E402
     PipelineValidationReport,
     check_python_syntax,

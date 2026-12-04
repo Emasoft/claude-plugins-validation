@@ -1314,7 +1314,9 @@ def validate_project_commands_deep(
     commands_dir: Path, repo_root: Path, project_root: Path, report: ValidationReport
 ) -> None:
     """Run `validate_command` on every TRACKED command .md file."""
-    from validate_command import validate_command as _deep_validate_command  # noqa: E402
+    from validate_command import (
+        validate_command as _deep_validate_command,  # noqa: E402
+    )
 
     tracked = list_tracked_files_under(commands_dir, repo_root) or set()
     count = 0
@@ -1333,7 +1335,9 @@ def validate_project_skills_deep(
     skills_dir: Path, repo_root: Path, project_root: Path, report: ValidationReport
 ) -> None:
     """Run `validate_skill_comprehensive` on every skill dir whose SKILL.md is TRACKED."""
-    from validate_skill_comprehensive import validate_skill as _deep_validate_skill  # noqa: E402
+    from validate_skill_comprehensive import (
+        validate_skill as _deep_validate_skill,  # noqa: E402
+    )
 
     # Hoist the tracked-files lookup out of the loop: one ``git ls-files``
     # subprocess covers the whole skills_dir tree. Previously this spawned
@@ -1395,7 +1399,9 @@ def validate_project_rules_deep(rules_dir: Path, repo_root: Path, project_root: 
     absolute path that ``tracked`` holds — same fix, applied to the
     INVERTED filter (keep tracked, drop untracked).
     """
-    from validate_rules import validate_rules_directory as _deep_validate_rules  # noqa: E402
+    from validate_rules import (
+        validate_rules_directory as _deep_validate_rules,  # noqa: E402
+    )
 
     tracked = list_tracked_files_under(rules_dir, repo_root) or set()
     rules_report = ValidationReport()

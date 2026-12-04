@@ -17,7 +17,11 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_lint_engine import _is_root_design_archived, _resolve, lint_markdown  # noqa: E402
+from cpv_lint_engine import (  # noqa: E402
+    _is_root_design_archived,
+    _resolve,
+    lint_markdown,
+)
 from cpv_validation_common import ValidationReport  # noqa: E402
 
 # Prose directly under a table is parsed as a one-cell row -> MD056.

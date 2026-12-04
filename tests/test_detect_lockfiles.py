@@ -21,7 +21,11 @@ SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from detect_lockfiles import LOCKFILES, detect_lockfiles, find_lockfile_path  # noqa: E402
+from detect_lockfiles import (  # noqa: E402
+    LOCKFILES,
+    detect_lockfiles,
+    find_lockfile_path,
+)
 
 
 class TestLockfileRegistry:

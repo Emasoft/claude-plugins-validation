@@ -53,7 +53,10 @@ from typing import Any, Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from cpv_ci_preflight import run_ci_preflight  # noqa: E402
-from cpv_fork_parity import fork_parity_supported, run_under_linux_fork_default  # noqa: E402
+from cpv_fork_parity import (  # noqa: E402
+    fork_parity_supported,
+    run_under_linux_fork_default,
+)
 from cpv_network_resilience import gh_with_retry, git_with_retry  # noqa: E402
 from cpv_validation_common import build_report_path  # noqa: E402
 

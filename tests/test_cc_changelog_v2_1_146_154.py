@@ -37,7 +37,9 @@ from cpv_validation_common import (  # noqa: E402
     VALID_TOOLS,
     ValidationReport,
 )
-from validate_command import KNOWN_FRONTMATTER_FIELDS as COMMAND_FRONTMATTER_FIELDS  # noqa: E402
+from validate_command import (
+    KNOWN_FRONTMATTER_FIELDS as COMMAND_FRONTMATTER_FIELDS,  # noqa: E402
+)
 from validate_marketplace import (  # noqa: E402
     _KNOWN_SOURCE_FIELDS_BY_TYPE,
     OPTIONAL_PLUGIN_FIELDS,

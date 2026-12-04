@@ -52,11 +52,11 @@ from __future__ import annotations
 import importlib
 import json
 import sys
-import tomllib
 from pathlib import Path
 from typing import Any
 
 import pytest
+import tomllib
 
 REPO = Path(__file__).parent.parent
 SCRIPTS_DIR = REPO / "scripts"

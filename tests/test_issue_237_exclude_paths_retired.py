@@ -19,7 +19,10 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import cpv_validation_common as cvc  # noqa: E402
-from cpv_validation_common import ValidationReport, validate_no_absolute_paths  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    validate_no_absolute_paths,
+)
 
 
 def _plugin(root: Path, cpv_block: dict | None) -> None:

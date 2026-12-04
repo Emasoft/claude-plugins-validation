@@ -74,7 +74,9 @@ class TestSendFeedbackTool:
 
     def test_present_in_the_detection_set_too(self) -> None:
         """VALID_TOOLS is validity; CANONICAL_TOOLS is permission-match breadth."""
-        from cpv_tool_permission_match import CANONICAL_TOOLS  # type: ignore[import-not-found]
+        from cpv_tool_permission_match import (
+            CANONICAL_TOOLS,  # type: ignore[import-not-found]
+        )
 
         assert "SendFeedback" in CANONICAL_TOOLS
 

@@ -29,7 +29,9 @@ from validate_command import (  # noqa: E402
     CommandValidationReport,
     validate_frontmatter_exists,
 )
-from validate_skill import validate_frontmatter as skill_validate_frontmatter  # noqa: E402
+from validate_skill import (
+    validate_frontmatter as skill_validate_frontmatter,  # noqa: E402
+)
 from validate_skill_comprehensive import validate_field_whitelist  # noqa: E402
 
 _V2_1_186_KEYS = ["display-name", "default-enabled", "fallback", "metadata"]

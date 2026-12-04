@@ -251,7 +251,10 @@ class TestSupportWindow:
     def test_prev_major_last_minor_gated_by_ship_date(self):
         from datetime import date, timedelta  # noqa: PLC0415
 
-        from cpvppc.verify import _SUPPORT_WINDOW, _WINDOW_MONTHS_PREV_MAJOR  # noqa: PLC0415
+        from cpvppc.verify import (  # noqa: PLC0415
+            _SUPPORT_WINDOW,
+            _WINDOW_MONTHS_PREV_MAJOR,
+        )
 
         _SUPPORT_WINDOW["1.0.0"] = {
             "current": "1.0.0",

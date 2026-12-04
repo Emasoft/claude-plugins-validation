@@ -41,7 +41,11 @@ if str(SCRIPTS) not in sys.path:
 import cpv_ci_preflight  # noqa: E402
 import generate_marketplace_repo as gmr  # noqa: E402
 import standardize_plugin  # noqa: E402
-from cpv_ci_preflight import PreflightResult, _gate_cspell, _megalinter_enabled_linters  # noqa: E402
+from cpv_ci_preflight import (  # noqa: E402
+    PreflightResult,
+    _gate_cspell,
+    _megalinter_enabled_linters,
+)
 from generate_plugin_repo import (  # noqa: E402
     PluginParams,
     gen_cspell_json,

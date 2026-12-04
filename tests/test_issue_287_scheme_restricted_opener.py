@@ -26,7 +26,9 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import generate_plugin_repo as gen  # noqa: E402
-from test_canon_143_genrepo import _params  # type: ignore[import-not-found]  # noqa: E402
+from test_canon_143_genrepo import (
+    _params,  # type: ignore[import-not-found]  # noqa: E402
+)
 
 OWN_PUBLISH = REPO_ROOT / "scripts" / "publish.py"
 _RULE = "dynamic-urllib-use-detected"

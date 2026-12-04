@@ -10712,7 +10712,9 @@ def _permission_rule_tool_names() -> tuple[str, ...]:
     moment Claude Code adds a tool (exactly what happened before that list
     was derived from ``CANONICAL_TOOLS | TOOL_ALIASES``).
     """
-    from _skillaudit_json_context import _TOOL_NAMES_FOR_GLOB_RE  # type: ignore[import-not-found]
+    from _skillaudit_json_context import (
+        _TOOL_NAMES_FOR_GLOB_RE,  # type: ignore[import-not-found]
+    )
 
     return _TOOL_NAMES_FOR_GLOB_RE
 

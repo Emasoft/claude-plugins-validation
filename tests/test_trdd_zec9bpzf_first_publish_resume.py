@@ -26,7 +26,9 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 gpr = importlib.import_module("scripts.generate_plugin_repo")
 prof = importlib.import_module("scripts.cpv_pipeline_profile")
 
-from test_canon_143_genrepo import _params  # type: ignore[import-not-found]  # noqa: E402
+from test_canon_143_genrepo import (
+    _params,  # type: ignore[import-not-found]  # noqa: E402
+)
 
 _PROFILES = [
     prof.PROFILE_STANDARD,

@@ -36,7 +36,9 @@ if str(SCRIPTS) not in sys.path:
 
 def _findings(root: Path, code: str = "RC-DEP-TAG") -> list[str]:
     from cpv_validation_common import ValidationReport  # type: ignore[import-not-found]
-    from validate_plugin import check_dependency_resolution_tags  # type: ignore[import-not-found]
+    from validate_plugin import (
+        check_dependency_resolution_tags,  # type: ignore[import-not-found]
+    )
 
     report = ValidationReport()
     check_dependency_resolution_tags(root, report)

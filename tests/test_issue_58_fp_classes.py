@@ -28,7 +28,10 @@ if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
 import cpv_lint_engine as cle  # noqa: E402
-from cpv_lint_engine import _canonical_python_typechecker, _config_fingerprint  # noqa: E402
+from cpv_lint_engine import (  # noqa: E402
+    _canonical_python_typechecker,
+    _config_fingerprint,
+)
 from cpv_validation_common import ValidationReport, validate_toc_embedding  # noqa: E402
 from validate_hook import detect_module_scope_sys_exit  # noqa: E402
 from validate_xref import _strip_noise  # noqa: E402

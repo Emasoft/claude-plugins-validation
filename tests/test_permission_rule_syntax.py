@@ -21,7 +21,10 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_validation_common import ValidationReport, check_permission_rule_syntax  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    check_permission_rule_syntax,
+)
 from validate_local_scope import validate_settings_local_json  # noqa: E402
 from validate_project_scope import validate_settings_json_project_scope  # noqa: E402
 

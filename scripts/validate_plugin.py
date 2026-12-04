@@ -1315,7 +1315,9 @@ def validate_layout_c_consistency(
     # covered above by Rule 3 — the helper will not double-report
     # because we short-circuit via opt-out logic below).
     try:
-        from cpv_upstream_plugin_json import diff_marketplace_vs_upstream  # noqa: PLC0415
+        from cpv_upstream_plugin_json import (
+            diff_marketplace_vs_upstream,  # noqa: PLC0415
+        )
     except ImportError:
         return  # Module not available — pre-Phase-B install; nothing to add.
 

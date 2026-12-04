@@ -234,7 +234,10 @@ class TestSupplyChainAppleScriptComment:
 
     @staticmethod
     def _criticals(content: str, file_path: str) -> list[str]:
-        from validate_security import ValidationReport, scan_for_supply_chain  # noqa: PLC0415
+        from validate_security import (  # noqa: PLC0415
+            ValidationReport,
+            scan_for_supply_chain,
+        )
 
         report = ValidationReport()
         scan_for_supply_chain(content, file_path, report)

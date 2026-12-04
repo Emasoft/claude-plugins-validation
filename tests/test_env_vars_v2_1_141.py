@@ -21,7 +21,10 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_validation_common import VALID_PLUGIN_ENV_VARS, is_valid_plugin_env_var  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    VALID_PLUGIN_ENV_VARS,
+    is_valid_plugin_env_var,
+)
 
 
 def test_CLAUDE_CODE_PLUGIN_PREFER_HTTPS_in_allowlist():

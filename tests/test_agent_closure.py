@@ -55,7 +55,10 @@ from cpv_agent_closure import (  # noqa: E402
     skill_search_roots,
     split_skill_ref_name,
 )
-from cpv_tool_permission_match import declared_tool_names, granted_builtin_tools  # noqa: E402
+from cpv_tool_permission_match import (  # noqa: E402
+    declared_tool_names,
+    granted_builtin_tools,
+)
 from cpv_validation_common import ValidationReport  # noqa: E402
 from validate_agent import validate_agent  # noqa: E402
 

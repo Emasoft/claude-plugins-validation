@@ -86,7 +86,9 @@ from cpv_validation_common import (  # noqa: E402  (import below conditional yam
     validate_no_duplicate_frontmatter_keys,
     warn_fork_background_default,
 )
-from cpv_validation_common import parse_frontmatter as _shared_parse_frontmatter  # noqa: E402
+from cpv_validation_common import (
+    parse_frontmatter as _shared_parse_frontmatter,  # noqa: E402
+)
 
 # Maximum recommended SKILL.md line count per Anthropic docs
 MAX_SKILL_LINES = 500
@@ -770,7 +772,9 @@ def validate_skill(skill_path: Path) -> SkillValidationReport:
         validate_allowed_tools_field(frontmatter, report)
         # TRDD-94e06820: the body must not invoke a tool the declared field does
         # not grant — that call fails silently at runtime. Skipped when absent.
-        from cpv_tool_permission_match import validate_body_tool_consistency  # noqa: PLC0415
+        from cpv_tool_permission_match import (
+            validate_body_tool_consistency,  # noqa: PLC0415
+        )
 
         validate_body_tool_consistency(
             frontmatter.get("allowed-tools"), _body, report, filename="SKILL.md", field_name="allowed-tools"

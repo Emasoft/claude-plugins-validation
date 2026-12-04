@@ -118,8 +118,12 @@ from validate_agent import validate_agent as _deep_validate_agent  # noqa: E402
 from validate_command import validate_command as _deep_validate_command  # noqa: E402
 from validate_hook import validate_hooks as _deep_validate_hooks  # noqa: E402
 from validate_mcp import validate_mcp_config as _deep_validate_mcp  # noqa: E402
-from validate_rules import validate_rules_directory as _deep_validate_rules  # noqa: E402
-from validate_skill_comprehensive import validate_skill as _deep_validate_skill  # noqa: E402
+from validate_rules import (
+    validate_rules_directory as _deep_validate_rules,  # noqa: E402
+)
+from validate_skill_comprehensive import (
+    validate_skill as _deep_validate_skill,  # noqa: E402
+)
 
 # Keys that are considered typically SHARED — if they show up in
 # settings.local.json, emit a MINOR suggesting they move to project scope.

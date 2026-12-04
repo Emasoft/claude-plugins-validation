@@ -24,13 +24,14 @@ from __future__ import annotations
 
 import json
 import re
-import tomllib
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote
+
+import tomllib
 
 CYCLONEDX_SPEC_VERSION = "1.6"
 CYCLONEDX_FORMAT = "CycloneDX"

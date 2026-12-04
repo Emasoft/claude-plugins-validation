@@ -30,10 +30,10 @@ from __future__ import annotations
 
 import json
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
+import tomllib
 import yaml
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"

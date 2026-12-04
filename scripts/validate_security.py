@@ -4776,7 +4776,10 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
     # the agent's instruction surface — the model never executes them.
     md_fence_lines: set[int] = set()
     if is_ai_markdown:
-        from cpv_validation_common import build_fence_state, is_in_fenced_code_block  # noqa: PLC0415
+        from cpv_validation_common import (  # noqa: PLC0415
+            build_fence_state,
+            is_in_fenced_code_block,
+        )
 
         fence_state = build_fence_state(content)
         for i in range(len(lines)):
@@ -6910,7 +6913,10 @@ def scan_all_files(
     os.environ[_WORKER_ENV_EXTREME] = "1" if _CLASSIFIER_ESCALATE else "0"
 
     try:
-        from cpv_parallel_runner import parallel_scan, retry_failed_serially  # noqa: PLC0415
+        from cpv_parallel_runner import (  # noqa: PLC0415
+            parallel_scan,
+            retry_failed_serially,
+        )
 
         scan_results = parallel_scan(
             files,
@@ -10691,7 +10697,10 @@ def snyk_step_status(snyk_result: Any) -> tuple[str, str]:
     did not complete is FAILED. The step table must never read a broken scan as
     a benign skip.
     """
-    from cpv_snyk_agent_scanner import SNYK_TOKEN_ENV, is_snyk_token_present  # noqa: PLC0415
+    from cpv_snyk_agent_scanner import (  # noqa: PLC0415
+        SNYK_TOKEN_ENV,
+        is_snyk_token_present,
+    )
 
     if snyk_result.invoked:
         return "RAN", ""
@@ -10777,8 +10786,12 @@ def check_ai_triage(
     ``CPV_AI_TRIAGE_BUDGET_USD``. See ``scripts/cpv_ai_triage.py`` for the
     full contract and its three hard invariants.
     """
-    from cpv_ai_triage import report_verdicts as ai_triage_report_verdicts  # noqa: PLC0415
-    from cpv_ai_triage import residual_findings as ai_triage_residual_findings  # noqa: PLC0415
+    from cpv_ai_triage import (
+        report_verdicts as ai_triage_report_verdicts,  # noqa: PLC0415
+    )
+    from cpv_ai_triage import (
+        residual_findings as ai_triage_residual_findings,  # noqa: PLC0415
+    )
     from cpv_ai_triage import run_ai_triage  # noqa: PLC0415
 
     triage_result = run_ai_triage(plugin_path, skillaudit_result.findings)
@@ -12387,7 +12400,9 @@ def main() -> int:
     from _plugin_verify_hashes import verify_self_integrity  # noqa: PLC0415
 
     verify_self_integrity(quiet=True)
-    from cpv_validation_common import launcher_epilog as _launcher_epilog  # noqa: PLC0415
+    from cpv_validation_common import (
+        launcher_epilog as _launcher_epilog,  # noqa: PLC0415
+    )
 
     parser = argparse.ArgumentParser(
         description="Security validation for Claude Code plugins",

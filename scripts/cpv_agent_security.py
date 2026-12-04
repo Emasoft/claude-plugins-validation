@@ -75,7 +75,9 @@ from cpv_skillaudit_native import (  # noqa: E402
     filter_scannable_files,
     run_skillaudit_scan_files,
 )
-from cpv_skillaudit_native import report_findings as skillaudit_report_findings  # noqa: E402
+from cpv_skillaudit_native import (
+    report_findings as skillaudit_report_findings,  # noqa: E402
+)
 from cpv_validation_common import (  # noqa: E402
     EXIT_OK,
     ValidationReport,
@@ -376,7 +378,10 @@ def _armed_self_scan(plugin_root: Path) -> "Iterator[None]":
     suppress its findings.
     """
     try:
-        from validate_security import _set_cpv_self_scan, is_cpv_self_scan  # noqa: PLC0415
+        from validate_security import (  # noqa: PLC0415
+            _set_cpv_self_scan,
+            is_cpv_self_scan,
+        )
     except ImportError:  # pragma: no cover - validate_security ships with CPV
         yield
         return

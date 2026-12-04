@@ -24,7 +24,10 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from validate_hook_output import UNIVERSAL_OUTPUT_FIELDS, validate_output_payload  # noqa: E402
+from validate_hook_output import (  # noqa: E402
+    UNIVERSAL_OUTPUT_FIELDS,
+    validate_output_payload,
+)
 
 
 def _no_unknown_universal_field(report, key: str) -> bool:

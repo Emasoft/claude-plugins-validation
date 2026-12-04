@@ -2227,25 +2227,33 @@ def _context_classifier_dispatch(
 
     if fp_lower.endswith(".py"):
         try:
-            from _skillaudit_python_context import classify as _py_classify  # type: ignore[import-not-found]
+            from _skillaudit_python_context import (
+                classify as _py_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _py_classify(file_path, content, line_idx, match, rule_id)
     elif fp_lower.endswith((".json", ".jsonc")):
         try:
-            from _skillaudit_json_context import classify as _json_classify  # type: ignore[import-not-found]
+            from _skillaudit_json_context import (
+                classify as _json_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _json_classify(file_path, content, line_idx, match, rule_id)
     elif fp_lower.endswith((".md", ".markdown")):
         try:
-            from _skillaudit_markdown_context import classify as _md_classify  # type: ignore[import-not-found]
+            from _skillaudit_markdown_context import (
+                classify as _md_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _md_classify(file_path, content, line_idx, match, rule_id)
     elif fp_lower.endswith((".yml", ".yaml")):
         try:
-            from _skillaudit_yaml_context import classify as _yaml_classify  # type: ignore[import-not-found]
+            from _skillaudit_yaml_context import (
+                classify as _yaml_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _yaml_classify(file_path, content, line_idx, match, rule_id)
@@ -2255,7 +2263,9 @@ def _context_classifier_dispatch(
         # facing help text, not an exec). Currently detects exactly that
         # one shape; everything else falls through to the heuristic chain.
         try:
-            from _skillaudit_shell_context import classify as _sh_classify  # type: ignore[import-not-found]
+            from _skillaudit_shell_context import (
+                classify as _sh_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _sh_classify(file_path, content, line_idx, match, rule_id)
@@ -2266,7 +2276,9 @@ def _context_classifier_dispatch(
         # regex, test-fixture synthetic secrets, test-fixture sample
         # SQL strings).
         try:
-            from _skillaudit_typescript_context import classify as _ts_classify  # type: ignore[import-not-found]
+            from _skillaudit_typescript_context import (
+                classify as _ts_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _ts_classify(file_path, content, line_idx, match, rule_id)
@@ -2283,7 +2295,9 @@ def _context_classifier_dispatch(
         # (incl. a real `.spawn()` on the same or another line) falls through
         # to fire.
         try:
-            from _skillaudit_rust_context import classify as _rs_classify  # type: ignore[import-not-found]
+            from _skillaudit_rust_context import (
+                classify as _rs_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _rs_classify(file_path, content, line_idx, match, rule_id)
@@ -2298,7 +2312,9 @@ def _context_classifier_dispatch(
         # from an off-allowlist host are different rule ids / off the allowlist
         # and keep firing.
         try:
-            from _skillaudit_html_context import classify as _html_classify  # type: ignore[import-not-found]
+            from _skillaudit_html_context import (
+                classify as _html_classify,  # type: ignore[import-not-found]
+            )
         except ImportError:
             return ""
         classifier_verdict = _html_classify(file_path, content, line_idx, match, rule_id)

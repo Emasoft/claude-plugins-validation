@@ -692,7 +692,9 @@ def validate_command(command_path: Path) -> CommandValidationReport:
         validate_allowed_tools_field(frontmatter, filename, report)
         # TRDD-94e06820: the body must not invoke a tool the declared field does
         # not grant — that call fails silently at runtime. Skipped when absent.
-        from cpv_tool_permission_match import validate_body_tool_consistency  # noqa: PLC0415
+        from cpv_tool_permission_match import (
+            validate_body_tool_consistency,  # noqa: PLC0415
+        )
 
         _, _body_for_tools, _ = parse_frontmatter(content)
         validate_body_tool_consistency(

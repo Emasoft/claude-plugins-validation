@@ -457,7 +457,10 @@ class TestNeverExecuteSentinel:
 
 class TestSpecEquality:
     def test_committed_spec_equals_rendered(self):
-        from cpvppc.render_spec import _spec_path, render_spec  # type: ignore[import-not-found]
+        from cpvppc.render_spec import (  # type: ignore[import-not-found]
+            _spec_path,
+            render_spec,
+        )
 
         canon = load_canon()
         rendered = render_spec(canon)

@@ -20,8 +20,9 @@ that merely look script-ish must NOT be swept in.
 from __future__ import annotations
 
 import sys
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -187,7 +188,10 @@ def test_cpv_own_git_hooks_are_discovered() -> None:
 
 def test_scaffolder_does_not_extend_include_shell_hooks() -> None:
     """Scaffolder parity: the generated hooks are POSIX sh, so the rendered .ruff.toml does not include them (#272)."""
-    from scripts.generate_plugin_repo import PluginParams, gen_ruff_toml  # noqa: PLC0415
+    from scripts.generate_plugin_repo import (  # noqa: PLC0415
+        PluginParams,
+        gen_ruff_toml,
+    )
 
     params = PluginParams(
         name="my-test-plugin",

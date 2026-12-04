@@ -30,7 +30,10 @@ from cpvppc.adapters import (  # type: ignore[import-not-found]  # noqa: E402
     rust_cargo,
     shell,
 )
-from cpvppc.config_validate import load_schema, validate_config  # type: ignore[import-not-found]  # noqa: E402
+from cpvppc.config_validate import (  # type: ignore[import-not-found]  # noqa: E402
+    load_schema,
+    validate_config,
+)
 
 SCHEMA = load_schema()
 

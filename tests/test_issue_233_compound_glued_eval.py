@@ -172,7 +172,9 @@ class TestFencePathUnchanged:
 
 class TestDiscriminatorUnit:
     def _helper(self, line: str, match: str, rule_id: str = "SHELL_EXEC") -> bool:
-        from _skillaudit_markdown_context import _is_inert_compound_glued_call  # type: ignore[import-not-found]
+        from _skillaudit_markdown_context import (
+            _is_inert_compound_glued_call,  # type: ignore[import-not-found]
+        )
 
         return _is_inert_compound_glued_call(line, match, rule_id)
 
@@ -243,7 +245,9 @@ class TestReviewRound2:
     def test_skill_md_prose_compound_still_demotes(self) -> None:
         """R2: on an instruction-loadable surface the prose compound keeps the
         doc-only demote (visible NIT) — the suppress is doc-only paths only."""
-        from _skillaudit_markdown_context import classify  # type: ignore[import-not-found]
+        from _skillaudit_markdown_context import (
+            classify,  # type: ignore[import-not-found]
+        )
 
         v = classify(
             "skills/x/SKILL.md",
@@ -285,7 +289,9 @@ class TestReviewRound2Notes:
 
     @staticmethod
     def _helper_refuses(doc: str) -> bool:
-        from _skillaudit_markdown_context import _is_inert_compound_glued_call  # type: ignore[import-not-found]
+        from _skillaudit_markdown_context import (
+            _is_inert_compound_glued_call,  # type: ignore[import-not-found]
+        )
 
         line = doc.splitlines()[0]
         m = re.search(r"\beval\s*\(", line, re.IGNORECASE)
@@ -308,7 +314,9 @@ class TestReviewRound2Notes:
             if "eval" in p
         ]
         assert len(eval_patterns) >= 1
-        from _skillaudit_markdown_context import _EVAL_CALL_SHAPE_RE  # type: ignore[import-not-found]
+        from _skillaudit_markdown_context import (
+            _EVAL_CALL_SHAPE_RE,  # type: ignore[import-not-found]
+        )
 
         battery = [
             "validate/eval (see fafa8f0)",

@@ -27,7 +27,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from generate_marketplace_repo import _cpv_verdict_shell, _validate_workflow  # noqa: E402
+from generate_marketplace_repo import (  # noqa: E402
+    _cpv_verdict_shell,
+    _validate_workflow,
+)
 
 
 @pytest.fixture(scope="module")

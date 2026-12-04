@@ -18,7 +18,11 @@ if str(scripts_dir) not in sys.path:
 
 import pytest  # noqa: E402
 from cpv_validation_common import ValidationReport  # noqa: E402
-from validate_hook import HookValidationReport, validate_hooks, validate_single_hook  # noqa: E402
+from validate_hook import (  # noqa: E402
+    HookValidationReport,
+    validate_hooks,
+    validate_single_hook,
+)
 from validate_mcp import validate_mcp_server  # noqa: E402
 
 _NEEDLE = "does not support 'agent' hooks"

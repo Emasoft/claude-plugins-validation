@@ -29,7 +29,9 @@ from validate_enterprise import main as enterprise_main  # noqa: E402
 from validate_hook import main as hook_main  # noqa: E402
 from validate_lsp import main as lsp_main  # noqa: E402
 from validate_marketplace import main as marketplace_main  # noqa: E402
-from validate_marketplace_pipeline import main as marketplace_pipeline_main  # noqa: E402
+from validate_marketplace_pipeline import (
+    main as marketplace_pipeline_main,  # noqa: E402
+)
 from validate_mcp import main as mcp_main  # noqa: E402
 from validate_plugin import main as plugin_main  # noqa: E402
 from validate_rules import main as rules_main  # noqa: E402

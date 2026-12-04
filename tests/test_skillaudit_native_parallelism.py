@@ -559,7 +559,9 @@ class TestWorkerContract:
     def test_worker_is_module_level(self):
         """The worker must be importable by qualname (pickleability requirement)."""
         # If the worker is a closure / nested function, this import would fail.
-        from cpv_skillaudit_native import _scan_one_file_skillaudit as worker  # noqa: F401
+        from cpv_skillaudit_native import (
+            _scan_one_file_skillaudit as worker,  # noqa: F401
+        )
         assert callable(worker)
 
     def test_worker_is_pickleable(self):

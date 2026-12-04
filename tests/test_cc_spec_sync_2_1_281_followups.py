@@ -23,7 +23,10 @@ import pytest  # noqa: E402
 from cpv_validation_common import ValidationReport  # noqa: E402
 from generate_marketplace_repo import validate_name  # noqa: E402
 from standardize_marketplace import validate_marketplace_json  # noqa: E402
-from validate_marketplace import validate_local_path, validate_plugin_source  # noqa: E402
+from validate_marketplace import (  # noqa: E402
+    validate_local_path,
+    validate_plugin_source,
+)
 from validate_plugin import (  # noqa: E402
     check_lfs_shipped_files,
     validate_manifest,

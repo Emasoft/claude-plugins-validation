@@ -1361,7 +1361,10 @@ def validate_agent_skill_closure(
         # Name the ACTUAL cause: per sub-agents.md the gate is shut either by
         # omitting Skill from 'tools' OR by listing it in 'disallowedTools', and
         # the two have different remedies.
-        from cpv_tool_permission_match import declared_tool_names, parse_declared_tools  # noqa: PLC0415
+        from cpv_tool_permission_match import (  # noqa: PLC0415
+            declared_tool_names,
+            parse_declared_tools,
+        )
 
         denied = parse_declared_tools(frontmatter.get("disallowedTools")) or []
         if "Skill" in declared_tool_names(denied):
@@ -1979,7 +1982,9 @@ def validate_agent(
         # TRDD-94e06820: the body must not invoke a tool the declared 'tools'
         # field does not grant — that call fails silently at runtime. Skipped
         # when 'tools' is absent (agent inherits all tools).
-        from cpv_tool_permission_match import validate_body_tool_consistency  # noqa: PLC0415
+        from cpv_tool_permission_match import (
+            validate_body_tool_consistency,  # noqa: PLC0415
+        )
 
         _, _body_for_tools, _ = parse_frontmatter(content)
         validate_body_tool_consistency(

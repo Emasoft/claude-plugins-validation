@@ -68,7 +68,11 @@ from pathlib import Path
 from typing import Any, Final
 
 from cpv_binary_attestation import iter_shipped_binaries
-from cpv_pipeline_profile import _COMPILED_SOURCE_EXTS, _gitmodules_submodule_paths, _load_manifest
+from cpv_pipeline_profile import (
+    _COMPILED_SOURCE_EXTS,
+    _gitmodules_submodule_paths,
+    _load_manifest,
+)
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",

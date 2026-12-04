@@ -46,7 +46,11 @@ from validate_enterprise import (  # noqa: E402
     validate_author_field,
     validate_license_field,
 )
-from validate_mcp import is_absolute_path, validate_env_var_syntax, validate_mcp_server  # noqa: E402
+from validate_mcp import (  # noqa: E402
+    is_absolute_path,
+    validate_env_var_syntax,
+    validate_mcp_server,
+)
 from validate_telemetry import (  # noqa: E402
     OTEL_ALL_ENV_VARS,
     PLUGIN_SHIPPED_HAZARD_ENV_VARS,

@@ -44,7 +44,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 try:
-    from cpv_network_resilience import is_transient_http_error  # type: ignore[import-not-found]
+    from cpv_network_resilience import (
+        is_transient_http_error,  # type: ignore[import-not-found]
+    )
 except Exception:  # pragma: no cover — fallback when running standalone
 
     def is_transient_http_error(exc: BaseException | None) -> bool:

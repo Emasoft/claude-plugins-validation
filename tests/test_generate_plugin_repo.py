@@ -43,7 +43,11 @@ from generate_plugin_repo import (  # noqa: E402
     generate_all_files,
     generate_plugin_repo,
 )
-from validate_plugin import validate_gitignore, validate_readme, validate_structure  # noqa: E402
+from validate_plugin import (  # noqa: E402
+    validate_gitignore,
+    validate_readme,
+    validate_structure,
+)
 
 # =============================================================================
 # Helper: standard PluginParams instance for tests
@@ -1160,7 +1164,10 @@ class TestLayoutCGeneration:
 
     def test_self_marketplace_name_matches_plugin_name(self):
         """marketplace.json self-entry name MUST equal plugin.json name."""
-        from generate_plugin_repo import gen_plugin_json, gen_self_marketplace_json  # noqa: PLC0415
+        from generate_plugin_repo import (  # noqa: PLC0415
+            gen_plugin_json,
+            gen_self_marketplace_json,
+        )
 
         p = _default_params(name="my-layout-c-plugin", self_marketplace=True)
         plugin = json.loads(gen_plugin_json(p))
@@ -1170,7 +1177,10 @@ class TestLayoutCGeneration:
 
     def test_self_marketplace_versions_match(self):
         """plugin.json version, metadata.version, and self-entry version MUST all match."""
-        from generate_plugin_repo import gen_plugin_json, gen_self_marketplace_json  # noqa: PLC0415
+        from generate_plugin_repo import (  # noqa: PLC0415
+            gen_plugin_json,
+            gen_self_marketplace_json,
+        )
 
         p = _default_params(version="2.5.7", self_marketplace=True)
         plugin = json.loads(gen_plugin_json(p))

@@ -30,8 +30,12 @@ import re
 import tokenize
 from typing import Final, Literal
 
-from _skillaudit_markdown_context import _is_charset_detection_vocab  # type: ignore[import-not-found]
-from _skillaudit_shell_context import _shell_line_is_env_read_to_net_sink  # type: ignore[import-not-found]
+from _skillaudit_markdown_context import (
+    _is_charset_detection_vocab,  # type: ignore[import-not-found]
+)
+from _skillaudit_shell_context import (
+    _shell_line_is_env_read_to_net_sink,  # type: ignore[import-not-found]
+)
 
 ContextVerdict = Literal["safe_literal", "safe_doc", "code_fence_neutral", "suspect", "unknown"]
 

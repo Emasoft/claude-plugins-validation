@@ -23,7 +23,10 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_validation_common import ValidationReport, validate_component_name  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    validate_component_name,
+)
 
 
 class TestValidateComponentName:

@@ -293,7 +293,9 @@ class TestExtremeFlag:
 
     def test_set_classifier_active_accepts_extreme_kwarg(self, tmp_path: Path) -> None:
         """The activator must accept `with_extreme` and persist it on the module."""
-        from validate_security import _CLASSIFIER_ESCALATE  # noqa: F401  # symbol exists
+        from validate_security import (
+            _CLASSIFIER_ESCALATE,  # noqa: F401  # symbol exists
+        )
 
         plugin = _make_plugin(tmp_path, {})
         _set_classifier_active(True, plugin_root=plugin, with_extreme=True)
