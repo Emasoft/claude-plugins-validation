@@ -139,6 +139,23 @@ from cpv_validation_common import (
 )
 
 # =============================================================================
+# Always-skip basenames — runtime artifacts that other tools (Cisco
+# skill-scanner, cc-audit, semgrep, etc.) leave behind in plugin trees.
+# These are NOT plugin source: they're scan output dumps that contain
+# every pattern the source-scanner ever flagged (literal `eval(...)`,
+# `curl ... | sh`, `/Users/foo/...` etc. quoted in JSON snippets).
+# Scanning them produces a flood of FPs against the SAME rules that
+# already fired against the actual source. Skip them at the file-walk
+# level so the per-line scanners never see them.
+ALWAYS_SKIP_BASENAMES: frozenset[str] = frozenset(
+    {
+        ".cpv-cisco-scan.json",  # Cisco skill-scanner output (CPV runs the scanner)
+        ".plugin-self-hashes.json",  # plugin integrity manifest (TRDD-bbff5bc5 canonical)
+        ".cpv-self-hashes.json",  # legacy compat copy (removed in v2.53.0)
+    }
+)
+
+# =============================================================================
 # Per-file safety limits (issue #15 — scan_all_files() deadlock prevention)
 # =============================================================================
 
@@ -7228,7 +7245,6 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
         # gitignored (research corpora / vendored repos / extracted archives
         # the hardcoded _is_dev_scratch_path list below doesn't cover).
         gi = get_gitignore_filter(plugin_path)
-        judge = make_path_judge(plugin_path)  # TRDD-N4GLZXZ6 (#259)
         for finding in findings:
             if not isinstance(finding, dict):
                 continue
@@ -7261,6 +7277,35 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                     # (`./.config/x` → `<root>/.config/x`, not `<root>/config/x`).
                     file_ref = str((plugin_path.resolve() / fr).resolve())
 
+            cpv_level = severity_map.get(severity, "warning")
+            # R2 round 3 (TRDD-GOXSY4RT): `file_ref` is now ABSOLUTE (needed
+            # for the disk reads below), but the SEGMENT predicates —
+            # vendored, dev-scratch, test, FP-corpus, the agent/command-body
+            # carve-out — must see the PLUGIN-RELATIVE path, or the
+            # directories above the plugin root decide (a plugin checked out
+            # under `/x/tests/` lost every cc-audit finding). `rel` feeds the
+            # predicates, `file_ref` the disk reads. A path outside the root
+            # is reported at its intrinsic severity with no filter applied.
+            rel = ""
+            if file_ref:
+                rel_or_none = _normalize_to_relpath(str(file_ref), plugin_path)
+                if rel_or_none is None:
+                    getattr(report, cpv_level)(
+                        f"cc-audit {rule_id}: {str(message)[:100]}",
+                        file_ref,
+                        line if isinstance(line, int) else 0,
+                    )
+                    issues_found += 1
+                    continue
+                rel = rel_or_none
+
+            # Always-skip well-known runtime artifacts (Cisco scan output,
+            # CPV integrity manifest). Same rationale as the in-process
+            # scanners — these files are scan dumps quoting every pattern
+            # the source-scanner ever flagged, and cc-audit will happily
+            # re-flag them on a re-scan.
+            if file_ref and Path(str(file_ref)).name in ALWAYS_SKIP_BASENAMES:
+                continue
             # CPV self-scan: skip cc-audit findings on files the running CPV
             # has marked as canonical (validator source / cpv-fix-validation refs
             # / security tests). cc-audit hands back absolute paths;
@@ -7280,11 +7325,11 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                 except OSError:
                     pass
 
-            # v2.43/v2.44/v2.48 — drop findings inside vendored / cached / build dirs,
-            # gitignored dev-scratch dirs and test files (fixture strings by design).
-            # TRDD-N4GLZXZ6 (#259): file_ref is ABSOLUTE here, so the names are judged on
-            # the plugin-RELATIVE path; folders above the plugin never drop findings.
-            if file_ref and judge.exempt(str(file_ref)):
+            # v2.43 — drop findings inside vendored / cached / build dirs.
+            if file_ref and _is_vendored_dep_path(rel):
+                continue
+            # v2.44 — drop findings inside gitignored dev-scratch dirs.
+            if file_ref and _is_dev_scratch_path(rel):
                 continue
             # Issue #67 — drop findings inside ANY path the plugin's own
             # .gitignore excludes (generalises the hardcoded dev-scratch list
@@ -7292,6 +7337,17 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             if file_ref and _external_finding_is_gitignored(str(file_ref), gi):
                 continue
 
+            # v2.48 P-2 sibling — drop findings on Python test files.
+            # Pytest test files (test_*.py, *_test.py, conftest.py, anything
+            # under tests/) ship with fixture strings containing the very
+            # tokens the rules detect, so the test can verify the detector
+            # fires. cc-audit grep-matches the file content directly,
+            # missing these as fixtures. Other CPV scanners (RC-37 in
+            # `check_phase1_supply_chain_rules`, RC-21 / RC-65 in their
+            # respective phase scanners) already early-exit on
+            # `_is_test_file_path`; this brings cc-audit in line.
+            if file_ref and _is_test_file_path(rel):
+                continue
             # v2.48 P-3 — drop findings on rule-corpus markdown.
             # `is_fp_corpus_markdown` requires both directory shape AND
             # an in-file marker, so coincidental `fixtures/` markdown
@@ -7301,7 +7357,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                     fpath = Path(str(file_ref))
                     if fpath.is_file() and fpath.stat().st_size < 2_000_000:
                         body = fpath.read_text(encoding="utf-8", errors="ignore")
-                        if judge.is_fp_corpus(str(file_ref), body):
+                        if is_fp_corpus_markdown(rel, body):
                             continue
                 except OSError:
                     pass
@@ -7320,8 +7376,8 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             # cc-audit's signal on those exact files. Everything
             # else (references/, troubleshooting.md, design specs,
             # changelogs, READMEs, chat-history exports) is doc.
-            if file_ref and str(file_ref).lower().endswith((".md", ".mdx", ".markdown")):
-                f_norm = str(file_ref).lower().replace("\\", "/")
+            if file_ref and rel.lower().endswith((".md", ".mdx", ".markdown")):
+                f_norm = rel.lower()
                 f_basename = f_norm.rsplit("/", 1)[-1] if "/" in f_norm else f_norm
                 # Executable AI-facing markdown: SKILL.md, agent
                 # body (file directly under /agents/), command body
@@ -7356,7 +7412,6 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             if file_ref and isinstance(line, int) and line > 0 and _line_is_status_report_message(file_ref, line):
                 continue
 
-            cpv_level = severity_map.get(severity, "warning")
             report_fn = getattr(report, cpv_level)
             report_fn(f"cc-audit {rule_id}: {str(message)[:100]}", file_ref, line if isinstance(line, int) else 0)
             issues_found += 1
@@ -7726,7 +7781,6 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
     # Issue #67 — gitignore filter built ONCE; drop tirith findings whose path
     # the plugin's own .gitignore excludes (gitignored = not shipped).
     gi = get_gitignore_filter(plugin_path)
-    judge = make_path_judge(plugin_path)  # TRDD-N4GLZXZ6 (#259)
     for finding in findings:
         if not isinstance(finding, dict):
             continue
@@ -7768,27 +7822,49 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         # markdown as tirith findings.
         if file_ref:
             f_str = str(file_ref)
-            if cpv_self_scan_skip(f_str):
+            # R2 round 3 (TRDD-GOXSY4RT): the segment predicates below must see
+            # the PLUGIN-RELATIVE path. Local/nix mode is handed the absolute
+            # plugin path and reports absolute paths, so the directories ABOVE
+            # the plugin root used to decide (a plugin under `/x/tests/` lost
+            # every finding). Docker mode reports CONTAINER paths under the
+            # read-only `/scan` mount, which do not exist on the host — map
+            # that prefix back to plugin-relative first, or every docker-mode
+            # path would look outside the root. A path that does not
+            # normalise is reported at its intrinsic severity, no filter.
+            if mode == "docker" and (f_str == "/scan" or f_str.startswith("/scan/")):
+                f_str = f_str[len("/scan") :].lstrip("/") or "."
+            rel_or_none = _normalize_to_relpath(f_str, plugin_path)
+            if rel_or_none is None:
+                report_fn(f"tirith {rule_id}: {str(msg)[:120]}", f_str, line)
+                issues_found += 1
                 continue
-            # TRDD-N4GLZXZ6 (#259): tirith hands back ABSOLUTE paths; vendored /
-            # dev-scratch / test-file names are judged on the plugin-relative path only.
-            if judge.exempt(f_str):
+            rel = rel_or_none
+            f_abs = str(plugin_path / rel)
+            if _is_always_skip_basename(rel):
+                continue
+            if cpv_self_scan_skip(f_abs):
+                continue
+            if _is_vendored_dep_path(rel):
+                continue
+            if _is_dev_scratch_path(rel):
+                continue
+            if _is_test_file_path(rel):
                 continue
             # Issue #67 — drop findings inside ANY gitignored path (generalises
             # the hardcoded dev-scratch list above to the actual .gitignore).
-            if _external_finding_is_gitignored(f_str, gi):
+            if _external_finding_is_gitignored(rel, gi):
                 continue
             # Per-line catalog/docstring/comment pattern-source skip.
             if isinstance(line, int) and line > 0:
                 try:
-                    fpath = Path(f_str)
+                    fpath = Path(f_abs)
                     if fpath.is_file() and fpath.stat().st_size < 2_000_000:
                         body = fpath.read_text(encoding="utf-8", errors="ignore")
-                        if cpv_self_scan_skip_line(f_str, body, int(line)):
+                        if cpv_self_scan_skip_line(rel, body, int(line)):
                             continue
                         # FP-corpus markdown skip (file-level, requires
                         # both directory shape AND in-file marker).
-                        if judge.is_fp_corpus(f_str, body):
+                        if is_fp_corpus_markdown(rel, body):
                             continue
                 except OSError:
                     pass
@@ -8624,6 +8700,23 @@ def _plugin_relpath(file_ref: str, roots: tuple[Path, ...]) -> str | None:
             continue
         return None if rel.parts and rel.parts[0] == ".." else rel.as_posix()
     return None
+
+
+def _is_always_skip_basename(file_ref: str) -> bool:
+    """Return True iff `file_ref`'s basename is in ALWAYS_SKIP_BASENAMES.
+
+    Helper for external-scanner parsers (cc-audit, trufflehog, semgrep,
+    tirith, Cisco — v2.48 dropped gitleaks) to filter out runtime-artifact
+    files at the finding level — same skip the in-process scanners apply
+    at the file-walk level. Without this, an external scanner re-runs
+    after a Cisco scan would surface findings against the leftover
+    `.cpv-cisco-scan.json` dump.
+
+    Empty / falsy refs return False.
+    """
+    if not file_ref:
+        return False
+    return Path(str(file_ref)).name in ALWAYS_SKIP_BASENAMES
 
 
 @dataclass(frozen=True)
@@ -10175,9 +10268,26 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
         # root: a plugin checked out under `/x/vendor/` had every secret
         # dropped, one under `/x/tests/` had every secret demoted. Convert
         # to plugin-relative FIRST so only the plugin's own layout decides.
-        # A path outside the root (cannot normally happen) keeps its raw
-        # form — reported, never silently dropped.
-        rel = _normalize_to_relpath(str(raw_file), plugin_path) or str(raw_file)
+        #
+        # R2 round 3: a path that does NOT normalise (outside the root, e.g.
+        # a symlink trufflehog followed out of the tree) must NOT fall back to
+        # the raw absolute path — that path would re-enter the same segment
+        # filters and be dropped or demoted by the directories ABOVE the
+        # root, which is the exact bug the conversion exists to fix. Report it
+        # at its intrinsic severity with no filter applied (the gitignore check
+        # cannot match an outside-root path either). Reported, never dropped.
+        verdict_word = "VERIFIED" if verified else "UNVERIFIED"
+        intrinsic_level = "critical" if verified else "major"
+        rel_or_none = _normalize_to_relpath(str(raw_file), plugin_path)
+        if rel_or_none is None:
+            getattr(report, intrinsic_level)(
+                f"trufflehog {verdict_word} secret: detector={detector}",
+                str(raw_file),
+                line_no,
+            )
+            issues += 1
+            continue
+        rel = rel_or_none
 
         # Apply CPV's FP-reduction — demote in test/doc/sample contexts.
         # Also skip CPV's own validator-source files + tests + fixtures
@@ -10226,7 +10336,7 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
         # finding. Demote on the plugin-relative path; "" matches no demotion pattern.
         level = effective_severity(base_level, rel_in_plugin)
         getattr(report, level)(
-            f"trufflehog {'VERIFIED' if verified else 'UNVERIFIED'} secret: detector={detector}",
+            f"trufflehog {verdict_word} secret: detector={detector}",
             rel,
             line_no,
         )
@@ -10305,12 +10415,21 @@ def check_semgrep(plugin_path: Path, report: ValidationReport) -> int:
         message = (finding.get("extra", {}) or {}).get("message", "")[:80]
         severity = (finding.get("extra", {}) or {}).get("severity", "WARNING")
         cpv_level = severity_map.get(severity, "warning")
-        rel = finding.get("path", "?")
-        try:
-            rel = str(Path(rel).resolve().relative_to(plugin_path.resolve()))
-        except (ValueError, OSError):
-            pass
+        raw_path = str(finding.get("path", "?"))
         line_no = (finding.get("start", {}) or {}).get("line", 0)
+        # R2 round 3 (TRDD-GOXSY4RT): semgrep is handed the ABSOLUTE plugin
+        # path, so it reports ABSOLUTE paths. The old `resolve().relative_to`
+        # fell back to that raw absolute path on failure, and every segment
+        # filter below (vendored, dev-scratch, test, FP-corpus,
+        # effective_severity) then matched the directories ABOVE the plugin
+        # root. Normalise first; a path outside the root is reported at its
+        # intrinsic severity with no filter applied — never dropped.
+        rel_or_none = _normalize_to_relpath(raw_path, plugin_path)
+        if rel_or_none is None:
+            getattr(report, cpv_level)(f"semgrep {rule_id}: {message}", raw_path, line_no)
+            issues += 1
+            continue
+        rel = rel_or_none
         # Skip CPV's own validator regex sources + tests + fixtures
         # under the same hash-gated self-scan rule applied elsewhere.
         if cpv_self_scan_skip(rel):
@@ -10499,6 +10618,7 @@ def make_snyk_should_skip(plugin_path: Path) -> "Callable[[str, int | None], boo
             return True
         if judge.exempt(file_path):
             return True
+        # (Normalises against the plugin root internally — same verdict as `rel`.)
         if _external_finding_is_gitignored(file_path, snyk_gi):
             return True
         return False
