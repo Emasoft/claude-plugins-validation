@@ -1171,14 +1171,13 @@ def lint_javascript(
     if any("tests" in p.parts for p in files):
         _prefix = (repo_root.resolve() / "tests" / "fixtures").parts
 
-        def _is_test_fixture(p: Path) -> bool:
+        def _is_test_fixture(q: Path) -> bool:
             try:
-                return p.resolve().parts[: len(_prefix)] == _prefix
+                return q.resolve().parts[: len(_prefix)] == _prefix
             except OSError:
                 return False
 
         files = [f for f in files if not _is_test_fixture(f)]
-    files = [f for f in files if not _is_test_fixture(f)]
     if not files:
         return True
 

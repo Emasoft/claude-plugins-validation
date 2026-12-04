@@ -54,10 +54,20 @@ class FakeResult:
 
 
 def _make_run(*results: FakeResult):
-    """Return a ``_run_linter`` mock yielding each FakeResult in turn."""
+    """Return a ``_run_linter`` mock yielding each FakeResult in turn.
+
+    The scanner probe (``ruff --version``) is answered out-of-band: it is called
+    only while ``cpv_scanner_cache._VERSION_CACHE`` is cold, so whether it fires
+    depends on what ran earlier in the session. Consuming a queued result for it
+    made these tests order-dependent (assert 0 == 1 when the cache was warm).
+    """
     queue = list(results)
 
     def fake_run(tool, mirror, files, **kwargs):  # noqa: ANN001, ANN003, ARG001 — parity with subprocess.run
+        if kwargs.get("extra_args") == ("--version",) or any(
+            getattr(f, "name", "") == "cpv-version-probe.txt" for f in files
+        ):
+            return FakeResult(0, "1.0.0", "")
         if not queue:
             return FakeResult(0, "", "")
         return queue.pop(0)
@@ -197,14 +207,9 @@ class TestSurface2LintSubcommand:
         # main() routes through lint_repo -> lint_python; mock the seam so no
         # real ruff is needed and only python is "detected".
         with patch("cpv_lint_engine._resolve", side_effect=_ruff_present):
-            # Two queued results: the scanner runs a ruff --version probe in the
-            # sandbox BEFORE the lint itself (the version feeds the cache key).
-            # One result made _make_run's empty-queue fallback answer the real
-            # lint with rc=0, so rc came back 0. Mirrors the clean-repo test
-            # below, which already queues two.
             with patch(
                 "cpv_lint_sandbox.run_tool",
-                side_effect=_make_run(FakeResult(0, "ruff 0.0.0", ""), FakeResult(1, ruff_stdout, "")),
+                side_effect=_make_run(FakeResult(1, ruff_stdout, "")),
             ):
                 rc = main([str(tmp_path)])
 
