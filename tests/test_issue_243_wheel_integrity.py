@@ -21,11 +21,11 @@ import json
 import os
 import re
 import sys
+import tomllib
 from pathlib import Path
 from urllib.error import URLError
 
 import pytest
-import tomllib
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 _SCRIPTS = Path(os.environ.get("CPV_TEST243_SCRIPTS_DIR") or (REPO_ROOT / "scripts"))

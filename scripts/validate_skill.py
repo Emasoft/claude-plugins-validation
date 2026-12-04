@@ -86,8 +86,8 @@ from cpv_validation_common import (  # noqa: E402  (import below conditional yam
     validate_no_duplicate_frontmatter_keys,
     warn_fork_background_default,
 )
-from cpv_validation_common import (
-    parse_frontmatter as _shared_parse_frontmatter,  # noqa: E402
+from cpv_validation_common import (  # noqa: E402  (import below conditional yaml fallback)
+    parse_frontmatter as _shared_parse_frontmatter,
 )
 
 # Maximum recommended SKILL.md line count per Anthropic docs
