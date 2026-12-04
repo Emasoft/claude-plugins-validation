@@ -57,7 +57,10 @@ def test_advisory_key_in_inert_list(tmp_path: Path) -> None:
 def test_advisory_key_never_changes_a_severity(tmp_path: Path) -> None:
     """Control: declaring the key does NOT suppress a skillaudit finding."""
     _write_manifest(tmp_path, {"skillaudit_advisory": True})
-    target = tmp_path / "docs" / "note.md"
+    # NOT under docs/: that prefix is deliberately doc-only (cpv_surface_class
+    # DOC_ONLY_DIR_PREFIXES), so a finding there is reported inert by design.
+    # This test is about the advisory KEY, so it uses a path the scanner grades.
+    target = tmp_path / "skills" / "s" / "note.md"
     target.parent.mkdir(parents=True)
     target.write_text(f"# Doc\n\n{LINE}\n", encoding="utf-8")
     report = ValidationReport()
