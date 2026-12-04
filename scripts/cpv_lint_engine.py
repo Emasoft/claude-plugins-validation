@@ -1153,6 +1153,15 @@ def lint_javascript(
     .ts/.tsx/.mts/.cts go to oxlint from PATH only, never through the npx/bunx fallback (TRDD-OR8RSZOW); when
     oxlint is absent a row says TypeScript was not linted. CPV ships no TypeScript parser.
     """
+    # Issue #176 precedent: test fixtures (e.g. tests/fixtures/mods_native_parity/...)
+    # are deliberately malformed test data, not shipped plugin code. The mypy
+    # (`--exclude ...|tests/fixtures`) and markdown-style linters already drop any
+    # path with a `fixtures` segment; eslint did not, so 88 no-unused-vars findings
+    # came from fixtures alone. Correct the RULE here rather than dropping a match:
+    # fixtures are out of scope for the lint phase. This is a scope correction, not a
+    # suppression — the same file list still feeds every other phase (security scan
+    # included), which retains its own path policy.
+    files = [f for f in files if "fixtures" not in f.parts]
     if not files:
         return True
 
