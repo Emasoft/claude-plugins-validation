@@ -764,7 +764,18 @@ def test_tool_policy_has_an_entry_for_every_tool_the_engine_resolves() -> None:
     assert all(isinstance(p, sb.ToolPolicy) for p in sb.TOOL_POLICY.values())
 
 
-_MEASURED_TOOLS = ("ruff", "eslint", "markdownlint-cli2", "yamllint", "shellcheck", "mypy", "oxlint")
+_MEASURED_TOOLS = (
+    "ruff",
+    "eslint",
+    "markdownlint-cli2",
+    "yamllint",
+    "shellcheck",
+    "mypy",
+    "oxlint",
+    "stylelint",
+    "htmlhint",
+    "hadolint",
+)
 
 def test_tool_policy_entries_are_consistent_with_the_env_drop_and_the_cpv_configs() -> None:
     cpv_flag_tools = {
@@ -773,6 +784,9 @@ def test_tool_policy_entries_are_consistent_with_the_env_drop_and_the_cpv_config
         "oxlint": "oxlint",
         "markdownlint-cli2": "markdownlint",
         "yamllint": "yamllint",
+        "stylelint": "stylelint",
+        "htmlhint": "htmlhint",
+        "hadolint": "hadolint",
         "rustfmt": "rustfmt",
     }
     for tool, policy in sb.TOOL_POLICY.items():
@@ -2411,3 +2425,83 @@ def test_b3_mypy_ignores_ancestor_config(tmp_path: Path, monkeypatch: pytest.Mon
     assert "no-untyped-def" in ctl.stdout, ctl.stdout
     res = _measured_run("mypy", target, files, ("--ignore-missing-imports", "--no-error-summary"), anc, monkeypatch, no_discovery=True)
     assert res.rows == [] and "no-untyped-def" not in res.stdout, res.stdout
+
+def test_b3_stylelint_ignores_ancestor_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """stylelint 18.2.0, MEASURED on this host: without -c an ancestor .stylelintrc applies its "rules" (positive
+    control); with the CPV config ({"rules": {}}) it does not. A config in $HOME is never read, with or without -c.
+    """
+    if not sb._resolve_tool_prefix("stylelint"):
+        pytest.skip("stylelint cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    (anc / ".stylelintrc").write_text('{"rules": {"color-hex-length": "long"}}\n')
+    files = {"a.css": "a { color: #fff; }\n"}
+    ctl = _measured_run("stylelint", target, files, (), anc, monkeypatch, no_discovery=False)
+    assert "color-hex-length" in (ctl.stdout + ctl.stderr), ctl.stdout + ctl.stderr
+    res = _measured_run("stylelint", target, files, (), anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and "color-hex-length" not in (res.stdout + res.stderr), res.stdout + res.stderr
+    # a config in $HOME is never read by stylelint 18.2.0, with or without -c: the positive control proves it inert
+    (anc / ".stylelintrc").unlink()
+    (home / ".stylelintrc").write_text('{"rules": {"color-hex-length": "long"}}\n')
+    home_ctl = _measured_run("stylelint", target, files, (), anc, monkeypatch, no_discovery=False)
+    # WHY the error shape: with the ancestor config gone stylelint finds NO config at all and fails hard
+    # ("No configuration provided", rc 78). That failure IS the proof the $HOME config was not applied: had it
+    # been read, the run would have succeeded and reported color-hex-length. The assertion pins both facts.
+    assert home_ctl.returncode == 78 and "No configuration provided" in (home_ctl.stdout + home_ctl.stderr), (
+        home_ctl.returncode, home_ctl.stdout + home_ctl.stderr)
+    assert "color-hex-length" not in (home_ctl.stdout + home_ctl.stderr), home_ctl.stdout + home_ctl.stderr
+
+
+def test_b3_htmlhint_ignores_ancestor_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """htmlhint 1.9.2, MEASURED on this host: without -c an ancestor .htmlhintrc applies its "head-script-disabled"
+    rule (positive control); with the CPV config it does not. A config in $HOME is never read, with or without -c.
+    """
+    if not sb._resolve_tool_prefix("htmlhint"):
+        pytest.skip("htmlhint cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    (anc / ".htmlhintrc").write_text('{"head-script-disabled": true}\n')
+    (home / ".htmlhintrc").write_text('{"head-script-disabled": true}\n')
+    files = {"a.html": "<!DOCTYPE html><html><head><script>var a=1;</script></head><body></body></html>\n"}
+    ctl = _measured_run("htmlhint", target, files, (), anc, monkeypatch, no_discovery=False)
+    assert "head-script-disabled" in (ctl.stdout + ctl.stderr), ctl.stdout + ctl.stderr
+    res = _measured_run("htmlhint", target, files, (), anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and "head-script-disabled" not in (res.stdout + res.stderr), res.stdout + res.stderr
+
+
+def test_b3_hadolint_ignores_ancestor_and_home_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """hadolint 2.15.1, MEASURED on this host: hadolint discovers NO config above the cwd (a .hadolint.yaml one
+    level above the mirror root is not read), but it DOES read $HOME/.hadolint.yaml, which is an ancestor of a
+    cache-rooted mirror. Without --config that $HOME config applies its "override: info: [DL3020]" section (the
+    positive control: level "info" instead of "error"); with the CPV config (--config) it does not. WHY override
+    and not "ignored": hadolint 2.15.1 ignores the "ignored:" key of $HOME/.hadolint.yaml, and "override" works.
+    HADOLINT_CONFIG is dropped by safe_env (HADOLINT_*).
+    """
+    if not sb._resolve_tool_prefix("hadolint"):
+        pytest.skip("hadolint cannot be resolved on this host")
+    anc = tmp_path / "anc"
+    anc.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    target = tmp_path / "plugin"
+    target.mkdir()
+    files = {"Dockerfile": "FROM alpine\nADD foo /bar/\n"}
+    (home / ".hadolint.yaml").write_text("override:\n  info:\n    - DL3020\n")
+    ctl = _measured_run("hadolint", target, files, ("-f", "json"), anc, monkeypatch, no_discovery=False)
+    assert '"level":"info"' in (ctl.stdout + ctl.stderr), ctl.stdout + ctl.stderr
+    res = _measured_run("hadolint", target, files, ("-f", "json"), anc, monkeypatch, no_discovery=True)
+    assert res.rows == [] and '"level":"info"' not in (res.stdout + res.stderr), res.stdout + res.stderr

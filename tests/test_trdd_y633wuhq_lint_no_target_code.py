@@ -629,6 +629,10 @@ def test_m3_pyright_venv_python(tmp_path: Path) -> None:
         _write(plugin / "ev" / "bin" / "python", _sh_marker(marker) + "exit 1\n", exe=True)
         _write(plugin / "pyrightconfig.json", json.dumps({"venvPath": ".", "venv": "ev"}))
 
+    # MEASURED 2026-12-04 on this host (pyright 1.1.403): the pyrightconfig venvPath/venv route does not spawn the
+    # venv interpreter. --verbose says "Did not find any site-packages dirs. Falling back on python interpreter" and
+    # runs python3 from PATH; --pythonpath ev/bin/python DOES run the marker (rc=0). So the direct control cannot write
+    # the marker for this version, NOT-EXERCISED is honest, and control_required=True would fail on pyright itself, not on CPV.
     _route(tmp_path, "M3 pyright venv python", build, lang="python",
            control=lambda p: (["pyright", "scripts/main.py"], p), spawn_names={"pyright"}, tool_words=("pyright",),
            control_required=False)

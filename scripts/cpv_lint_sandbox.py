@@ -87,6 +87,9 @@ _CONFIG_FILES: dict[str, str] = {
     "mypy": "cpv-mypy.ini",
     "markdownlint": "cpv-markdownlint.json",
     "yamllint": "cpv-yamllint.yaml",
+    "stylelint": "cpv-stylelint.json",
+    "htmlhint": "cpv-htmlhint.json",
+    "hadolint": "cpv-hadolint.yaml",
     "rustfmt": "rustfmt.toml",  # rustfmt --config-path takes this file
 }
 
@@ -726,7 +729,16 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         allowed_extra_args=("-d", "relaxed", "--format", "parsable", "--version"),
         measured=True,
     ),
-    "hadolint": ToolPolicy(config_names=(".hadolint.yaml", ".hadolint.yml")),
+    # measured=True (commit B2b): test_b3_hadolint_ignores_ancestor_and_home_config, hadolint 2.15.1 on macOS:
+    # hadolint reads NO config above the cwd (an ancestor .hadolint.yaml is not discovered), but it does read
+    # $HOME/.hadolint.yaml, an ancestor of a cache-rooted mirror: without --config that config applies its
+    # "override" section (positive control); with --config <CPV config> it does not. HADOLINT_CONFIG is dropped.
+    "hadolint": ToolPolicy(
+        config_names=(".hadolint.yaml", ".hadolint.yml"),
+        no_discovery_args=("--config", str(config_path("hadolint"))),
+        allowed_extra_args=("-f", "json", "--version"),
+        measured=True,
+    ),
     "xmllint": ToolPolicy(),
     "stylelint": ToolPolicy(
         config_names=(
@@ -744,8 +756,24 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             *_PRETTIER_NAMES,
         ),
         env_vars=_NODE_ENV,
+        # measured=True (commit B2b): test_b3_stylelint_ignores_ancestor_config, stylelint 18.2.0 on macOS:
+        # without -c an ancestor .stylelintrc applies its "rules" (positive control); with -c the CPV config
+        # ({"rules": {}}) it does not. stylelint reads no config from $HOME or $XDG_CONFIG_HOME (measured).
+        no_discovery_args=("-c", str(config_path("stylelint"))),
+        allowed_extra_args=("--formatter=json", "--version"),
+        measured=True,
     ),
-    "htmlhint": ToolPolicy(config_names=(".htmlhintrc",), env_vars=_NODE_ENV),
+    # measured=True (commit B2b): test_b3_htmlhint_ignores_ancestor_config, htmlhint 1.9.2 on macOS: without -c
+    # an ancestor .htmlhintrc applies its "head-script-disabled" rule (positive control); with -c the CPV config
+    # it does not. htmlhint reads no config from $HOME (measured). --version is needed for the cache-key probe;
+    # it exits 0 with no file even after "-c <config>" (probed).
+    "htmlhint": ToolPolicy(
+        config_names=(".htmlhintrc",),
+        env_vars=_NODE_ENV,
+        no_discovery_args=("-c", str(config_path("htmlhint"))),
+        allowed_extra_args=("--formatter=json", "--version"),
+        measured=True,
+    ),
     "sqlfluff": ToolPolicy(
         config_names=(".sqlfluff", ".sqlfluffignore", "setup.cfg", "tox.ini", "pep8.ini", "pyproject.toml"),
         no_discovery_args=("--ignore-local-config",),
