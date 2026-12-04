@@ -264,3 +264,59 @@ def test_should_skip_predicates_use_plugin_relative_path(tmp_path: Path, factory
     assert skip("node_modules/dep/index.js", None) is True
     # Outside the root is never skipped.
     assert skip(str(outside), None) is False
+
+
+
+# ---------------------------------------------------------------------------
+# semgrep: the secret pack must not inherit the test-path exemption
+# ---------------------------------------------------------------------------
+
+
+def _run_semgrep_pack(
+    monkeypatch: pytest.MonkeyPatch, plugin: Path, pack: str, rel: str, check_id: str
+) -> ValidationReport:
+    """Fake semgrep answering ONE pack with one finding on ``plugin/rel``, the other with none."""
+    target = plugin / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("TOKEN = 1\n", encoding="utf-8")
+
+    def handler(cmd_argv: Any, **kwargs: Any) -> Any:
+        answered = cmd_argv[cmd_argv.index("--config") + 1]
+        results = []
+        if answered == pack:
+            results = [
+                {
+                    "check_id": check_id,
+                    "path": str(target),
+                    "start": {"line": 1},
+                    "extra": {"message": "m", "severity": "ERROR"},
+                }
+            ]
+        return subprocess.CompletedProcess(cmd_argv, 0, stdout=json.dumps({"results": results}), stderr="")
+
+    monkeypatch.setattr(vs.shutil, "which", _which("semgrep"))
+    monkeypatch.setattr(vs.subprocess, "run", _fake_run("semgrep", handler))
+    report = ValidationReport()
+    vs.check_semgrep(plugin, report)
+    return report
+
+
+def test_semgrep_secret_pack_keeps_a_secret_under_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A token in tests/ is reported: the secret pack runs with include_tests=False (TRDD-GOXSY4RT R2)."""
+    plugin, _ = _make_tree(tmp_path)
+    report = _run_semgrep_pack(
+        monkeypatch,
+        plugin,
+        "p/secrets",
+        "tests/test_x.py",
+        "generic.secrets.security.detected-stripe-api-key.detected-stripe-api-key",
+    )
+    # MINOR is the fixture-name demotion (effective_severity), never a drop.
+    assert _levels_by_file(report, "semgrep") == {"tests/test_x.py": "MINOR"}
+
+
+def test_semgrep_pattern_pack_still_exempts_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pattern finding in tests/ stays exempt: fixtures legitimately contain the shapes."""
+    plugin, _ = _make_tree(tmp_path)
+    report = _run_semgrep_pack(monkeypatch, plugin, "p/security-audit", "tests/test_x.py", "python.lang.security.audit.x")
+    assert [r for r in report.results if r.file is not None] == []

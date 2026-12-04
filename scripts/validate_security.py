@@ -10379,9 +10379,23 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
 def check_semgrep(plugin_path: Path, report: ValidationReport) -> int:
     """Run semgrep for static-analysis security checks if installed (RC-102 part 3).
 
-    semgrep ships thousands of rules across many ecosystems via the
-    p/security-audit and p/secrets rule packs. Use lightweight registry
-    rules so the call is bounded.
+    semgrep ships thousands of rules across many ecosystems. The scan runs once
+    per rule pack, because the two packs need DIFFERENT path filters:
+
+    - ``p/security-audit`` is a PATTERN pack: test fixtures legitimately
+      contain the very shapes it looks for, so its findings honour the full
+      test-path exemption.
+    - ``p/secrets`` is a SECRET pack. A committed token in ``tests/``,
+      ``fixtures/`` or ``test_*.py`` ships with the plugin and is exactly as
+      usable by whoever clones the repo, so this pass runs with
+      ``include_tests=False`` (TRDD-GOXSY4RT R2: the same rule trufflehog
+      follows — a test path must never silence a secret). The packs are
+      invoked separately rather than with two ``--config`` flags because a
+      finding's ``check_id`` does not identify its pack reliably
+      (`p/secrets` reports ``generic.secrets.security.…``), so one invocation
+      could not tell the two filters apart.
+
+    Returns the number of findings reported across both packs.
     """
     if not shutil.which("semgrep"):
         report.warning(
@@ -10391,111 +10405,120 @@ def check_semgrep(plugin_path: Path, report: ValidationReport) -> int:
         return 0
 
     issues = 0
-    try:
-        result = subprocess.run(
-            [
-                "semgrep",
-                "--config",
-                "p/security-audit",
-                "--config",
-                "p/secrets",
-                "--json",
-                "--quiet",
-                "--no-rewrite-rule-ids",
-                "--metrics",
-                "off",
-                str(plugin_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-    except subprocess.TimeoutExpired:
-        report.warning("semgrep: timed out after 300s — scan aborted")
-        return 0
-    except FileNotFoundError:
-        report.warning("semgrep: binary disappeared between probe and exec")
-        return 0
-
-    if not (result.stdout or "").strip().startswith("{"):
-        if result.returncode == 0:
-            report.passed("semgrep: no findings (security-audit + secrets packs clean)")
-        return 0
-
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        report.info(f"semgrep: could not parse JSON output (exit {result.returncode})")
-        return 0
-
+    clean_packs: list[str] = []
+    # Issue #67 — gitignore filter built ONCE; drop semgrep findings whose path
+    # the plugin's own .gitignore excludes (gitignored = not shipped).
+    gi = get_gitignore_filter(plugin_path)
+    judge = make_path_judge(plugin_path)  # TRDD-N4GLZXZ6 (#259)
     severity_map = {
         "ERROR": "major",
         "WARNING": "minor",
         "INFO": "info",
     }
-    # Issue #67 — gitignore filter built ONCE; drop semgrep findings whose path
-    # the plugin's own .gitignore excludes (gitignored = not shipped).
-    gi = get_gitignore_filter(plugin_path)
-    judge = make_path_judge(plugin_path)  # TRDD-N4GLZXZ6 (#259)
-    for finding in data.get("results", []):
-        if not isinstance(finding, dict):
-            continue
-        rule_id = finding.get("check_id") or "?"
-        message = (finding.get("extra", {}) or {}).get("message", "")[:80]
-        severity = (finding.get("extra", {}) or {}).get("severity", "WARNING")
-        cpv_level = severity_map.get(severity, "warning")
-        raw_path = str(finding.get("path", "?"))
-        line_no = (finding.get("start", {}) or {}).get("line", 0)
-        # R2 round 3 (TRDD-GOXSY4RT): semgrep is handed the ABSOLUTE plugin
-        # path, so it reports ABSOLUTE paths. The old `resolve().relative_to`
-        # fell back to that raw absolute path on failure, and every segment
-        # filter below (vendored, dev-scratch, test, FP-corpus,
-        # effective_severity) then matched the directories ABOVE the plugin
-        # root. Normalise first; a path outside the root is reported at its
-        # intrinsic severity with no filter applied — never dropped.
-        rel_or_none = _normalize_to_relpath(raw_path, plugin_path)
-        if rel_or_none is None:
-            getattr(report, cpv_level)(f"semgrep {rule_id}: {message}", raw_path, line_no)
-            issues += 1
-            continue
-        rel = rel_or_none
-        # Skip CPV's own validator regex sources + tests + fixtures
-        # under the same hash-gated self-scan rule applied elsewhere.
-        if cpv_self_scan_skip(rel):
-            continue
-        # v2.43/v2.44 — drop findings inside vendored / cached / build dirs, gitignored
-        # dev-scratch dirs (docs_dev/, reports_dev/, ...) and test files (fixture tokens by
-        # design). TRDD-N4GLZXZ6 (#259): judged on the plugin-RELATIVE path only; `rel`
-        # itself stays raw for the gitignore check and the emitted finding.
-        rel_in_plugin = judge.rel(rel) or ""
-        if judge.exempt(rel):
-            continue
-        # Issue #67 — drop findings inside ANY gitignored path (generalises the
-        # hardcoded dev-scratch list above to the actual .gitignore).
-        if _external_finding_is_gitignored(rel, gi):
-            continue
-        # FP-corpus markdown skip (file-level, requires both directory
-        # shape AND in-file marker) so corpus exemplars don't fire.
-        try:
-            fpath = plugin_path / rel
-            if fpath.is_file() and fpath.stat().st_size < 2_000_000:
-                body = fpath.read_text(encoding="utf-8", errors="ignore")
-                if judge.is_fp_corpus(rel, body):
-                    continue
-                # Per-line catalog/docstring/comment pattern-source skip.
-                if isinstance(line_no, int) and line_no > 0 and cpv_self_scan_skip_line(rel, body, int(line_no)):
-                    continue
-        except OSError:
-            pass
-        # TRDD-N4GLZXZ6 (#259): demote on the plugin-relative path only; "" matches no
-        # demotion pattern, so an unplaceable path is never demoted.
-        cpv_level_eff = effective_severity(cpv_level, rel_in_plugin)
-        getattr(report, cpv_level_eff)(f"semgrep {rule_id}: {message}", rel, line_no)
-        issues += 1
 
-    if issues == 0 and result.returncode == 0:
+    for pack, include_tests in (("p/security-audit", True), ("p/secrets", False)):
+        try:
+            result = subprocess.run(
+                [
+                    "semgrep",
+                    "--config",
+                    pack,
+                    "--json",
+                    "--quiet",
+                    "--no-rewrite-rule-ids",
+                    "--metrics",
+                    "off",
+                    str(plugin_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+        except subprocess.TimeoutExpired:
+            report.warning(f"semgrep {pack}: timed out after 300s — scan aborted")
+            continue
+        except FileNotFoundError:
+            report.warning("semgrep: binary disappeared between probe and exec")
+            return issues
+
+        if not (result.stdout or "").strip().startswith("{"):
+            if result.returncode == 0:
+                clean_packs.append(pack)
+            continue
+
+        try:
+            data = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            report.info(f"semgrep {pack}: could not parse JSON output (exit {result.returncode})")
+            continue
+
+        pack_had_finding = False
+        for finding in data.get("results", []):
+            if not isinstance(finding, dict):
+                continue
+            rule_id = finding.get("check_id") or "?"
+            message = (finding.get("extra", {}) or {}).get("message", "")[:80]
+            severity = (finding.get("extra", {}) or {}).get("severity", "WARNING")
+            cpv_level = severity_map.get(severity, "warning")
+            raw_path = str(finding.get("path", "?"))
+            line_no = (finding.get("start", {}) or {}).get("line", 0)
+            # R2 round 3 (TRDD-GOXSY4RT): semgrep is handed the ABSOLUTE plugin
+            # path, so it reports ABSOLUTE paths. The old `resolve().relative_to`
+            # fell back to that raw absolute path on failure, and every segment
+            # filter below (vendored, dev-scratch, test, FP-corpus,
+            # effective_severity) then matched the directories ABOVE the plugin
+            # root. Normalise first; a path outside the root is reported at its
+            # intrinsic severity with no filter applied — never dropped.
+            rel_or_none = _normalize_to_relpath(raw_path, plugin_path)
+            if rel_or_none is None:
+                getattr(report, cpv_level)(f"semgrep {rule_id}: {message}", raw_path, line_no)
+                issues += 1
+                pack_had_finding = True
+                continue
+            rel = rel_or_none
+            # Skip CPV's own validator regex sources + tests + fixtures
+            # under the same hash-gated self-scan rule applied elsewhere.
+            if cpv_self_scan_skip(rel):
+                continue
+            # v2.43/v2.44 — drop findings inside vendored / cached / build dirs,
+            # gitignored dev-scratch dirs (docs_dev/, reports_dev/, ...) and (PATTERN
+            # pack only) test files (fixture tokens by design). TRDD-N4GLZXZ6 (#259):
+            # judged on the plugin-RELATIVE path only; `rel` itself stays raw for the
+            # gitignore check and the emitted finding.
+            rel_in_plugin = judge.rel(rel) or ""
+            if judge.exempt(rel, include_tests=include_tests):
+                continue
+            # Issue #67 — drop findings inside ANY gitignored path (generalises the
+            # hardcoded dev-scratch list above to the actual .gitignore).
+            if _external_finding_is_gitignored(rel, gi):
+                continue
+            # FP-corpus markdown skip (file-level, requires both directory
+            # shape AND in-file marker) so corpus exemplars don't fire.
+            try:
+                fpath = plugin_path / rel
+                if fpath.is_file() and fpath.stat().st_size < 2_000_000:
+                    body = fpath.read_text(encoding="utf-8", errors="ignore")
+                    if judge.is_fp_corpus(rel, body):
+                        continue
+                    # Per-line catalog/docstring/comment pattern-source skip.
+                    if isinstance(line_no, int) and line_no > 0 and cpv_self_scan_skip_line(rel, body, int(line_no)):
+                        continue
+            except OSError:
+                pass
+            # TRDD-N4GLZXZ6 (#259): demote on the plugin-relative path only; "" matches no
+            # demotion pattern, so an unplaceable path is never demoted.
+            cpv_level_eff = effective_severity(cpv_level, rel_in_plugin)
+            getattr(report, cpv_level_eff)(f"semgrep {rule_id}: {message}", rel, line_no)
+            issues += 1
+            pack_had_finding = True
+        if not pack_had_finding and result.returncode == 0:
+            clean_packs.append(pack)
+
+    if issues == 0 and len(clean_packs) == 2:
         report.passed("semgrep: no findings (security-audit + secrets packs clean)")
     return issues
+
+
 
 
 def make_cisco_should_skip(plugin_path: Path) -> "Callable[[str, int | None], bool]":
