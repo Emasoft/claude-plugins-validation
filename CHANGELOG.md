@@ -2,6 +2,134 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.33.0] - 2026-12-04
+
+### Bug Fixes
+
+- **generator:** Generated publish.py refuses to bump when its publish remote is unreadable (TRDD-E4BTHVZO)
+- **generator:** Generated gates G2e build only tracked code and G1 fails closed on an unreadable remote (TRDD-EC72XAC1, TRDD-D348LE41)
+- **security:** Stop exempting the design corpus from the skillaudit scan (TRDD-YXQGLDVG)
+- **security:** Cpv.skillaudit_advisory is inert and a downgrading publish.py is flagged (TRDD-EC13BT9R)
+- **skillaudit:** In-document consent markers cannot lower a finding (TRDD-X5C04JIC, TRDD-9F4VMVF3)
+- **generator:** Generated publish.py resumes an interrupted first publish instead of losing a version (TRDD-ZEC9BPZF)
+- **generator:** Generated publish.py echoes the pre-push hook stdout on a release push (TRDD-ZEC9BPZF)
+- **generator:** Canon pre-push hook decides against the remote being pushed to (#311, TRDD-44AU5TPZ)
+- **hooks:** CPV own pre-push hook classifies by the remote ref of the pushed remote (TRDD-BJ3ONB71)
+- **canon:** Pre-push hook scans the pushed commit and gates release deletions (TRDD-M9FGGOHU, TRDD-5R51F14P, TRDD-44AU5TPZ)
+- **security:** Pre-push scan base comes only from the remote-tracking default ref (TRDD-Y5WQRUWA)
+- **hooks:** Own pre-push version-bump check fails closed (TRDD-1J20UUBT)
+- **hooks:** New-branch bump check no longer excludes tags of the same push (TRDD-1J20UUBT)
+- **hooks:** New-branch bump check reads the release tags from the push URL (TRDD-1J20UUBT)
+- **hooks:** Pushed tag and release commits must carry the working-tree plugin identity (TRDD-1J20UUBT)
+- **generator:** Canon pre-push confirms the tracking tip on the push target before using it as scan base (TRDD-S17CN875)
+- **hooks:** Own pre-push confirms the tracking tip on the push target before using it as scan base (TRDD-S17CN875)
+- **hooks:** Pre-push hooks never print the push url; no remote-name query without a push url (TRDD-XFDWU3M6, TRDD-S17CN875)
+- **hooks:** Show only plain configured remote names; no fetch-url fallback for the release tags (TRDD-XFDWU3M6, TRDD-1J20UUBT, TRDD-S17CN875)
+- **hooks:** Both pre-push hooks take the default branch from the push url, never a fetch-side mirror (TRDD-Y0Z9RUCU)
+- **security:** Canon and CPV publish.py open URLs through an https-only opener ([#287](https://github.com/Emasoft/claude-plugins-validation/issues/287))
+- **security:** Tirith truncated schema-5 output is UNVERIFIED and blocks --strict (TRDD-CUDV1TAB)
+- **security:** INVISIBLE_TEXT entities in README/docs prose are no longer suppressed (TRDD-VCJKOD2Q)
+- **security:** VCJKOD2Q inline-code check is case-insensitive; end-to-end strict test (TRDD-VCJKOD2Q)
+- **security:** Plugin-mode gate keeps RC-125 and RC-126, JavaScript new Function (TRDD-OR7VOOD2)
+- **lint-sandbox:** Containment by identity, wider env drop, per-tool mirror, no silent skip (TRDD-Y633WUHQ)
+- **lint:** Prevent shorter per-process timeouts (TRDD-Y633WUHQ)
+- **lint:** Block incomplete phase-budget results (TRDD-Y633WUHQ)
+- **security:** Every git call on the target tree goes through the hardened helper (TRDD-HD4ANIV5)
+- **lint:** A timeout override may only extend, never shorten (TRDD-Y633WUHQ A5)
+- **lint:** Plain apostrophe in the A5 clamp comment (TRDD-Y633WUHQ)
+- **lint-sandbox:** Close the commit-A review items A1, A4, A9, A12, A14 (TRDD-Y633WUHQ)
+- **lint:** Run every target linter in the sandbox mirror (TRDD-Y633WUHQ B3)
+- **lint-sandbox:** The version probe must not degrade to unknown (TRDD-Y633WUHQ B3)
+- **hooks:** Guard the None sandbox result after two timed-out attempts (TRDD-Y633WUHQ)
+- **canon:** The scaffold passes its own cspell gate (TRDD-0XYAXADY)
+- **skillaudit:** Scan cache key carries a hash of the scanner code (TRDD-PSPT83M8)
+- **skillaudit:** Scan cache key carries the file path and verdict switches; tree-reading files are never cached (TRDD-78DSJXL7, TRDD-PSPT83M8)
+- **skillaudit:** A binary scan that raises is a blocking finding and is never cached as clean (TRDD-9ODUPW1A)
+- **branch-rules:** Emit the owner-ruled rulesets, history rewrite allowed in every ruleset (TRDD-MPCPQW69)
+- **canon:** Keep the semgrep rule name and dictionary it (TRDD-0XYAXADY)
+- **validate-hook:** Pin the ruff rule set the lint sandbox relies on
+- **ci-preflight:** List tracked files through the hardened git helper
+- **skillaudit:** Design/ is never doc-only by folder name (TRDD-YXQGLDVG, #298)
+- **canon:** Retire cpv.canon and the in-tree-source findings (TRDD-NFKQ65E1)
+- **canon:** Stop flagging src/ built into bin/ and all-platform binaries (TRDD-NFKQ65E1)
+- **diagnose:** Stop recommending compile-source removal; fix submodule premise (TRDD-NFKQ65E1)
+- **generator:** Track src/, bin/ and Cargo.lock; build from in-repo src/ (TRDD-NFKQ65E1)
+- **strip:** Refuse compile-source extracts; fail-closed secret gate on every push (TRDD-NFKQ65E1)
+- **lint:** Markdownlint skips repo-root design/archived/ ([#290](https://github.com/Emasoft/claude-plugins-validation/issues/290))
+- **cspell:** A scaffolded publish.py comment trips the cspell gate on NFKQ
+- **security:** Scan secrets and private usernames in skipped paths (TRDD-GOXSY4RT)
+- **security:** Home-anchored username match; scan_for_secrets test paths; plugin-relative trufflehog paths (TRDD-GOXSY4RT)
+- **security:** External-scanner filters see plugin-relative paths (TRDD-GOXSY4RT round 3)
+- **security:** Skillaudit skips judge plugin-relative paths and read only plugin files (TRDD-GOXSY4RT round 4, TRDD-FHBHTZMD)
+- **security:** Semgrep's secret pack no longer inherits the test-path exemption (TRDD-GOXSY4RT R2)
+- **mods:** A required module that cannot be scanned blocks strict (TRDD-XU8AWPBX)
+- **lint-sandbox:** Measure the three bunx routes and record the dual-PATH E4 outcome (TRDD-Y633WUHQ, TRDD-0XYAXADY)
+- **hashes:** Regenerate the self-hash manifest for the ported cards and lint configs
+- **hashes:** Regenerate the self-hash manifest for a764ed87's 59-file import sort
+- **lint:** Exclude tests/fixtures from the JS/TS lint phase
+- **hashes:** Regenerate the self-hash manifest after the fixtures lint-scope fix
+- **lint:** Narrow the JS/TS fixtures exclusion to tests/fixtures
+- **hashes:** Regenerate the self-hash manifest for the narrowed fixtures filter
+- **hashes:** Regenerate the self-hash manifest for the hoisted fixtures filter
+- **lint:** Drop the duplicated filter line left by the hoist edit
+- **hashes:** Regenerate the self-hash manifest for the duplicated-filter fix
+
+### Documentation
+
+- **publish:** Correct the fetch-failure rationale in the comments (TRDD-VCHYLHCV)
+- YXQGLDVG devitalize design hits (sudo, setup-token, regex example)
+- **spec:** The CPV publishing canon spec (TRDD-K6VBQQIC)
+- **canon-spec:** Anchor on MODULE (symbol) pairs, and test them that way
+- **claude-md:** Re-derive the scripts and test-files inventory rows
+- Rewrite the compiled-component canon to the owner src/ ruling (TRDD-NFKQ65E1)
+
+### Features
+
+- **lint:** Add the lint sandbox building blocks and CPV-owned lint configs, no caller yet (TRDD-Y633WUHQ)
+- **lint-sandbox:** One spawn point for linters that never runs plugin code (TRDD-Y633WUHQ, commit B2a)
+- **canon:** RC-TRACKED-REGENERABLE for shipped deps, caches and intermediates (TRDD-NFKQ65E1)
+- **canon:** RC-BIN-WITHOUT-SRC and RC-SRC-OUTSIDE-SRC (TRDD-NFKQ65E1)
+
+### Miscellaneous Tasks
+
+- Re-derive CLAUDE.md test count and self-hashes for 5.31.1 ([#290](https://github.com/Emasoft/claude-plugins-validation/issues/290))
+- **hashes:** Regenerate self-hashes after the GOXSY4RT scanner fix (TRDD-GOXSY4RT)
+- **hashes:** Regenerate manifests after the TRDD-XU8AWPBX merge
+
+### Performance
+
+- **lint:** Skip the fixtures resolve() when no file is under a tests segment
+
+### Styling
+
+- Sort imports flagged by I001 in 20 files
+- **lint:** Sort import blocks to clear 90 I001 blockers on the 5.33.0 publish gate
+
+### Testing
+
+- Fixture repos ignore the global core.hooksPath (janitor#395)
+- **drift:** Plant a one-line drift so the diff assert cannot pass by accident (TRDD-OH67HA41)
+- **security:** VCJKOD2Q end-to-end gate test compares against the control verdict (TRDD-VCJKOD2Q)
+- **security:** VCJKOD2Q end-to-end control passes --strict and the entity is the only blocker (TRDD-VCJKOD2Q)
+- **security:** VCJKOD2Q e2e test pins rule id, README line and exit code (TRDD-VCJKOD2Q)
+- **security:** INVISIBLE_TEXT entities on indented lines stay reported, by decision (TRDD-VCJKOD2Q)
+- **lint-sandbox:** Pin the cause in the injected world-writable tests (TRDD-Y633WUHQ)
+- **lint:** Verify ESLint config isolation (TRDD-Y633WUHQ)
+- **lint:** The parallelization stub accepts own_repo and allow_compile (TRDD-Y633WUHQ B3)
+- **lint:** Two more dispatch stubs accept own_repo and allow_compile (TRDD-Y633WUHQ B3)
+- **skillaudit:** Prove the 9ODUPW1A cache assertion can fail and pin the text-crash outcome (TRDD-9ODUPW1A)
+- **spec:** Fail when a canon spec anchor names a symbol no script defines (TRDD-K6VBQQIC)
+- **spec:** Scope an inner span to the named symbol, not the whole module
+- **cspell:** The fake git process returns bytes like the real helper
+- **fixtures:** Isolate the trivy-skip and gitignore-evasion fixtures from the global git config
+- **y633:** Count the designed verdicts as CLOSED, not FAIL (TRDD-Y633WUHQ)
+- **ec13bt9r:** The advisory-key fixture uses a path the scanner grades (TRDD-EC13BT9R)
+- **108:** Queue the ruff --version probe so the lint result reaches lint_python
+
+### Merge
+
+- **security:** A required mod module that cannot be scanned blocks strict (TRDD-XU8AWPBX)
+
 ## [5.32.1] - 2026-11-28
 
 ### Bug Fixes
