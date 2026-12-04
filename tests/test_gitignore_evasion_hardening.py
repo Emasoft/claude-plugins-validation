@@ -54,7 +54,24 @@ def _no_scan_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _git(d: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=d, check=True, capture_output=True, text=True)
+    # core.excludesFile=/dev/null and core.hooksPath=/dev/null: the machine's
+    # global git config adds ignores and a pre-commit hook (the janitor UBS
+    # shield refuses any commit staging a scan payload) that would decide this
+    # fixture's git state. The fixture asserts on its own tree only.
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "core.hooksPath=/dev/null",
+            *args,
+        ],
+        cwd=d,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def _init_repo(d: Path) -> None:

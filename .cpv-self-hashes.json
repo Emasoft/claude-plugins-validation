@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-04T20:21:13+00:00",
+  "computed_at": "2026-12-04T21:06:03+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -1798,7 +1798,7 @@
     "tests/test_generate_plugin_repo.py": "sha256:3be2b7743de83dd1e9d501d0024ab5aa1cb695b8788f1ce9e6aeef47c5066224",
     "tests/test_generate_plugin_slurp.py": "sha256:e3194e7b03d4d47aa3a87c4592546d907bd1f6d40c5be5e50206fda9b1c32d1e",
     "tests/test_generated_skills_menu_no_broken_link.py": "sha256:07282d446087094f0505cde2ea07aeb438e4cf8274d2a4cfcbdda643ca83261f",
-    "tests/test_gitignore_evasion_hardening.py": "sha256:b605b4c2ee3b02afa3e63b7c77fb793ec5fcd5ac9e4418cc0617a1e2cb90175c",
+    "tests/test_gitignore_evasion_hardening.py": "sha256:5a1b2eed855754bfb5b7ab3be1bbcc5f8905a4cb94ce6d149c707329cfdf4b04",
     "tests/test_gitignore_filter.py": "sha256:b60f6e3600107171525eec8f6f8d4bc71dc6c33615b9a9122b49a39419d8032d",
     "tests/test_gitignore_filter_cache.py": "sha256:0828df40b522c23c6e97be9398512e2cead0632c135dbd81c26671677ea0d9ed",
     "tests/test_gopath_first_entry_resolution.py": "sha256:13bd0b1cda072688d7d4e0831627d39bc03030fbcdc88b0e0b2afae1fbb8f228",
@@ -1918,7 +1918,7 @@
     "tests/test_issue_269_helper_module_no_shebang.py": "sha256:5efc5b99776409743a1c95431ee33bda54ce35e6765ed6cbf6f004694cb2f415",
     "tests/test_issue_271_supply_chain_window_type.py": "sha256:2f73930ac43ed80cc7a0d7fc6734e4f9a5bf60f78289b3cd00060f45d2e31caa",
     "tests/test_issue_271c_design_requirements_scope.py": "sha256:f211e2d745f93b1f1d3379afdac8564bb7bc0d2edd5c038b8ba197ab08031a9b",
-    "tests/test_issue_272_trivy_skip_unshipped.py": "sha256:c3d4e576a8afb6ada576b3cd033db0a8c3f5d111576f96a5c52c57bf4897f696",
+    "tests/test_issue_272_trivy_skip_unshipped.py": "sha256:723cff5c1d1d48ed17dde315b3f9f129d66bf0e8e6a2e4148ea291b0158d3911",
     "tests/test_issue_276_scanner_child_reaped.py": "sha256:37f8731553cb128b146ecec0bd7f55fae1ec0f3e72de71ca24198643862a78e3",
     "tests/test_issue_276_scanner_child_reaped_on_signal.py": "sha256:988d80369610fde1c7d8d65749f59c00fd22a52e4e198576f1dfdbdb4c50c4c5",
     "tests/test_issue_280_publish_gate_parity.py": "sha256:a3680c0009952cb7a4a4e97909fc85bf4a05f2d75fd5462f84e91047b1e4662d",

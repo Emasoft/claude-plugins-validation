@@ -9,8 +9,22 @@ from cpv_ci_preflight import _argv_trivy
 
 
 def _git(root: Path, *args: str) -> None:
+    # core.excludesFile=/dev/null and core.hooksPath=/dev/null: the machine's
+    # global git config adds ignores and a pre-commit hook that would decide the
+    # skip-set this fixture asserts on. The fixture must see only its own tree.
     subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "core.hooksPath=/dev/null",
+            *args,
+        ],
         cwd=root,
         check=True,
         capture_output=True,
