@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-04T21:06:03+00:00",
+  "computed_at": "2026-12-04T21:13:31+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:5ba1423ebe3b1578b136c4a774f7eeb6e57fe0b1c681de110ddd7b16c2a9dd1c",
@@ -2166,7 +2166,7 @@
     "tests/test_trdd_vchylhcv_fetch_fail_closed.py": "sha256:115e99a536c5b9dec00ccd1e74e65254e81e141a06a052628ab9c2a69be2bda3",
     "tests/test_trdd_vcjkod2q_entity_in_docs.py": "sha256:5eb9b1e24b93c8c81233c32ca4d39b3924346b93d4c30f6e5b592004263fc261",
     "tests/test_trdd_wc2gedoc_atomic_push_retry.py": "sha256:6d96bf8443c7cc7143b516ea7cc818712644610118a549f4825837a671860a49",
-    "tests/test_trdd_y633wuhq_lint_no_target_code.py": "sha256:b36d93cc921cfa88228c1d7cfbd33d702dfe67b90eec02e40171bd65695932f6",
+    "tests/test_trdd_y633wuhq_lint_no_target_code.py": "sha256:d3102749ff13fbf1e8e56459d795abe404475d1f403b124a6ab709789ee3c7d8",
     "tests/test_trdd_zec9bpzf_first_publish_resume.py": "sha256:5e6351b3ac294ace197da5799f4d10e75d7efe1d34148b00db7b1c3379c6fb5d",
     "tests/test_trdd_zec9bpzf_push_hook_output.py": "sha256:351122e549f81b336e04741a5f1a993d038efc664ebfa9db83c75c75adba02d5",
     "tests/test_ts_string_array_classifier.py": "sha256:e6af1fdacc2322fef2d96eeb576fbed1c0b9d3da0e851bedea08f2af12293f28",
