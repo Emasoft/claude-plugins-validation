@@ -8537,6 +8537,53 @@ def _is_config_file_comment_line(filepath: Path, content: str, match_start: int)
     return match_start >= marker_offset
 
 
+def scan_file_for_private_usernames(
+    filepath: Path,
+    report: ValidationReport,
+    rel_path: str,
+) -> int:
+    """Report every private username embedded in a path in `filepath` (CRITICAL).
+
+    A private username is a LEAK in any file, so `validate_no_absolute_paths`
+    runs this on EVERY shipped text file, BEFORE the portability-only skips
+    (CPV rule catalogs under `rules/`, vendored / excluded subtrees) apply.
+    Those skips exist because pattern strings and upstream import aliases read
+    as "absolute paths"; none of that makes a real username in the same file
+    harmless (R2, TRDD-GOXSY4RT). Split out of `scan_file_for_absolute_paths`
+    so the two rules can have different file scopes.
+
+    Matching uses `build_private_path_patterns`: the username only counts as a
+    home-path segment (`/Users/<u>/`, `/home/<u>/`, `C:\\Users\\<u>\\`) or as a
+    whole `/`-bounded path segment — never as a substring inside another word.
+
+    Known limit, by design: `PRIVATE_USERNAMES` is read at CALL time and holds
+    only what this machine can tell us. On a CI runner the login, `$HOME` and
+    `$USER` belong to the runner, not to the plugin author, so the list there
+    contains only what `CLAUDE_PRIVATE_USERNAMES` provides. An author's
+    unknown home path is caught on CI by the portability rule
+    (`scan_file_for_absolute_paths`), not by this scan.
+
+    Returns:
+        Number of private-username findings.
+    """
+    try:
+        content = filepath.read_text(errors="ignore")
+    except Exception:
+        return 0
+
+    issues_found = 0
+    for pattern, desc in build_private_path_patterns(PRIVATE_USERNAMES):
+        for match in pattern.finditer(content):
+            line_num = content[: match.start()].count("\n") + 1
+            issues_found += 1
+            report.critical(
+                f"Private path leaked: {desc} - '{match.group(0)}' (use relative path or ${{CLAUDE_PLUGIN_ROOT}})",
+                rel_path,
+                line_num,
+            )
+    return issues_found
+
+
 def scan_file_for_absolute_paths(
     filepath: Path,
     report: ValidationReport,
@@ -8546,6 +8593,10 @@ def scan_file_for_absolute_paths(
 
     In plugins, ALL paths should be relative to ${CLAUDE_PLUGIN_ROOT} or use
     environment variables like ${HOME}. Absolute paths break portability.
+
+    This is the PORTABILITY rule only. The CRITICAL private-username scan
+    lives in `scan_file_for_private_usernames`, which the caller runs on every
+    shipped text file — including the files this rule's caller skips.
 
     Args:
         filepath: Absolute path to the file
@@ -8561,19 +8612,6 @@ def scan_file_for_absolute_paths(
         content = filepath.read_text(errors="ignore")
     except Exception:
         return 0
-
-    # First check for private usernames (CRITICAL)
-    private_patterns = build_private_path_patterns(PRIVATE_USERNAMES)
-    for pattern, desc in private_patterns:
-        for match in pattern.finditer(content):
-            matched_text = match.group(0)
-            line_num = content[: match.start()].count("\n") + 1
-            issues_found += 1
-            report.critical(
-                f"Private path leaked: {desc} - '{matched_text}' (use relative path or ${{CLAUDE_PLUGIN_ROOT}})",
-                rel_path,
-                line_num,
-            )
 
     # Determine if this is a documentation file (more lenient) or code file (strict)
     doc_extensions = {".md", ".txt", ".html", ".rst", ".adoc"}
@@ -8688,8 +8726,9 @@ def scan_file_for_absolute_paths(
             #   3. Only config formats (.yml/.yaml/.toml/.ini/.cfg/.json5) — a path
             #      in a `.py`/`.sh` comment keeps firing (source-code prose is still
             #      a leak surface), and .json has no comments at all.
-            # The CRITICAL private-username scan runs in a separate loop above and
-            # is not reachable from here, so it cannot be weakened by this clear.
+            # The CRITICAL private-username scan is a separate function
+            # (`scan_file_for_private_usernames`) and is not reachable from here,
+            # so it cannot be weakened by this clear.
             if desc == "system absolute path" and _is_config_file_comment_line(filepath, content, m_start):
                 report.info(
                     f"System path in a config comment: '{matched_text[:60]}' - prose, not a path the plugin uses",
@@ -8798,6 +8837,13 @@ def validate_no_absolute_paths(
             # are skipped (text-regex on a binary is garbage).
             if not is_scannable_text_file(filepath):
                 continue
+
+            # R2 (TRDD-GOXSY4RT): the private-username scan runs HERE, before
+            # every skip below. Those skips are PORTABILITY-rule scope (pattern
+            # catalogs and vendored trees legitimately carry path-shaped
+            # strings); a real private username in any of those files is still
+            # a leak. Do not move this call below the skips.
+            total_issues += scan_file_for_private_usernames(filepath, report, rel_path)
 
             # Skip CPV's own validation infrastructure — it contains path
             # patterns and allowlists as data constants, not hardcoded paths

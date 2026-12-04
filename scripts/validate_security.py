@@ -8636,10 +8636,24 @@ class PathJudge:
         """Plugin-relative POSIX form of ``file_ref``, or None when it cannot be placed inside the plugin."""
         return _plugin_relpath(file_ref, self.roots)
 
-    def exempt(self, file_ref: str) -> bool:
-        """True iff the plugin-relative path is vendored, dev-scratch or a test file (None -> never exempt)."""
+    def exempt(self, file_ref: str, *, include_tests: bool = True) -> bool:
+        """True iff the plugin-relative path is vendored or dev-scratch — or, by default, a test file.
+
+        ``include_tests=False`` is for SECRET-scanning chains only
+        (TRDD-GOXSY4RT R2): a committed token in ``tests/``, ``fixtures/`` or
+        ``test_*.py`` ships with the plugin and is exactly as usable by whoever
+        clones the repo, so a test path must never silence a secret finding.
+        The predicate lives in ONE place so a secret-scanning caller and a
+        pattern-scanning caller cannot drift apart. Do not default this to
+        False: a test path IS a legitimate false-positive source for
+        pattern scanners (cisco, snyk, skillaudit).
+        """
         rel = self.rel(file_ref)
-        return rel is not None and (_is_vendored_dep_path(rel) or _is_dev_scratch_path(rel) or _is_test_file_path(rel))
+        if rel is None:
+            return False
+        if _is_vendored_dep_path(rel) or _is_dev_scratch_path(rel):
+            return True
+        return include_tests and _is_test_file_path(rel)
 
     def is_fp_corpus(self, file_ref: str, content: str) -> bool:
         """FP-corpus markdown verdict on the plugin-relative path (None -> never an FP corpus)."""
@@ -10168,12 +10182,22 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
         # judged on the plugin-RELATIVE path; `rel` stays raw for the gitignore check
         # and the emitted finding.
         rel_in_plugin = judge.rel(rel) or ""
-        if judge.exempt(rel):
+        if judge.exempt(rel, include_tests=False):
             continue
         # Issue #67 — drop findings inside ANY gitignored path (generalises the
         # hardcoded dev-scratch list above to the actual .gitignore).
         if _external_finding_is_gitignored(rel, gi):
             continue
+        # R2 (TRDD-GOXSY4RT): NO test-path skip here. A committed secret is a
+        # leak wherever it sits — `tests/`, `fixtures/` and `test_*.py` ship
+        # with the plugin like any other file, and a real token planted there
+        # is exactly as usable by whoever clones the repo. The skip that used
+        # to live here also keyed on `rel`, which is the ABSOLUTE path
+        # trufflehog emits, so a plugin checked out under any `/tests/` or
+        # `/fixtures/` directory had EVERY trufflehog finding silently dropped.
+        # Fixture tokens get the one-tier `effective_severity` demotion below
+        # (still reported, still blocks --strict) — never "not looking".
+        # Do not re-add a test-path skip.
         # FP-corpus markdown skip (file-level, requires both
         # directory shape AND in-file marker — coincidental
         # `fixtures/` markdown without a corpus marker is NOT

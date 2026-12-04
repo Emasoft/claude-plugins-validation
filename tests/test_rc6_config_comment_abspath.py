@@ -227,8 +227,11 @@ class TestHomePathsInCommentsStillFire:
     def test_private_username_in_config_comment_still_criticals(self, tmp_path: Path) -> None:
         """THE STRICTEST RULE: the CRITICAL private-username scan is untouched.
 
-        ``PRIVATE_USERNAMES`` is a separate loop above the absolute-path loop and
-        is not reachable from the comment clear.
+        The private-username scan is its own function
+        (``scan_file_for_private_usernames``, split out by R2 / TRDD-GOXSY4RT)
+        and is not reachable from the comment clear. Driven through
+        ``validate_no_absolute_paths`` — the real entry point — so the test
+        covers the wiring, not just one helper.
         """
         import cpv_validation_common as cvc
 
@@ -238,7 +241,7 @@ class TestHomePathsInCommentsStillFire:
         original = cvc.PRIVATE_USERNAMES
         try:
             cvc.PRIVATE_USERNAMES = {"privateuser42"}
-            scan_file_for_absolute_paths(f, report, "conf.yml")
+            cvc.validate_no_absolute_paths(tmp_path, report, respect_gitignore=False)
         finally:
             cvc.PRIVATE_USERNAMES = original
 
