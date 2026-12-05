@@ -2489,6 +2489,15 @@ def test_b3_hadolint_ignores_ancestor_and_home_config(tmp_path: Path, monkeypatc
     and not "ignored": hadolint 2.15.1 ignores the "ignored:" key of $HOME/.hadolint.yaml, and "override" works.
     HADOLINT_CONFIG is dropped by safe_env (HADOLINT_*).
     """
+    # WHY hard-fail, not skip (review finding 2026-12-05): CI's test shard installs hadolint in its own step, so
+    # an absent binary there is a broken install, not a host without the tool. Skipping would let the shard go
+    # green with this measured test never executed; only a dev host may skip.
+    # WHY gated on the install marker, not on CI at large (review finding 2026-12-05): the test shard's
+    # "Install scanner binaries" step writes CPV_CI_HADOLINT_INSTALLED=1 to GITHUB_ENV, so an absent hadolint
+    # THERE is a broken install and must fail loudly. Every other CI job (or a third-party CI=true host) keeps
+    # the file's established skip-on-absent-host policy; a dev host still skips.
+    if os.environ.get("CPV_CI_HADOLINT_INSTALLED"):
+        assert shutil.which("hadolint"), "the scanner step ran but hadolint is absent (test-shard install is broken)"
     if not sb._resolve_tool_prefix("hadolint"):
         pytest.skip("hadolint cannot be resolved on this host")
     anc = tmp_path / "anc"
@@ -2505,3 +2514,31 @@ def test_b3_hadolint_ignores_ancestor_and_home_config(tmp_path: Path, monkeypatc
     assert '"level":"info"' in (ctl.stdout + ctl.stderr), ctl.stdout + ctl.stderr
     res = _measured_run("hadolint", target, files, ("-f", "json"), anc, monkeypatch, no_discovery=True)
     assert res.rows == [] and '"level":"info"' not in (res.stdout + res.stderr), res.stdout + res.stderr
+
+
+def test_hadolint_resolves_a_native_binary_or_not_found_never_an_npm_shim(
+    target: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WHY (CI-only failure 2026-12-04): GitHub CI has no hadolint, so the resolver used to return
+    ``npx --yes hadolint``. That npm package is a shim that died with ``ENOENT ... package.json`` on the runner
+    and turned an honest tool-not-found into a spawn failure. A NATIVE tool must resolve to an installed binary
+    (outside the target) or to nothing at all; a node tool's npm route is still its real program and stays.
+    """
+    real_which = shutil.which
+
+    def _installed_only(cmd: str, path: str | None = None) -> str | None:
+        # control: npx and a PATH lookup answer, so the shim route WOULD be taken without the gate
+        return "/usr/bin/npx" if cmd in ("npx", "npm", "yarn", "pnpm", "bunx", "bun", "deno") else None
+
+    monkeypatch.setattr(sb.shutil, "which", _installed_only)
+    prefix = sb._resolve_tool_prefix("hadolint")
+    assert prefix is None, prefix
+    assert sb._is_fetch_shim_prefix("hadolint", ["npx", "--yes", "hadolint", "-f", "json"])
+    assert not sb._is_fetch_shim_prefix("eslint", ["npx", "--yes", "eslint"])
+    assert not sb._is_fetch_shim_prefix("hadolint", ["/usr/bin/hadolint"])
+    real = real_which("hadolint")
+    if real is not None:
+        # the installed binary wins over the fetch route (direct returns the bare name; R1 absolutises it later)
+        monkeypatch.setattr(sb.shutil, "which", lambda cmd, path=None: real if cmd == "hadolint" else "/usr/bin/npx")
+        installed = sb._resolve_tool_prefix("hadolint")
+        assert installed is not None and not sb._is_fetch_shim_prefix("hadolint", installed), installed

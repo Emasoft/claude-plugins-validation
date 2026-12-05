@@ -130,6 +130,14 @@ DROPPED_ENV_VARS: tuple[str, ...] = (
     "SHELLCHECK_OPTS",
     "YAMLLINT_CONFIG_FILE",
     "ESLINT_USE_FLAT_CONFIG",
+    # WHY (CI-only failure 2026-12-04): a hosted-runner environment variable must never change a linter's
+    # output format. With GITHUB_ACTIONS set, yamllint auto-switches to `--format github`, which renders a rule
+    # as `[key-duplicates]` instead of `(key-duplicates)`. CPV parses parsable/JSON, never GitHub's annotation
+    # format, so these are dropped: test_yamllint_preserves_cpv_diagnostics failed on CI alone before this.
+    "GITHUB_ACTIONS",
+    "GITHUB_STEP_SUMMARY",
+    "GITHUB_OUTPUT",
+    "GITHUB_ENV",
     # A4: toolchain and cache roots that select a compiler, a linker, a runner or a registry (a plugin can ship
     # a cargo config that points at its own). Dropped because a plugin must not steer them; a rustup proxy still
     # finds the default toolchain and $HOME/.cargo when they are unset (measured: cargo build succeeds unset).
@@ -1359,6 +1367,35 @@ def _assert_cpv_origin(name: str) -> None:
         raise SandboxError(f"{name} would not load from CPV's own scripts directory; refusing to resolve a tool")
 
 
+# Executors that run a JS package instead of a binary already installed on PATH (see _is_fetch_shim_prefix).
+_JS_FETCH_EXECUTORS: frozenset[str] = frozenset({"npx", "npm", "yarn", "pnpm", "bunx", "bun", "deno"})
+
+
+def _is_fetch_shim_prefix(tool: str, argv: Sequence[str]) -> bool:
+    """True when ``argv`` runs ``tool`` through a JS package fetcher instead of the installed binary itself.
+
+    WHY (CI-only failure 2026-12-04, shard 1): with no hadolint on PATH, smart_exec fetched the npm package
+    named ``hadolint`` through ``npx``. That npm package is a SHIM, not the upstream binary: on a GitHub runner
+    it died with ``ENOENT ... package.json`` before linting anything, while the measured policy still claimed the
+    binary's behaviour held. Only a NATIVE-ecosystem tool is refused this way (shellcheck and hadolint, whose
+    npm packages are wrappers); a node tool such as eslint or stylelint is genuinely its own npm package, and a
+    python tool fetched by uvx is the same program. The refused case falls through to ``shutil.which``, so an
+    absent binary becomes the honest ``tool-not-found`` row instead of a shim's exit code.
+    """
+    if not argv:
+        return False
+    if os.path.basename(argv[0]) not in _JS_FETCH_EXECUTORS:
+        return False
+    module = sys.modules.get("smart_exec")
+    if module is None:
+        return False
+    try:
+        spec = module.resolve_tool(tool)
+    except ValueError:  # unknown tool: keep the conservative refusal (an unresolvable spec cannot be measured)
+        return True
+    return spec.ecosystem == "native" and spec.package is not None
+
+
 def _resolve_tool_prefix(tool: str) -> list[str] | None:
     """The argv prefix of ``tool`` through the same route as ``cpv_lint_engine._resolve``.
 
@@ -1383,8 +1420,11 @@ def _resolve_tool_prefix(tool: str) -> list[str] | None:
         cmd = None
     if "smart_exec" in sys.modules:
         _assert_cpv_module(sys.modules["smart_exec"])
-    if cmd:
+    if cmd and not _is_fetch_shim_prefix(tool, cmd):
         return list(cmd)
+    # WHY the shim route falls through to the plain PATH lookup: an installed native binary is the measured
+    # thing; a fetch of an npm wrapper is not (see _is_fetch_shim_prefix), and an absent one is reported by
+    # resolve_spawn_argv as tool-not-found rather than run through a shim whose failure mode differs.
     local = shutil.which(tool)
     return [local] if local else None
 
