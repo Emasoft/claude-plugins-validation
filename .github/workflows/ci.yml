@@ -105,26 +105,8 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      # WHY these tests assert a real binary is present: tests/test_r2_secret_coverage.py asserts
-      # `shutil.which("trufflehog")` with the message "trufflehog is a CPV dependency and must be installed for
-      # this test", so the shard must install it and a missing one must fail loudly rather than skip.
-      # WHY every binary is the UPSTREAM release and not a package-manager wrapper: the npm `hadolint` package
-      # is a Node wrapper that reads cwd/package.json and downloads the binary at run time (CI-only failure
-      # 2026-12-04: `ENOENT ... package.json` on the runner), so installing it re-breaks the measured tests.
-      # $HOME/.local/bin needs no sudo and is put on PATH for the steps below through GITHUB_PATH.
       - name: Install scanner binaries
-        run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -sSfL https://raw.githubusercontent.com/trufflesecurity/trufflehog/main/scripts/install.sh \
-            | sh -s -- -b "$HOME/.local/bin"
-          curl -sSfL https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64 \
-            -o "$HOME/.local/bin/hadolint"
-          chmod +x "$HOME/.local/bin/hadolint"
-          # yamllint is a pure-python package: uv's own tool installer needs no sudo and no pip/pipx binary.
-          uv tool install yamllint
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          # marker read by tests/test_cpv_lint_sandbox.py (test_b3_hadolint_...): proves THIS job installed hadolint
-          echo "CPV_CI_HADOLINT_INSTALLED=1" >> "$GITHUB_ENV"
+        uses: ./.github/actions/install-scanners
 
       - name: Run tests (shard ${{ matrix.group }} of 4)
         # serial + no-re2 WITHIN each shard is deliberate (TRDD-K7P2XR4Q): each

@@ -63,6 +63,9 @@ jobs:
         # the catastrophic-backtracking (ReDoS) catch alive.
         run: uv sync
 
+      - name: Install scanner binaries
+        uses: ./.github/actions/install-scanners
+
       - name: Run the full suite serially
         # -p no:cacheprovider and -o addopts="" reproduce CLAUDE.md's documented
         # pre-publish invocation exactly: no xdist, no cached test ordering, no

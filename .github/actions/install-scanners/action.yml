@@ -1,0 +1,43 @@
+name: Install scanner binaries
+description: Installs the pinned trufflehog, hadolint and yamllint binaries that the CPV test suite needs.
+runs:
+  using: composite
+  steps:
+    - name: Install scanner binaries
+      shell: bash
+      env:
+        TRUFFLEHOG_VERSION: "3.97.9"
+        TRUFFLEHOG_SHA256: "40377e6572495412fb9ba0bc21c9401f73b72f1d2afd11b9931bc4a5ed622866"
+        HADOLINT_VERSION: "2.15.1"
+        HADOLINT_SHA256: "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
+        YAMLLINT_VERSION: "1.37.1"
+      run: |
+        set -euo pipefail
+        # WHY the sha256 values are pinned in this file and not read from the release's own checksums file: a
+        # tampered asset cannot vouch for itself. Each download is checked before it is extracted or installed.
+        # WHY one shared action for every shard: a green CI run also proves the Release shards' setup, because
+        # ci.yml, release.yml and serial-suite.yml all run this same file.
+        # WHY these tests assert a real binary is present: tests/test_r2_secret_coverage.py asserts
+        # `shutil.which("trufflehog")` with the message "trufflehog is a CPV dependency and must be installed for
+        # this test", so the shard must install it and a missing one must fail loudly rather than skip.
+        # WHY every binary is the UPSTREAM release and not a package-manager wrapper: the npm `hadolint` package
+        # is a Node wrapper that reads cwd/package.json and downloads the binary at run time (CI-only failure
+        # 2026-12-04: `ENOENT ... package.json` on the runner), so installing it re-breaks the measured tests.
+        # $HOME/.local/bin needs no sudo and is put on PATH for the steps below through GITHUB_PATH.
+        mkdir -p "$HOME/.local/bin"
+        trufflehog_tgz="$RUNNER_TEMP/trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+        hadolint_bin="$RUNNER_TEMP/hadolint-linux-x86_64"
+        curl -fsSL -o "$trufflehog_tgz" "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+        curl -fsSL -o "$hadolint_bin" "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+        echo "${TRUFFLEHOG_SHA256}  ${trufflehog_tgz}" | sha256sum -c -
+        echo "${HADOLINT_SHA256}  ${hadolint_bin}" | sha256sum -c -
+        tar -xzf "$trufflehog_tgz" -C "$HOME/.local/bin" trufflehog
+        install -m 0755 "$hadolint_bin" "$HOME/.local/bin/hadolint"
+        # yamllint is a pure-python package: uv's own tool installer needs no sudo and no pip/pipx binary.
+        uv tool install "yamllint==${YAMLLINT_VERSION}"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        # marker read by tests/test_cpv_lint_sandbox.py (test_b3_hadolint_...): proves THIS job installed hadolint
+        echo "CPV_CI_HADOLINT_INSTALLED=1" >> "$GITHUB_ENV"
+        "$HOME/.local/bin/trufflehog" --version
+        "$HOME/.local/bin/hadolint" --version
+        "$(uv tool dir --bin)/yamllint" --version

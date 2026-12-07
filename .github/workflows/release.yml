@@ -147,6 +147,9 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      - name: Install scanner binaries
+        uses: ./.github/actions/install-scanners
+
       - name: Run tests (shard ${{ matrix.group }} of 4)
         # serial + no-re2 WITHIN each shard is deliberate (TRDD-K7P2XR4Q), exactly
         # as in ci.yml: each shard runs pytest WITHOUT -n (serial) and without the
