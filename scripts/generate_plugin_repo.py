@@ -1745,13 +1745,20 @@ _NET_TIMEOUT_S = 600
 # from the canonical CPV install via gen_cpv_network_resilience_py().
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    # `pyright: ignore[reportAssignmentType]` (on the import line itself):
+    # `pyright: ignore[reportAssignmentType]` (on each imported name):
     # the typed real import and the ImportError fallback shims below are
     # conditional variants of the same names; Pyright flags the typed import as
     # not assignable to the fallback's loose declared type (its mypy counterpart
     # is the [no-redef, misc] on the shims). Suppress exactly that — the
     # standard import-fallback idiom. issue #151.
-    from cpv_network_resilience import gh_with_retry, git_with_retry  # pyright: ignore[reportAssignmentType]
+    # WHY one name per line (issue #318): CPV lints a plugin with ruff --isolated,
+    # whose default line length is 88, so the old 112-character one-line import
+    # raised I001 in CPV's own strict scan of an unmodified canon. The trailing
+    # comma keeps this shape stable at 88 and at the canon's own 120.
+    from cpv_network_resilience import (
+        gh_with_retry,  # pyright: ignore[reportAssignmentType]
+        git_with_retry,  # pyright: ignore[reportAssignmentType]
+    )
 except ImportError:
     # Fallback: scripts/cpv_network_resilience.py was not shipped with this
     # plugin (older scaffold). Define no-op shims so publish.py still works,

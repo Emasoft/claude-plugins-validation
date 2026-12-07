@@ -128,18 +128,13 @@ def test_151_1_no_double_which_npx_inside_list() -> None:
 
 
 def test_151_2_pyright_ignore_on_import_line() -> None:
-    """The network-resilience import line carries the Pyright suppression."""
+    """Each name of the network-resilience import carries the Pyright suppression."""
     text = gen_publish_py(_params())
-    import_lines = [
-        line
-        for line in text.splitlines()
-        if "from cpv_network_resilience import gh_with_retry, git_with_retry"
-        in line
-    ]
-    assert import_lines, "network-resilience import not found in template"
-    assert any(
-        "pyright: ignore[reportAssignmentType]" in line for line in import_lines
-    ), "pyright: ignore not on the import line itself"
+    assert "from cpv_network_resilience import (" in text, "network-resilience import not found in template"
+    for name in ("gh_with_retry", "git_with_retry"):
+        assert f"    {name},  # pyright: ignore[reportAssignmentType]" in text, (
+            f"pyright: ignore not on the imported name {name}"
+        )
 
 
 def test_151_2_mypy_no_redef_misc_still_on_shims() -> None:
