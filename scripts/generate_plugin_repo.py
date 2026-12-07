@@ -8007,6 +8007,11 @@ def gen_cspell_json(p: PluginParams, files: list[tuple[str, str, bool]]) -> str:
     raw: list[str] = [p.name]
     if p.author:
         raw.append(p.author)
+    # The GitHub owner appears in the README badge/install URLs; when it differs
+    # from the author/name tokens ("janedoe" vs "Jane Doe") cspell flags it (the
+    # canon cspell gate of a generated plugin failed on it; issue #318 pre-gate).
+    if p.github_owner:
+        raw.append(p.github_owner)
     for rel, _content, _is_exec in files:
         parts = rel.split("/")
         if len(parts) >= 2 and parts[0] in ("agents", "commands") and rel.endswith(".md"):
@@ -8701,16 +8706,18 @@ plugin for schemas and examples.
 # DIRECTORY CREATION
 # =============================================================================
 
-# Standard component directories that every plugin repo should have
+# Standard component directories that every plugin repo should have.
+# Why agents/, commands/ and skills/ are NOT listed (issue #318, item 4): they are
+# optional plugin components, so mkdir-ing them left EMPTY agents/ and commands/
+# folders in every fresh scaffold (git does not track empty dirs, so they also
+# vanished on clone). A component dir now exists only when a generated file lands
+# in it (skills/cpv-the-skills-menu/ is created by writing its file).
 COMPONENT_DIRS = [
     ".claude-plugin",
     ".github/workflows",
-    "agents",
-    "commands",
     "git-hooks",
     "hooks",
     "scripts",
-    "skills",
     "tests",
 ]
 
@@ -8737,7 +8744,8 @@ def generate_plugin_repo(
         profile = PROFILE_STANDARD
     created: list[str] = []
 
-    # Create component directories (including empty ones for plugin structure)
+    # Create the always-present component directories (optional component dirs
+    # are created only by the files written below; issue #318).
     for dir_name in COMPONENT_DIRS:
         dir_path = target / dir_name
         if dry_run:
