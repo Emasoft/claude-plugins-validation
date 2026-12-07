@@ -2768,7 +2768,8 @@ def build_fence_state(content: str, file_path: "str | Path | None" = None) -> li
     the same content; lookup is O(1) per line.
 
     Two fail-toward-checking rules (lane-a code-skip fix):
-    * a non-Markdown `file_path` yields an all-False state (no fence skip in code);
+    * a non-Markdown `file_path` (or None, which fails closed) yields an all-False
+      state (no fence skip in code);
     * an UNCLOSED opener marks nothing — its region is cleared, never extended to
       end of file, because one stray fence line must not hide every later finding.
     """
@@ -2801,12 +2802,13 @@ def is_markdown_path(file_path: "str | Path | None") -> bool:
     Why (lane-a code-skip fix): the fence skip and the negation guard are
     DOCUMENTATION allowances. In a code file a ``` line or a word such as "note"
     is attacker-controlled text and changes nothing about what runs, so only
-    Markdown may use them. None means "caller did not say" and counts as
-    Markdown, so direct callers passing only content keep the old behaviour;
-    every scanner call site passes its file path.
+    Markdown may use them. None means "caller did not say" and FAILS CLOSED:
+    a caller that does not say the file is Markdown gets no documentation
+    allowance (no fence skip, no negation guard), so a forgotten file_path can
+    never silently keep the old skip. Every scanner call site passes its path.
     """
     if file_path is None:
-        return True
+        return False
     return str(file_path).lower().endswith(MARKDOWN_SUFFIXES)
 
 

@@ -4253,7 +4253,7 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
     # legitimately quote shell snippets (e.g., `BACKUP="/tmp/foo.$(basename
     # "$X")"`) inside ```bash blocks — those are documentation, not live
     # code paths. Only injection text OUTSIDE fences carries real risk.
-    fence_state = build_fence_state(content) if is_markdown else None
+    fence_state = build_fence_state(content, file_path) if is_markdown else None
 
     for line_num, line in enumerate(lines, start=1):
         # Skip comment-only lines in shell scripts
@@ -4781,7 +4781,7 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
             is_in_fenced_code_block,
         )
 
-        fence_state = build_fence_state(content)
+        fence_state = build_fence_state(content, file_path)
         for i in range(len(lines)):
             if is_in_fenced_code_block(i, fence_state):
                 md_fence_lines.add(i + 1)  # convert to 1-based
@@ -5493,7 +5493,7 @@ def scan_for_prompt_injection(content: str, file_path: str, report: ValidationRe
     # that: if the matched span is INSIDE inline backticks or a fence,
     # the author has already followed the recommendation.
     is_md = file_lower.endswith((".md", ".mdx", ".markdown"))
-    fence_state = build_fence_state(content) if is_md else None
+    fence_state = build_fence_state(content, file_path) if is_md else None
 
     def _is_in_inline_backticks(line: str, m_start: int, m_end: int) -> bool:
         """True if [m_start, m_end) lies between an unmatched-then-matched

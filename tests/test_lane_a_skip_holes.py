@@ -190,3 +190,43 @@ def test_markdown_unfenced_rc37_record_only(tmp_path):
     body = "# Skill\n\n" + GTFO + "\n"
     hits = _hits(check_phase1_supply_chain_rules, _plugin(tmp_path, {"skills/x/SKILL.md": body}), "RC-37")
     print(f"\nMD-UNFENCED-MARKER: RC-37 unfenced in skills/x/SKILL.md -> {len(hits)} finding(s)")
+
+
+# ---------------------------------- 5. CLOSED fence pair in code (follow-up)
+# Layout: quoted heredoc holding a fence line, PAYLOAD, quoted heredoc holding a fence
+# line. The fence opens before and closes after the payload, so a path-blind
+# build_fence_state marks the payload True (fenced) and the rule is skipped. A closed pair
+# in a .sh file must never hide a finding; the control has the same layout without fence lines.
+def _closed_fence_body(payload: str, fence: bool) -> str:
+    line = FENCE if fence else "plain"
+    return "#!/bin/sh\n" + HD + line + "\nEOF\n" + payload + "\n" + HD + line + "\nEOF\n"
+
+
+def test_nonmd_closed_fence_sandwich_rc37(tmp_path):
+    body = _closed_fence_body(GTFO, True)
+    _assert_fires(check_phase1_supply_chain_rules, _plugin(tmp_path, {"scripts/run.sh": body}), "RC-37")
+
+
+def test_nonmd_closed_fence_sandwich_rc39(tmp_path):
+    body = _closed_fence_body(PERSIST, True)
+    _assert_fires(check_phase2e_extras, _plugin(tmp_path, {"scripts/run.sh": body}), "RC-39")
+
+
+def test_nonmd_closed_fence_sandwich_rc65(tmp_path):
+    body = _closed_fence_body(IMDS, True)
+    _assert_fires(check_phase2e_extras, _plugin(tmp_path, {"scripts/run.sh": body}), "RC-65")
+
+
+def test_control_heredoc_sandwich_no_fence_rc37(tmp_path):
+    body = _closed_fence_body(GTFO, False)
+    _assert_fires(check_phase1_supply_chain_rules, _plugin(tmp_path, {"scripts/run.sh": body}), "RC-37")
+
+
+def test_control_heredoc_sandwich_no_fence_rc39(tmp_path):
+    body = _closed_fence_body(PERSIST, False)
+    _assert_fires(check_phase2e_extras, _plugin(tmp_path, {"scripts/run.sh": body}), "RC-39")
+
+
+def test_control_heredoc_sandwich_no_fence_rc65(tmp_path):
+    body = _closed_fence_body(IMDS, False)
+    _assert_fires(check_phase2e_extras, _plugin(tmp_path, {"scripts/run.sh": body}), "RC-65")
