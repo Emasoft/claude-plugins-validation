@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-07T07:23:41+00:00",
+  "computed_at": "2026-12-07T07:42:54+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:95a5b557084cbb8804ae401efe12c2c909ba0abb368fcb3eb7e511e0cb697cc6",
@@ -394,7 +394,7 @@
     "scripts/detect_language.py": "sha256:c3292c8a3ef91aa906c5ea80a9fa6c20b1e8cb624be499106467440e96809f0c",
     "scripts/detect_lockfiles.py": "sha256:17c03bd5d381395f6348a7a2b8c2d4df99422cabdd600b98fe7be0b01ebb6971",
     "scripts/generate_marketplace_repo.py": "sha256:88f12da635e9c86ae5c8e44aed2d3908c6730631c10b716b611e846ab1b41528",
-    "scripts/generate_plugin_repo.py": "sha256:2e23dfdfaf5dc6f9c6f8da0eecb55316f11e9cc586da2367aebba14eb06a4aeb",
+    "scripts/generate_plugin_repo.py": "sha256:f3904c14127e5ab47bb93386a625c8c1ebb81c6380f1f2d14a5206dbf2eaa68c",
     "scripts/gitignore_filter.py": "sha256:2b6875cadc06b9908b9b8181457df5178d99e884e56e5ae9e939658d6d38f3dc",
     "scripts/manage_doctor.py": "sha256:7acf4dbbb2a78daea5ec12587fd19fb176c698ee75d5ab10063b34955d8c8dc4",
     "scripts/manage_github_validate.py": "sha256:5425e92e1d90c2223e5c1cdf054714cd2dd0672364e9fad146367a05b8af9a0e",
@@ -1945,6 +1945,7 @@
     "tests/test_issue_311_prepush_remote.py": "sha256:c465596797ef6d4d955f7df91e75759816bb98b0a4a52f6585b93581a3eeddff",
     "tests/test_issue_318_canon_matchers.py": "sha256:7fb2c7d7cb98f8f9c49154fde9f9a0d8216c6196e8941415ffe6114b77e9a7ec",
     "tests/test_issue_318_canon_repo_name.py": "sha256:ec20412836372662d90fa5de24c1e2e375bde4ffc281c1a654f62f21a37ca033",
+    "tests/test_issue_318_canon_strict_self_scan.py": "sha256:305b4e6ac64ca03abb96bd0cdaa2db21f115a2270175209bbc989990efa2eb2e",
     "tests/test_issue_32_skillaudit_catalog_in_wheel.py": "sha256:65d6657e605a6452d0baff8c0d910f473cc1a93cd261e1bc24e5af8bed25b9eb",
     "tests/test_issue_33_fp_calibration.py": "sha256:7b98ac0e1c0137fbe5186189de58919e8784ea929b15ba2827042ea547ef8bf6",
     "tests/test_issue_34_db_conn_googlefonts.py": "sha256:d7be8088a360b59190b9cef261f9753fc6626ffe1e3ebc2ae21aad13b505b21d",
