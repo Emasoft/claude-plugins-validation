@@ -371,6 +371,11 @@ def test_the_changelog_argv_carries_no_unreleased_flag() -> None:
     src = _emitted()
     start = src.index("def stage_changelog(")
     body = src[start : src.index("\ndef ", start + 1)]
-    argv = body[body.index('["git-cliff"') : body.index("]", body.index('["git-cliff"')) + 1]
+    # Why: the canon launches the changelog through run_program("git-cliff", [argv...]) since 422df856/9d8836cb,
+    # so the program name and its argv are separate; lift the argv list that follows the program name.
+    anchor = body.index('"git-cliff", [')
+    open_at = body.index("[", anchor)
+    argv = body[open_at : body.index("]", open_at) + 1]
+    assert argv.startswith('["--bump"'), argv  # found the git-cliff changelog argv, not something else
     assert "--unreleased" not in argv
     assert re.search(r'"--bump".*"--tag", tag.*"-o", "CHANGELOG\.md"', argv)

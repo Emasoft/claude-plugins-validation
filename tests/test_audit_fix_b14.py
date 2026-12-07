@@ -303,6 +303,14 @@ def _run_stage_gh_release(returncode: int, stderr: str, tmp_path: Path):
     ns["shutil"] = fake_shutil
     ns["_resolve_owner_repo"] = lambda root: ("o", "r")
     ns["_ensure_gh_auth"] = lambda o, r: None
+    # Why: stage_gh_release launches gh through _resolve_argv0 -> _exe -> _refuse_cwd_hit (422df856/9d8836cb);
+    # lift the real helpers (not stubs) from the same rendered source, as the 254/ezhm759t canon tests do.
+    import os
+
+    helpers = pub[pub.index("_REQUIRED_TOOLS = frozenset") : pub.index("def run(")]
+    ns["os"] = os
+    # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] -- execs CPV's own rendered canon template in a test, no external input
+    exec(helpers, ns)
     exec(compile(ast.parse(src), "<stage>", "exec"), ns)
     func = ns["stage_gh_release"]
     # tmp_path has no CHANGELOG.md -> --generate-notes branch

@@ -45,8 +45,12 @@ def _generated_helper():
     ]
     assert {n.name for n in wanted} == {"_gh_secret_exists", "_current_repo_slug"}
     ns: dict = {"Path": Path, "shutil": shutil, "subprocess": subprocess, "re": __import__("re")}
-    # #254: the template resolves binaries through its module-level _exe(); same PATH lookup.
-    ns["_exe"] = lambda name: shutil.which(name) or name
+    # #254: the template resolves binaries through its module-level _exe(); lifted for real below.
+    # Why: _gh_secret_exists launches gh through _refuse_cwd_hit (422df856/9d8836cb); lift the real
+    # helper block (_REQUIRED_TOOLS, _refuse_cwd_hit, _exe, _resolve_argv0) from the same rendered source.
+    ns.update({"sys": sys, "os": os, "cprint": lambda *a, **k: None, "RED": "", "NC": ""})
+    # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] -- execs CPV's own rendered canon template in a test, no external input
+    exec(src[src.index("_REQUIRED_TOOLS = frozenset") : src.index("def run(")], ns)  # noqa: S102
     # #284: remote selection goes through _publish_remote(); the default is origin.
     ns["_publish_remote"] = lambda _root: "origin"
     exec(compile(ast.Module(body=wanted, type_ignores=[]), "<generated>", "exec"), ns)  # noqa: S102
