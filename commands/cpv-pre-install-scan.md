@@ -48,7 +48,8 @@ Accepted target forms:
 
 ## Exit codes
 
-* `0` — clean. Zero CRITICAL, zero MAJOR findings. Safe to install.
+* `0` — completed scan with no blocking findings (zero CRITICAL, zero
+  MAJOR). Review static mod capabilities before deciding to install.
 * `1` — findings. CRITICAL or MAJOR present. **Do NOT install.**
 * `2` — not scanned: usage error, fetch failure, or refused target. **Do NOT install.** A symlink that leaves the plugin, uses an absolute target, or loops back into a parent folder is refused this way, and so is a local checkout whose build artifacts link outside it (a `.venv` interpreter link, a linked `node_modules`): scan a clean clone or the git URL instead. For a fetch failure or a refused target with `--json`, stdout carries one error object with the keys `target`, `kind` (null), `result` (null), `verdict` (`"ERROR"`), `error` (the message, with control and invisible format characters escaped, at most 2000 characters) and `advice` (`"DO NOT INSTALL"`); an argparse usage error prints usage on stderr only.
 
@@ -71,8 +72,8 @@ uv run --isolated --no-project --no-config python "$CLAUDE_PLUGIN_ROOT/scripts/c
 
 On exit:
 
-* Clean → tell the user the plugin is safe to install with the
-  standard `claude plugin install` flow.
+* On exit 0, report no blocking findings; review static mod capabilities
+  before deciding whether to install.
 * Blocked → list the top 5 most severe findings inline and tell the
   user **NOT** to install; the report file path is printed for the
   user to share with the plugin author or the security agent.
