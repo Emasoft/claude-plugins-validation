@@ -1956,6 +1956,8 @@ def run(
         # Every caller passes a list argv whose first item is a fixed tool name
         # (git, uv, uvx, git-cliff); a tag message or version only fills a later
         # argv item and no shell runs, so no caller can choose the program.
+        # The marker below also hides this rule for any caller added later:
+        # keep every new caller to a fixed program name in a list argv.
         # ubs:ignore[python.taint.command] - fixed program name in a list argv, no shell
         result = subprocess.run(cmd, cwd=str(cwd) if cwd else None, text=True,
                                 capture_output=capture, timeout=timeout)
@@ -6025,6 +6027,8 @@ def _submod_run(cmd, **kwargs):
     kwargs.setdefault("text", True)
     # Every caller passes a list argv that starts with "git"; a version string
     # or a path only fills a later argv item and no shell runs.
+    # The marker below also hides this rule for any caller added later:
+    # keep every new caller to a fixed program name in a list argv.
     # ubs:ignore[python.taint.command] - fixed program name in a list argv, no shell
     return _sub.run(cmd, **kwargs)  # noqa: S603 — fixed git argv, no shell
 
