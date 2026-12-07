@@ -2,6 +2,50 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.33.1] - 2026-12-07
+
+### Bug Fixes
+
+- **ci:** The three CI-only failures that left v5.33.0 red
+- **hashes:** Regenerate the self-hash manifest for the CI fixes
+- **lint:** Pin CPV's own ruff target to py312 under --isolated (TRDD-0XYAXADY)
+- **ci:** One checksum-verified scanner install for CI, Release and the serial suite (TRDD-0XYAXADY)
+- **canon:** Render the repository name from the manifest, not the plugin name ([#318](https://github.com/Emasoft/claude-plugins-validation/issues/318))
+- **skillaudit:** CPV's generated hook and publisher no longer match two attack rules ([#318](https://github.com/Emasoft/claude-plugins-validation/issues/318))
+- **hashes:** Regenerate the self-hash manifest for the 5.33.1 fixes
+- **canon:** Wrap the network-resilience import so CPV's isolated ruff accepts it ([#318](https://github.com/Emasoft/claude-plugins-validation/issues/318))
+- **hashes:** Regenerate the self-hash manifest for the canon import fix
+- **hashes:** Regenerate the self-hash manifest for the canon self-scan test
+- **canon:** Generated publish.py passes UBS with status ok and zero criticals (TRDD-Z8LSK2MB, #318)
+- **hashes:** Regenerate the self-hash manifests for the UBS-clean canon (TRDD-Z8LSK2MB)
+- **hashes:** Regenerate the self-hash manifests after the canon test and comment commits (TRDD-Z8LSK2MB)
+- **canon:** Pass the program apart from its arguments instead of ignoring UBS on run() (TRDD-Z8LSK2MB, #318)
+- **canon:** Stop the publish on a plugin name git could read as an option (TRDD-Z8LSK2MB)
+- **canon:** Refuse a Windows tool hit in the current directory (TRDD-Z8LSK2MB)
+- **standardize:** #231 migrator reaches the plugins it was written for (TRDD-Z8LSK2MB)
+- Clear two UBS criticals in older code (TRDD-Z8LSK2MB)
+- **canon:** A cwd refusal of gh in _ensure_gh_auth stops with BLOCKED only (TRDD-Z8LSK2MB)
+- **canon:** Ship a root-anchored .ubsignore, clear the strict-scan ReDoS NIT, repair two tests (TRDD-Z8LSK2MB)
+- **canon:** No empty agents/commands/skills in a fresh scaffold; seed cspell for submodule-build and the owner ([#318](https://github.com/Emasoft/claude-plugins-validation/issues/318))
+- **skillaudit:** Wrap the ProxyHandler helper import so CPV's strict gate passes ([#318](https://github.com/Emasoft/claude-plugins-validation/issues/318))
+- **ci:** Verify a pull request against its own committed manifest, not the last release's
+
+### Documentation
+
+- **canon:** Say that the wrapper UBS markers also cover later callers (TRDD-Z8LSK2MB)
+
+### Styling
+
+- **lint:** Sort the 11 import blocks CI's ruff check rejects
+
+### Testing
+
+- **canon:** A fresh committed scaffold passes CPV's strict scan with zero blocking findings ([#318](https://github.com/Emasoft/claude-plugins-validation/issues/318))
+- **canon:** Keep the Mega-Linter ruff positive control after the #318 import wrap (TRDD-LFBN6XXS)
+- **canon:** Guard that every run()/_submod_run() caller passes a fixed program (TRDD-Z8LSK2MB)
+- **canon:** Mark three exec() calls that run CPV's own emitted canon (TRDD-Z8LSK2MB)
+- **canon:** Lift the cwd-guard helpers into extracted-function tests; refresh test count (TRDD-Z8LSK2MB)
+
 ## [5.33.0] - 2026-12-04
 
 ### Bug Fixes
