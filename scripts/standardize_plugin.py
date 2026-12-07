@@ -98,16 +98,15 @@ README_BADGE_PATTERNS: list[tuple[str, str]] = [
     ("License badge", "img.shields.io/badge/license-"),
 ]
 
-# Standard component directories
+# Standard component directories.
+# Issue 318: agents/, commands/ and skills/ are OPTIONAL components (a mod has none), so
+# they are neither audited as missing nor created empty by `--fix`.
 COMPONENT_DIRS: list[str] = [
     ".claude-plugin",
     ".github/workflows",
-    "agents",
-    "commands",
     "git-hooks",
     "hooks",
     "scripts",
-    "skills",
     "tests",
 ]
 
@@ -754,6 +753,65 @@ def _read_plugin_json(plugin_path: Path) -> dict:
     return result
 
 
+# Issue 318: the owner and repository of the plugin come from ONE strict parser, so the
+# canon is rendered (and compared for drift) with the SAME values everywhere. Whatever it
+# returns is written into generated YAML, TOML and shell text, so anything that is not a
+# plain GitHub name is rejected: the host must be exactly github.com (no userinfo, no
+# port, no lookalike), the owner is [A-Za-z0-9-]+ and the repo [A-Za-z0-9._-]+.
+# The scheme is optional and may be http, and a leading www. is accepted: the old
+# `_guess_github_owner` took the owner from such manifests, and dropping it would render
+# `https://github.com//name`. Only the validated owner/repo names are ever used, so
+# accepting these forms adds no risk; userinfo, ports and lookalike hosts still fail.
+_GITHUB_URL_RE = re.compile(
+    r"(?:(?:(?:git\+)?https?://|git://)?(?:www\.)?github\.com/|(?:git\+)?ssh://git@github\.com/|git@github\.com:)([^?#]*)(?:[?#].*)?",
+    re.IGNORECASE,
+)
+_GITHUB_OWNER_RE = re.compile(r"[A-Za-z0-9-]+")
+_GITHUB_REPO_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _parse_github_url(url: object) -> tuple[str, str]:
+    """Return (owner, repo) of a GitHub URL, or ("", "") when it is not a plain one.
+
+    Accepts https://github.com/o/r, git+https://, ssh://git@github.com/o/r.git and
+    git@github.com:o/r.git, each with an optional ``.git``, a trailing slash, a
+    query/fragment or a ``/tree/...`` suffix. Anything else (another host, extra path
+    segments, characters outside the GitHub name alphabets) gives ("", "").
+    """
+    if not isinstance(url, str):
+        return "", ""
+    # fullmatch, never match + `$`: a trailing newline must not slip through.
+    match = _GITHUB_URL_RE.fullmatch(url.strip())
+    if not match:
+        return "", ""
+    parts = match.group(1).split("/")
+    if len(parts) < 2:
+        return "", ""
+    owner, repo, rest = parts[0], parts[1], parts[2:]
+    # After owner/repo only a trailing slash or a /tree/... suffix is understood.
+    if rest and rest != [""] and rest[0] != "tree":
+        return "", ""
+    if repo.endswith(".git"):
+        repo = repo[: -len(".git")]
+    if not _GITHUB_OWNER_RE.fullmatch(owner) or not _GITHUB_REPO_RE.fullmatch(repo):
+        return "", ""
+    if not repo.strip("."):  # "." and ".." are path steps, not repository names
+        return "", ""
+    return owner, repo
+
+
+def _parse_github_repo(manifest: dict) -> tuple[str, str]:
+    """Return (owner, repo) from the manifest ``repository`` (string or {"url": ...}).
+
+    ``homepage`` is used only when ``repository`` is absent or empty: a repository that
+    is set but is not on GitHub is never overridden by the homepage.
+    """
+    value = manifest.get("repository") or manifest.get("homepage")
+    if isinstance(value, dict):
+        value = value.get("url")
+    return _parse_github_url(value)
+
+
 def _params_from_manifest(manifest: dict) -> PluginParams:
     """Build PluginParams from a plugin.json manifest dict.
 
@@ -771,6 +829,9 @@ def _params_from_manifest(manifest: dict) -> PluginParams:
         author_name = author_obj.get("name", "Unknown")
         author_email = author_obj.get("email", "")
 
+    # Issue 318: the repository name can differ from the plugin name, and the canon
+    # (cliff.toml, notify-marketplace.yml, README, ...) must use the real one.
+    github_owner, github_repo = _parse_github_repo(manifest)
     return PluginParams(
         name=manifest.get("name", "unknown-plugin"),
         description=manifest.get("description", "A Claude Code plugin"),
@@ -778,23 +839,16 @@ def _params_from_manifest(manifest: dict) -> PluginParams:
         author_email=author_email,
         license=manifest.get("license", "MIT"),
         python_version="3.12",
-        github_owner=_guess_github_owner(manifest),
+        github_owner=github_owner,
         marketplace=manifest.get("marketplace", ""),
         version=manifest.get("version", "0.1.0"),
+        github_repo=github_repo,
     )
 
 
 def _guess_github_owner(manifest: dict) -> str:
     """Extract github owner from repository URL in manifest."""
-    repo_url: str = manifest.get("repository", "") or manifest.get("homepage", "")
-    if not repo_url:
-        return ""
-    # Parse github.com/<owner>/<repo> pattern
-    parts = repo_url.rstrip("/").split("/")
-    # URL like https://github.com/owner/repo → parts[-2] is owner
-    if len(parts) >= 2 and "github.com" in repo_url:
-        return parts[-2]
-    return ""
+    return _parse_github_repo(manifest)[0]
 
 
 # Map from standard file path to the gen_* function name in generate_plugin_repo

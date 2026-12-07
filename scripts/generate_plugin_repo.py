@@ -506,6 +506,10 @@ class PluginParams:
     # notify workflow red-lights every release because the secret/target are
     # unfilled). Forced on for migrations that genuinely target the placeholder.
     force_notify: bool = False
+    # GitHub REPOSITORY name when it differs from the plugin name (issue 318: a mod
+    # `my-mod` in the repository `other-repo`). Empty means "same as the plugin name".
+    # Read it through ``repo_name``; keep it LAST so positional callers do not shift.
+    github_repo: str = ""
 
     @property
     def cpv_ref_resolved(self) -> str:
@@ -520,8 +524,14 @@ class PluginParams:
 
     @property
     def repo_name(self) -> str:
-        """GitHub repo name — defaults to plugin name."""
-        return self.name
+        """GitHub repo name — ``github_repo`` when set, else the plugin name.
+
+        WHY (issue 318): a plugin's repository can be named differently from the
+        plugin (a mod `my-mod` living in `other-repo`); every generated place that
+        means the REPOSITORY must use this, every place that means the PLUGIN uses
+        ``name``.
+        """
+        return self.github_repo if self.github_repo else self.name
 
     @property
     def github_url(self) -> str:
@@ -1532,7 +1542,9 @@ def gen_cliff_toml(p: PluginParams) -> str:
     result += "split_commits = false\n"
     result += "commit_preprocessors = [\n"
     result += r"  { pattern = '\((\w+\s)?#([0-9]+)\)',"
-    result += f' replace = "([#${{2}}](https://github.com/{p.github_owner}/{p.name}/issues/${{2}}))" }},\n'
+    # WHY (issue 318): the issue links point at the REPOSITORY, whose name can differ from the
+    # plugin name (p.name), so use p.repo_name.
+    result += f' replace = "([#${{2}}](https://github.com/{p.github_owner}/{p.repo_name}/issues/${{2}}))" }},\n'
     result += r"  { pattern = '\s+$', replace = " + '"" },\n'
     result += "]\n"
     result += "commit_parsers = [\n"
@@ -8196,9 +8208,12 @@ def gen_notify_marketplace_yml(p: PluginParams) -> str:
     """
     marketplace_owner = p.marketplace_owner if p.marketplace_owner else p.github_owner
     marketplace_repo = p.marketplace if p.marketplace else "my-plugins-marketplace"
+    # WHY (issue 318): the MARKETPLACE_PAT secret is set on THIS plugin's own repository, so
+    # the command below names the plugin's owner and REPOSITORY name (p.github_owner/p.repo_name),
+    # not the marketplace owner, which belongs to a different repository.
     return f"""# Notify marketplace repo when this plugin is updated
 # Requires MARKETPLACE_PAT secret (Personal Access Token with repo scope).
-# Create via: gh secret set MARKETPLACE_PAT --repo {marketplace_owner}/{p.repo_name} \\
+# Create via: gh secret set MARKETPLACE_PAT --repo {p.github_owner}/{p.repo_name} \\
 #               --body "$MARKETPLACE_PAT"
 # (assumes $MARKETPLACE_PAT is exported in your shell or .env file)
 
