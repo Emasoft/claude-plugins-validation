@@ -103,7 +103,7 @@ def test_jscpd_json_does_not_ignore_real_source() -> None:
 # verbatim, so we assert against substrings/patterns of the generated text (the
 # canon-142 test style — no real subprocess).
 _GATE_BANNER_RE = re.compile(r"\[G2b\] Copy-paste check \(jscpd")
-_PROBE_RE = re.compile(r'base_cmd \+ \["--version"\]')
+_PROBE_RE = re.compile(r'\[\*base_cmd, "--version"\]')
 _BLOCK_RE = re.compile(r"BLOCKED: jscpd found copy-paste duplication")
 
 

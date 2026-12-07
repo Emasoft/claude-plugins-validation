@@ -88,7 +88,7 @@ def test_gate2d_mypy_uses_version_probe() -> None:
     """G2d uses a --version probe to distinguish 'mypy unavailable' (WARN) from
     'mypy ran, found errors' (BLOCK) — the issue #143 degrade-gracefully pattern."""
     text = gen_publish_py(_params())
-    assert 'mypy_cmd + ["--version"]' in text
+    assert '[*mypy_cmd, "--version"]' in text
 
 
 def test_new_gates_sit_between_jscpd_and_validate() -> None:
