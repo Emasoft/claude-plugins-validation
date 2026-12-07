@@ -1163,6 +1163,30 @@ target/
 """
 
 
+def gen_ubsignore(p: PluginParams) -> str:
+    """Generate the canon ``.ubsignore`` (UBS 5.5.26 ignore file, project root).
+
+    Why: UBS already skips the usual vendored/build folders, but not the folders a
+    CPV plugin keeps locally that never ship (``*_dev``, ``.trashcan``, ``.janitor``,
+    ``reports``). Shipped code, ``.github`` and ``.claude`` stay scanned on purpose:
+    a false positive in shipped code is fixed in the code or marked on its line with
+    a scoped ``ubs:ignore``, never hidden by widening this list. Every glob starts with
+    ``/``: UBS matches a bare name at any depth, so a bare ``reports`` would also hide a
+    shipped nested folder of that name; a leading ``/`` anchors it to the project root.
+    Format: one glob per line, ``#`` comment lines only (no trailing comments, no negation).
+    Identical for every profile.
+    """
+    _ = p  # unused but kept for consistent signature
+    return """# CPV canon: folders that never ship and that UBS does not already skip.
+# Shipped code, .github and .claude stay scanned. A false positive in shipped
+# code is fixed in the code, or marked on its line with a scoped ubs:ignore.
+/*_dev
+/.trashcan
+/.janitor
+/reports
+"""
+
+
 def gen_readme(p: PluginParams) -> str:
     """Generate README.md with badges, installation, usage, and development sections."""
     owner = p.github_owner
@@ -4631,10 +4655,14 @@ def _dependency_tag_name(root: Path, new_ver: str) -> str | None:
     # A leading "-" would be parsed by git as an option, and the tag reaches `git tag`,
     # `git rev-parse` and `git push` as a positional argument. Skipping the tag instead
     # would ship a release dependents cannot resolve, so a bad name stops the publish.
-    # Same pattern as CPV's own plugin-name rule (cpv_validation_common.NAME_PATTERN).
-    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
+    # Same rule as CPV's own plugin-name check (cpv_validation_common.NAME_PATTERN), written as
+    # a hyphen split plus a flat per-part match: lowercase letters and digits in non-empty parts
+    # joined by single hyphens. The one-regex form with a repeated group trips the strict
+    # self-scan's ReDoS rule on the freshly generated plugin (nested quantifiers).
+    if not all(re.fullmatch(r"[a-z0-9]+", part) for part in name.split("-")):
         cprint(f"  {RED}Plugin name {name!r} in plugin.json is not lowercase kebab-case "
-               f"(rule: [a-z0-9]+(-[a-z0-9]+)*); refusing to build the dependency tag.{NC}")
+               f"(lowercase letters and digits, parts joined by single hyphens); "
+               f"refusing to build the dependency tag.{NC}")
         sys.exit(1)
     return f"{name}--v{new_ver}"
 
@@ -8490,6 +8518,10 @@ def generate_all_files(
         # Manifest
         (".claude-plugin/plugin.json", gen_plugin_json(p), False),
         (".gitignore", gen_gitignore(p), False),
+        # Canon .ubsignore (UBS 5.5.26): root file, same for every language and
+        # profile. standardize_plugin.py creates it only when missing and never
+        # rewrites an existing one.
+        (".ubsignore", gen_ubsignore(p), False),
     ]
     # Layout C — also emit a self-referential marketplace manifest at repo root
     if p.self_marketplace:

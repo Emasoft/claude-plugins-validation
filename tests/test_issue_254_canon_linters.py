@@ -7,6 +7,7 @@ file rendered by the generator, and the adversarial cases plant a real defect.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -241,8 +242,9 @@ def test_canon_publish_py_resolves_executables_through_exe_helper() -> None:
     src = gen.gen_publish_py(_params())
     assert "def _exe(name: str) -> str:" in src
     assert 'subprocess.run(["git"' not in src and 'subprocess.run(["uv"' not in src
-    namespace: dict[str, object] = {"shutil": shutil}
-    helper = src[src.index("def _exe(") : src.index("def run(")]
+    namespace: dict[str, object] = {"shutil": shutil, "sys": sys, "os": os, "Path": Path}
+    # Why: _exe calls _refuse_cwd_hit, which reads _REQUIRED_TOOLS; lift the real helpers too, not stubs.
+    helper = src[src.index("_REQUIRED_TOOLS = frozenset") : src.index("def run(")]
     # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs the generator's own _exe helper text, never external input
     exec(helper, namespace)  # noqa: S102 - the generator's own helper, no external input
     exe = namespace["_exe"]

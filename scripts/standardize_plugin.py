@@ -60,6 +60,7 @@ STANDARD_FILES: list[tuple[str, bool, str]] = [
     ("pyproject.toml", False, "Python project configuration"),
     (".python-version", False, "Python version pin"),
     (".gitignore", False, "Git ignore rules"),
+    (".ubsignore", False, "Canon UBS ignore file (create-if-missing, never rewritten)"),
     ("README.md", False, "Project documentation"),
     ("cliff.toml", False, "git-cliff changelog config"),
     (".mega-linter.yml", False, "Mega-Linter configuration"),
@@ -745,11 +746,21 @@ def save_report_to_file(results: list[AuditItem], plugin_path: Path, report_path
 
 
 def _read_plugin_json(plugin_path: Path) -> dict:
-    """Read plugin.json and return parsed manifest, or empty dict if missing."""
+    """Read plugin.json and return parsed manifest, or empty dict if missing.
+
+    Raises ValueError (naming the file) when the manifest exists but cannot be read, is not
+    valid JSON, or is not a JSON object, so a caller can report it instead of dying on a
+    bare traceback.
+    """
     manifest_path = plugin_path / ".claude-plugin" / "plugin.json"
     if not manifest_path.exists():
         return {}
-    result: dict = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        result = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"plugin.json at {manifest_path} cannot be read or is malformed: {exc}") from exc
+    if not isinstance(result, dict):
+        raise ValueError(f"plugin.json at {manifest_path} top-level must be an object")
     return result
 
 
@@ -856,6 +867,11 @@ _FILE_TO_GENERATOR: dict[str, str] = {
     "pyproject.toml": "gen_pyproject_toml",
     ".python-version": "gen_python_version",
     ".gitignore": "gen_gitignore",
+    # Why .ubsignore is HERE but NOT in _FORCE_TEMPLATE_FILES: it is create-if-missing
+    # only. An existing .ubsignore is never rewritten, not even with --force-templates:
+    # a plugin's own ignore list may be stricter, and CPV must neither widen nor
+    # narrow it.
+    ".ubsignore": "gen_ubsignore",
     "README.md": "gen_readme",
     "cliff.toml": "gen_cliff_toml",
     ".mega-linter.yml": "gen_mega_linter_yml",
@@ -4535,7 +4551,13 @@ def _ensure_skills_menu_catalog(plugin_path: Path, dry_run: bool) -> tuple[str |
         # Nothing to populate the catalog with — do NOT write an empty stub.
         return None, 0
 
-    manifest = _read_plugin_json(plugin_path)
+    try:
+        manifest = _read_plugin_json(plugin_path)
+    except ValueError as exc:
+        # A manifest that cannot be read must not become a catalog written from default params;
+        # (None, 0) makes the caller skip the migration, exactly as for a plugin with no skills.
+        print(f"  {YELLOW}WARNING: skills menu catalog not created: {exc}{NC}", file=sys.stderr)
+        return None, 0
     params = _params_from_manifest(manifest)
     if not dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -4688,7 +4710,11 @@ def fix_missing_files(
     manifest = None
     if has_missing_work:
         # Read plugin.json to populate template params
-        manifest = _read_plugin_json(plugin_path)
+        try:
+            manifest = _read_plugin_json(plugin_path)
+        except ValueError as exc:
+            print(f"  {RED}Cannot fix: {exc}{NC}")
+            return []
         if not manifest:
             print(f"  {RED}Cannot fix: .claude-plugin/plugin.json not found.{NC}")
             print(f"  {DIM}The manifest is needed to populate template parameters.{NC}")
@@ -5213,10 +5239,17 @@ Examples (always invoke via the launcher):
         scripts_dir = Path(__file__).resolve().parent
         validate_script = scripts_dir / "validate_plugin.py"
         if validate_script.exists():
-            result = subprocess.run(
-                [sys.executable, str(validate_script), str(plugin_path)],
-                cwd=str(scripts_dir.parent),
-            )
+            try:
+                # Same 600 s bound as cpv_batch_planner.run_validate_plugin: a hung validator
+                # must not hang --validate forever.
+                result = subprocess.run(
+                    [sys.executable, str(validate_script), str(plugin_path)],
+                    cwd=str(scripts_dir.parent),
+                    timeout=600,
+                )
+            except subprocess.TimeoutExpired as exc:
+                print(f"{RED}Error:{NC} validate_plugin.py timed out after {exc.timeout}s", file=sys.stderr)
+                return 1
             return result.returncode
         else:
             print(f"{RED}Error:{NC} validate_plugin.py not found at {validate_script}", file=sys.stderr)

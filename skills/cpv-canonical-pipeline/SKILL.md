@@ -50,7 +50,7 @@ Layout C (marketplace-in-plugin) needs a different release pipeline:
 ## Instructions
 
 1. **Create plugin repo**: Run `generate_plugin_repo.py` or use `/cpv-main-menu` → Create
-2. **Verify standard files**: Check all required files exist per [Detailed Standard](references/detailed-standard.md#standard-plugin-files)
+2. **Verify standard files**: Check all required files exist per [Detailed Standard](references/detailed-standard.md#standard-plugin-files). That list includes `.ubsignore`: it lists only the folders that never ship and that UBS does not already skip (`/*_dev`, `/.trashcan`, `/.janitor`, `/reports`, each anchored to the project root by its leading `/`, because UBS matches a bare name at any depth). A hook that passes explicit file paths to `ubs` does not read `.ubsignore`; `ubs --staged`, `--diff` and folder scans do. So canon templates must stay UBS-clean.
 3. **Install CI/CD workflows**: Ensure `ci.yml` (consolidated lint + validate + test), `release.yml`, `notify-marketplace.yml` in `.github/workflows/`. `validate.yml` was merged into `ci.yml` in v2.12.32.
 4. **Install pre-push hook**: `uv run python scripts/publish.py --install-hook`
 5. **Validate** (from any directory — fetches CPV from GitHub, no local vendoring):

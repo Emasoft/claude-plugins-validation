@@ -93,6 +93,7 @@ def _exec_helpers(names: tuple[str, ...], extra_names: tuple[str, ...] = ()) -> 
     assert found == set(names), f"missing helper(s): {set(names) - found}"
     module = ast.Module(body=wanted, type_ignores=[])
     ns: dict = {"os": os, "subprocess": subprocess, "Path": Path, "sys": sys, "shutil": shutil}
+    # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs CPV's own rendered canon module under test, never external input
     exec(compile(module, "<canon>", "exec"), ns)  # noqa: S102 - the code under test
     return ns
 
@@ -371,9 +372,10 @@ def test_row20_only_pytests_own_process_group_is_killed() -> None:
     import subprocess as sp
     import time
 
+    # Why: _exe calls _refuse_cwd_hit, which reads _REQUIRED_TOOLS (422df856): lift the real ones.
     ns = _exec_helpers(
-        ("_exe", "_ps_table", "_snapshot_browser_pids", "_cleanup_browser_orphans"),
-        extra_names=("_BROWSER_ORPHAN_SIGNATURES",),
+        ("_exe", "_refuse_cwd_hit", "_ps_table", "_snapshot_browser_pids", "_cleanup_browser_orphans"),
+        extra_names=("_BROWSER_ORPHAN_SIGNATURES", "_REQUIRED_TOOLS"),
     )
     # No owner pgid => nothing is killed, rather than falling back to a global diff.
     assert ns["_cleanup_browser_orphans"](set(), None) == 0
@@ -485,6 +487,7 @@ def test_row26_a_lone_uv_lock_does_not_abort_the_publish() -> None:
         # the shipped condition instead of a retyped copy that could drift.
         # ast.literal_eval cannot evaluate a comparison, and a hand-written
         # reimplementation is exactly the proxy this test exists to avoid.
+        # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - evaluates the canon predicate lifted from CPV's own rendered template, never external input
         return bool(eval(expr, {"dirty": [line]}))  # noqa: S307
 
     assert _carves(" M uv.lock"), "a modified lockfile is the whole point"

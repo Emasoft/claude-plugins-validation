@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -71,3 +72,35 @@ def test_unsafe_or_invalid_name_stops_the_publish(
         canon._dependency_tag_name(root, "1.2.3")
     assert exc.value.code not in (0, None)
     assert repr(bad) in capsys.readouterr().out
+
+
+# Two-sided pin for the flat-split name check that replaced the one-regex form (the strict
+# self-scan reads that form as a ReDoS shape). The same cases were run against the old
+# `[a-z0-9]+(-[a-z0-9]+)*` fullmatch and gave the same accept/reject answers.
+_OLD_RULE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_ACCEPT = ["a", "a1", "0", "a-b", "ab-12-c", "0-9", "a-b-c-d-e-f"]
+_REJECT = ["-a", "a-", "-", "a--b", "A", "a-B", "a_b", "a b", "a.b", "-d", "--force", "é", "a\n", "a-\n"]
+
+
+@pytest.mark.parametrize("good", _ACCEPT)
+def test_flat_check_accepts_what_the_old_regex_accepted(canon: ModuleType, tmp_path: Path, good: str) -> None:
+    assert _OLD_RULE.fullmatch(good) is not None
+    root = _plugin_root(tmp_path, good)
+    assert canon._dependency_tag_name(root, "1.0.0") == f"{good}--v1.0.0"
+
+
+@pytest.mark.parametrize("bad", _REJECT)
+def test_flat_check_rejects_what_the_old_regex_rejected(canon: ModuleType, tmp_path: Path, bad: str) -> None:
+    assert _OLD_RULE.fullmatch(bad) is None
+    root = _plugin_root(tmp_path, bad)
+    with pytest.raises(SystemExit) as exc:
+        canon._dependency_tag_name(root, "1.0.0")
+    assert exc.value.code not in (0, None)
+
+
+def test_rendered_publish_py_has_no_nested_quantifier_in_the_name_check() -> None:
+    params = gen.PluginParams(
+        name="sample-mod", description="d", author="T", author_email="t@example.com", github_owner="acme"
+    )
+    src = gen.gen_publish_py(params)
+    assert "(-[a-z0-9]+)*" not in src
