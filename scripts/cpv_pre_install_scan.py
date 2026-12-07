@@ -56,13 +56,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +147,91 @@ def _normalize_github_url(spec: str) -> str:
     return f"https://{host}/{owner}/{repo}.git"
 
 
+def _safe_text(s: str, limit: int) -> str:
+    """Make attacker-controlled text safe to print: escape control characters, cap the length.
+
+    WHY (TRDD-TMCJWQGK): link names, link targets and exception texts come from the untrusted
+    target. Raw, they can carry ANSI/OSC escape sequences that rewrite the terminal, or text
+    aimed at the model reading the output. Every C0 control character, DEL and every C1 control
+    character becomes a ``\\xNN`` escape. Every format or line/paragraph-separator character
+    (Unicode category Cf, Zl, Zp: bidi overrides such as U+202E, zero-width characters, U+2028,
+    U+2029 - the Trojan-Source set) becomes a ``\\uXXXX`` escape. The result is cut to ``limit``
+    characters plus "...".
+    """
+    parts: list[str] = []
+    for c in s:
+        code = ord(c)
+        if code < 0x20 or code == 0x7F or 0x80 <= code <= 0x9F:
+            parts.append(f"\\x{code:02x}")
+        elif unicodedata.category(c) in ("Cf", "Zl", "Zp"):
+            parts.append(f"\\u{code:04x}")
+        else:
+            parts.append(c)
+    out = "".join(parts)
+    return out if len(out) <= limit else out[:limit] + "..."
+
+
+def _escaping_symlinks(root: Path) -> list[tuple[str, str]]:
+    """Return ``(relative path, readlink text)`` for every link under ``root`` that must be refused.
+
+    WHY (TRDD-TMCJWQGK): a pre-install scan of untrusted code must not read files outside the
+    plugin, and a link that points outside is itself a finding. Links are never followed to read
+    content: ``os.walk(followlinks=False)`` does not descend into directory links and only
+    ``realpath``/``readlink`` are asked about them. Both roots are realpath'd (macOS ``/var`` is
+    ``/private/var``). A dangling link counts as escaping when its resolved target is outside
+    ``root`` (absolute target, or one that climbs above ``root``). A directory link whose target
+    is its own parent folder or an ancestor of it (``self -> .``, ``a/up -> ..``) is refused too:
+    any walker that follows directory links loops on it. Known limit: a MUTUAL directory cycle
+    (``a/x -> ../b`` plus ``b/y -> ../a``) is NOT detected; both links stay inside the plugin and
+    are copied as links, so downstream walkers must not follow directory links (see
+    TRDD-Y633WUHQ). File-link loops (``a -> b``, ``b -> a``) stay allowed: opening them fails with
+    ELOOP and nothing recurses. Windows junctions are treated like links (``os.path.isjunction``,
+    Python 3.12+, which this project requires).
+    """
+    root_real = os.path.realpath(root)
+    prefix = root_real.rstrip(os.sep) + os.sep
+    found: list[tuple[str, str]] = []
+
+    # WHY: os.walk skips a directory it cannot list unless onerror is given, and the links inside
+    # a skipped directory would never be checked. Fail closed (TRDD-TMCJWQGK).
+    def _raise(err: OSError) -> None:
+        raise err
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=_raise):
+        for name in (*dirnames, *filenames):
+            link = os.path.join(dirpath, name)
+            if not (os.path.islink(link) or os.path.isjunction(link)):
+                continue
+            real = os.path.realpath(link)
+            # On a case-insensitive filesystem a differently-cased spelling of a path inside root
+            # can fail this prefix test: only ever a false positive, i.e. it fails closed.
+            outside = real != root_real and not real.startswith(prefix)
+            looping = False
+            if not outside and os.path.isdir(link):
+                parent_real = os.path.realpath(dirpath)
+                looping = parent_real == real or parent_real.startswith(real.rstrip(os.sep) + os.sep)
+            if outside or looping:
+                target = os.readlink(link) if os.path.islink(link) else real
+                found.append((os.path.relpath(link, root), target))
+    return sorted(found)
+
+
+def _refuse_escaping_symlinks(root: Path) -> None:
+    """Raise RuntimeError (main() -> exit 2) when a link under ``root`` leaves it or loops (TRDD-TMCJWQGK)."""
+    escaping = _escaping_symlinks(root)
+    if not escaping:
+        return
+    # Names and targets are attacker-controlled: print them through _safe_text.
+    lines = [f"  {_safe_text(rel, 200)} -> {_safe_text(target, 200)}" for rel, target in escaping[:20]]
+    more = f"\n  ... and {len(escaping) - 20} more" if len(escaping) > 20 else ""
+    raise RuntimeError(
+        "target contains symlink(s) that resolve outside the plugin copy or loop back into a parent folder; "
+        "refusing to scan (TRDD-TMCJWQGK): "
+        f"{len(escaping)} found (a local build artifact such as .venv or a linked node_modules "
+        "counts too: scan a clean clone or the git URL instead)\n" + "\n".join(lines) + more
+    )
+
+
 def _fetch_target(spec: str, sandbox: Path) -> tuple[Path, str]:
     """Download/extract the target into the sandbox; return (root, label).
 
@@ -157,7 +245,21 @@ def _fetch_target(spec: str, sandbox: Path) -> tuple[Path, str]:
     if src.exists():
         if src.is_dir():
             dest = sandbox / "target"
-            shutil.copytree(src, dest, symlinks=False)
+            # WHY (TRDD-TMCJWQGK): symlinks=False FOLLOWED every link, so a link to an outside file
+            # was copied as a regular file holding the outside content (measured with CPV 5.23.2:
+            # the scan summary equalled a control plugin with the same text as a regular file, the
+            # link left no trace), and a link to / or a link loop copied a huge tree or recursed.
+            # A pre-install scan of untrusted code must not read files outside the plugin, and the
+            # escaping link is itself the finding, so refuse (fail closed) BEFORE copying; in-plugin
+            # links are then copied as links (symlinks=True) and never followed at copy time.
+            _refuse_escaping_symlinks(src)
+            shutil.copytree(src, dest, symlinks=True)
+            # WHY: check the sandbox copy too. src can change between the check above and the copy,
+            # and an absolute link into the source folder still points outside the sandbox (and
+            # outside the plugin once installed), so it is refused as well (TRDD-TMCJWQGK).
+            # Out of scope: a folder swapped for a link DURING copytree needs a local process that
+            # is already running and able to write the source, so it is not defended here.
+            _refuse_escaping_symlinks(dest)
             return dest, str(src)
         if src.is_file() and src.suffix.lower() in (".gz", ".tgz", ".zip", ".tar", ".bz2"):
             return _extract_archive(src, sandbox), str(src)
@@ -212,6 +314,10 @@ def _git_clone(clone_url: str, sandbox: Path) -> Path:
     git_dir = dest / ".git"
     if git_dir.is_dir():
         shutil.rmtree(git_dir, ignore_errors=True)
+    # WHY (TRDD-TMCJWQGK): git checks symlinks out AS symlinks, so an escaping link (absolute
+    # target, or ../ climbing out) sits in the sandbox and a scanner that opens it would read
+    # outside content. Fail closed: the escaping link is itself the finding.
+    _refuse_escaping_symlinks(dest)
     return dest
 
 
@@ -267,9 +373,13 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
                 raise RuntimeError(f"archive contains unsafe entry: {exc}") from exc
     # If the archive contains a single top-level directory, descend into it.
     entries = list(dest.iterdir())
-    if len(entries) == 1 and entries[0].is_dir():
-        return entries[0]
-    return dest
+    root = entries[0] if len(entries) == 1 and entries[0].is_dir() else dest
+    # WHY (TRDD-TMCJWQGK): tarfile filter="data" checks a link against the extraction folder, not
+    # against the folder returned here, so a member pkg/up -> .. passes it yet points above the
+    # returned root (zip extractall never creates links, but the check is cheap). Checked after
+    # the single-top-level descent, on the root the scanner will actually walk.
+    _refuse_escaping_symlinks(root)
+    return root
 
 
 def _detect_target_kind(root: Path) -> str:
@@ -326,6 +436,41 @@ def _extract_json_object(stdout: str) -> str | None:
     return None
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    """True iff ``path`` is ``root`` or below it (samefile, so a case-insensitive filesystem cannot fool it)."""
+    for candidate in (path, *path.parents):
+        try:
+            if candidate.samefile(root):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _python_environment_inside(root: Path) -> bool:
+    """True iff the running interpreter, its resolved target, sys.prefix, sys.base_prefix, sys.exec_prefix or $VIRTUAL_ENV is inside ``root``.
+
+    An unknown interpreter (empty sys.executable) or a path that cannot be resolved counts as
+    inside: the caller fails closed (TRDD-DH9JVMUC).
+    """
+    if not sys.executable:
+        return True
+    try:
+        candidates = [
+            Path(sys.executable),
+            Path(sys.executable).resolve(),
+            Path(sys.prefix),
+            Path(sys.base_prefix),
+            Path(sys.exec_prefix),
+        ]
+        venv = os.environ.get("VIRTUAL_ENV")
+        if venv:
+            candidates.append(Path(venv))
+        return any(_is_within(c, root) for c in candidates)
+    except (OSError, RuntimeError):
+        return True
+
+
 def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple[int, dict[str, Any]]:
     # WHY (#230): a bare `uv run python validate_plugin.py` builds its venv from
     # whatever pyproject.toml `uv` discovers by walking UP from the current working
@@ -345,9 +490,72 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     # `cpv-pre-install-scan` (a user-facing entry point invokable via a bare
     # `python3`). `--with pyyaml` makes the child self-contained regardless of cwd,
     # of `sys.executable`, or of whether a pyproject.toml exists anywhere nearby.
+    # WHY (TRDD-DH9JVMUC): `uv run` started from a cwd INSIDE the plugin under
+    # validation discovers that plugin's pyproject.toml / uv.toml, builds the project
+    # and imports its build backend BEFORE any CPV code starts, so untrusted plugin
+    # code would run inside a pre-install scan (measured with uv 0.13.9: the fixture
+    # backend wrote its marker; reports_dev/dh9jvmuc/20261129_155738+0100-measure.md,
+    # cases 1-2). Further measurements, same uv, VIRTUAL_ENV unset:
+    #   * a `.venv/` committed in the target, cwd inside it: `uv run --no-project
+    #     --no-config --with pyyaml python` RAN the `.pth` file in that venv's
+    #     site-packages (discovered by walking up from the cwd); adding `--isolated`
+    #     or `--python <interpreter outside the target>` did NOT run it.
+    #   * a cwd `uv.toml` with a dead `index-url` redirected `--with pyyaml` even with
+    #     `--no-project`; `--no-config` stopped that.
+    # So: `--no-project` stops project discovery, `--no-config` stops config
+    # discovery, `--isolated` + `--python` stop venv/interpreter discovery. The fixed
+    # cwd below keeps the child from starting inside the target at all; it is the
+    # system temp dir, else the home dir, and on Linux the temp dir (`/tmp`) is
+    # world-writable, so another local user could plant `/tmp/.venv` or
+    # `/tmp/uv.toml`: that is why the flags are needed on top of the cwd. If neither
+    # candidate cwd is usable (or the running interpreter is inside the target) the
+    # function FAILS CLOSED with exit 2 and starts no subprocess. `--with pyyaml`
+    # (#230 above) still carries the dependency the child needs. `root` is made
+    # absolute FIRST: the cwd changes, so a relative root would resolve against it.
+    # `--python` gets the UNRESOLVED sys.executable, so the child runs on the same
+    # interpreter (version-compatible by construction) but in a FRESH uv env holding only
+    # the `--with` packages: the packages of the venv CPV itself runs in are NOT visible
+    # to the child (measured, uv 0.13.9: `--isolated --no-project --no-config --python
+    # <CPV .venv python> --with pyyaml python -c "import pathspec"` -> ModuleNotFoundError).
+    # The flags also override an inherited VIRTUAL_ENV (measured, uv 0.13.9:
+    # a planted VIRTUAL_ENV holding a `.pth` ran it under `--no-project --no-config` alone
+    # and did not with `--isolated`, with `--python <abs>`, or with both).
+    # Measured cwd facts (uv 0.13.9): a `.python-version` in the cwd naming a planted
+    # interpreter RAN it with no flags, and did not under `--no-project --no-config`.
+    # Measured cwd facts (uv 0.13.9): a `.venv` (with a .pth) in the cwd ITSELF ran its .pth
+    # under `--no-project --no-config`, and did not under `--isolated --no-project --no-config`.
+    # NOTE: if CPV itself was started from an interpreter inside the target, that
+    # interpreter's `.pth` files already ran before this guard. The guard only stops the
+    # CHILD from running there; it cannot undo the parent's start (TRDD-DH9JVMUC A10 note).
+    root = root.resolve()
+    if _python_environment_inside(root):
+        return 2, {
+            "error": "the running Python interpreter or its environment is unknown or inside the scan target (TRDD-DH9JVMUC)",
+            "raw_stderr": "",
+        }
+    uv_cwd: Path | None = None
+    locators: tuple[Callable[[], str | Path], ...] = (tempfile.gettempdir, Path.home)
+    for locate in locators:
+        try:
+            cwd_candidate = Path(locate()).resolve()
+        except (OSError, RuntimeError):
+            continue
+        if not _is_within(cwd_candidate, root):
+            uv_cwd = cwd_candidate
+            break
+    if uv_cwd is None:
+        return 2, {
+            "error": "no working directory outside the scan target is available for uv (TRDD-DH9JVMUC)",
+            "raw_stderr": "",
+        }
     cmd = [
         "uv",
         "run",
+        "--isolated",
+        "--no-project",
+        "--no-config",
+        "--python",
+        sys.executable,
         "--with",
         "pyyaml",
         "python",
@@ -359,7 +567,7 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     ]
     if marketplace_only:
         cmd.append("--marketplace-only")
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False, cwd=uv_cwd)
 
     # validate_plugin.py has early-exit error paths (path-not-found, "this is a
     # marketplace not a plugin", SKILL.md-at-root, etc.) that print to stderr
@@ -572,7 +780,25 @@ def main(argv: list[str] | None = None) -> int:
             # subclasses); tarfile.TarError / zipfile.BadZipFile are NOT, so they
             # are listed explicitly. Map all of them to the documented exit 2
             # instead of crashing with a traceback on untrusted input.
-            print(f"Error: {exc}", file=sys.stderr)
+            # WHY (TRDD-TMCJWQGK): the exception text can carry attacker-controlled link names or
+            # clone/curl stderr, so it goes through _safe_text before reaching the terminal. It is
+            # cut at "\n" first so the message keeps its own line layout (a "\n" inside a link name
+            # is already escaped by _refuse_escaping_symlinks); every other control character is
+            # escaped.
+            err_text = "\n".join(_safe_text(part, 2000) for part in str(exc).split("\n"))
+            print(f"Error: {err_text}", file=sys.stderr)
+            print("VERDICT: ERROR — the target was not scanned. DO NOT INSTALL.", file=sys.stderr)
+            if args.json:
+                # --json consumers read stdout only: give them one machine-readable verdict too.
+                error_doc = {
+                    "target": _safe_text(args.target, 2000),
+                    "kind": None,
+                    "result": None,
+                    "verdict": "ERROR",
+                    "error": _safe_text(str(exc), 2000),
+                    "advice": "DO NOT INSTALL",
+                }
+                print(json.dumps(error_doc, indent=2))
             return 2
 
         kind = _detect_target_kind(root)
