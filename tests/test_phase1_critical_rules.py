@@ -273,6 +273,11 @@ class TestRC37Gtfobins:
         md_report = ValidationReport()
         check_phase1_supply_chain_rules(md_plugin, md_report)
         assert not _messages(md_report, "RC-37"), "negation guard should have suppressed RC-37 in Markdown"
+        ctrl_line = line.replace("warning: do not ", "")
+        ctrl_plugin = _make_plugin(tmp_path / "md_ctrl", {"skills/safe/SKILL.md": f"# Safe\n\n{ctrl_line}\n"})
+        ctrl_report = ValidationReport()
+        check_phase1_supply_chain_rules(ctrl_plugin, ctrl_report)
+        assert _messages(ctrl_report, "RC-37"), "RC-37 must fire on the Markdown payload without the negation words"
         sh_plugin = _make_plugin(tmp_path / "sh", {"scripts/safe.sh": f"#!/bin/sh\n{line}\n"})
         sh_report = ValidationReport()
         check_phase1_supply_chain_rules(sh_plugin, sh_report)

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-07T22:54:18+00:00",
+  "computed_at": "2026-12-07T23:02:15+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:15f354879002ae88a1ec8778a27ca413fdf1fac52ae20bc85901ce1ce474e850",
@@ -1604,7 +1604,7 @@
     "tests/test_audit_common_caches_findings.py": "sha256:d70132b93aaf8f0d797008a5e5c98ef480ad8436cc0e8420edc21ef92b273e63",
     "tests/test_audit_critical_recalibration.py": "sha256:073d75cb7b206f4825c5a0fcb6a0c9d5ccbd12a8fb4e1f424109f93885676ccb",
     "tests/test_audit_dedup_findings.py": "sha256:31cb4f78a8fc953b2659713b31ca330a57fe5826c3b7315139d62cf9b48a9550",
-    "tests/test_audit_fix_b01.py": "sha256:9b4c7c1e2fe0d02938e77f44883d1e6873d4f22010601506d8180040d90d31ac",
+    "tests/test_audit_fix_b01.py": "sha256:26fad82a6628a45b38ca74285c2318659ee4b912f9edc6b4f0529071f18da95e",
     "tests/test_audit_fix_b02.py": "sha256:19a6c4d036702b0929695f974fbf395b1ceaae06062430030d43d76f31e48206",
     "tests/test_audit_fix_b03.py": "sha256:9c0c0e3e776b010a83378eb30760795775241a51da727847257a29d95f7796ac",
     "tests/test_audit_fix_b04.py": "sha256:160141459ab968800764f5e3fcc91753b1d095c25f736696bddd9635b4f6cc5a",
@@ -2061,7 +2061,7 @@
     "tests/test_permission_rule_syntax.py": "sha256:dab2e83ab67ba548d54094414de21da6bb72fab2a3c875e8a3d0b4a30c0bc9f6",
     "tests/test_persistence_daemon_scan.py": "sha256:d1c777ed5f7287e538ba8978ae9bb538adfd562e50b83044a2e4eef5c16f7fc9",
     "tests/test_phase10_taint_engine.py": "sha256:a0a061b1201e93d45f02dcc8da707fa6a6dcff44f125cf619a4224dcdcec61e1",
-    "tests/test_phase1_critical_rules.py": "sha256:a9e1d3e002201e2789a0c74c47548cd94902c61e54b4891d896457c29623da9e",
+    "tests/test_phase1_critical_rules.py": "sha256:bdc9b19034926bc4085ddfb02bd52fc922726e7e23553c8d064426a273d08aa1",
     "tests/test_phase2_strengthening.py": "sha256:50a366c2b125dd8cbf5d6e2674d2d54f015b2661485fbcb56d0b8707834f5e7e",
     "tests/test_phase3_ci_failure_fixes.py": "sha256:45c3587bd05d7b71a2f22e86d264e47fe09047d7b42e98eecf00b835231f713d",
     "tests/test_phase3_major_rules.py": "sha256:b149f0b456a3ed95774d43d1a18ef07b0af3c897f7e79ca306ad2cbd4362023a",

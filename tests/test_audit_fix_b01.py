@@ -257,6 +257,10 @@ class TestNegationGuardDuplicateLine:
         md_rep = vs.ValidationReport()
         vs.check_phase1_supply_chain_rules(md_root, md_rep)
         assert not [r for r in md_rep.results if "RC-37" in r.message]
+        ctrl_root = _make_plugin({"hooks/x.md": f"# run: {self.GTFO}\n"})
+        ctrl_rep = vs.ValidationReport()
+        vs.check_phase1_supply_chain_rules(ctrl_root, ctrl_rep)
+        assert [r for r in ctrl_rep.results if "RC-37" in r.message]
         sh_root = _make_plugin({"hooks/x.sh": f"# never run: {self.GTFO}\n"})
         sh_rep = vs.ValidationReport()
         vs.check_phase1_supply_chain_rules(sh_root, sh_rep)
