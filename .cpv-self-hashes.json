@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-07T20:07:37+00:00",
+  "computed_at": "2026-12-07T20:35:08+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:95a5b557084cbb8804ae401efe12c2c909ba0abb368fcb3eb7e511e0cb697cc6",
@@ -17,7 +17,7 @@
     ".github/actions/install-scanners/action.yml": "sha256:d27ddf6aff03f7f08f241bea768332fbcc10e380658a593178f56387ed8fcbe5",
     ".github/secret_scanning.yml": "sha256:6e5b65625c1c1e52c6ba4408014520ec442bf2fa37bab4d0ea8214c23f914952",
     ".github/workflows/bot-auto-merge.yml": "sha256:9ba3c456f685b72eb04537a23a44b20f47e196374a4fd37dfa1e411581af7e32",
-    ".github/workflows/ci.yml": "sha256:346f2a11c41291aee548f8383243fe8afc227579206b1e41f4a0ff01d1175f69",
+    ".github/workflows/ci.yml": "sha256:c08a2c59847a05083b228f7f15757a9baa292676a612877f9ab0d3b25a7415d8",
     ".github/workflows/mods-native-parity.yml": "sha256:e150e5c1a54e52c04de1c50bed6036225b31c8701ba22502222cccbae90010cc",
     ".github/workflows/notify-marketplace.yml": "sha256:060bab95f45e32c4d2690858d7e60788ca27ec3e274c7f390284a7df9259854f",
     ".github/workflows/release.yml": "sha256:5f67fb73cfd12696aceb50d8a8a3ed16cabbd56bbda90d518679e3424f77ba33",
@@ -1719,6 +1719,7 @@
     "tests/test_ci_preflight.py": "sha256:75fd4023494b2af4d8050536244df7b65e57077e29da1b08ad9bf94ec32a1334",
     "tests/test_ci_preflight_megalinter.py": "sha256:27d77c3940d30b3fdb52eaa7a1218790f6c3847d92c1bf0548db9df4f29351d3",
     "tests/test_ci_scanner_install_parity.py": "sha256:872a8641a850528154c0dcf746360c698509ea665716f2638679f965c4c80c58",
+    "tests/test_ci_validate_candidate_anchor.py": "sha256:81b338a996b3b6f3871cd7755908bf3f9a12117430da93a03423cb797d9c6d74",
     "tests/test_cip6_stale_cpv_ref.py": "sha256:b687e865badca72d080e9e44ea718eb2b452b0e35c912022eedb84a7d0b24d31",
     "tests/test_claude_env_poison_cli_abuse.py": "sha256:74b0a18d7d0c9a4cf70b44836a28715a94f898d557d2af624eaeb58bb5ac746b",
     "tests/test_claude_md_inventory_pins.py": "sha256:b44a9817a41a883bc8d559aec0c48e9dc6171a2e6685f6444fa6a1db2429f024",
