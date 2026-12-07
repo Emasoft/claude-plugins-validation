@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import ast
 import builtins
+import importlib.util
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -245,7 +248,7 @@ def test_older_publish_py_without_the_guard_helper_gets_it(tmp_path: Path) -> No
     new = publish.read_text(encoding="utf-8")
     compile(new, "p", "exec")
     assert new.count("def _refuse_cwd_hit(") == 1 and new.count("_REQUIRED_TOOLS = ") == 1
-    assert new.index("def _refuse_cwd_hit(") < new.index("def _exe(")
+    assert new.index("def _refuse_cwd_hit(") < new.index("\ndef run(")
     assert _undefined_names_in_refuse_cwd_hit(new) == set()
     assert _env_injection(new) == []
 
@@ -257,13 +260,83 @@ def test_publish_py_already_holding_the_helper_is_not_given_a_second_copy(tmp_pa
     assert new.count("def _refuse_cwd_hit(") == 1 and new.count("_REQUIRED_TOOLS = ") == 1
 
 
-def test_older_publish_py_without_exe_is_left_byte_identical_with_a_note(tmp_path: Path) -> None:
-    text = _pre_guard_shape(_canon()).replace("def _exe(", "def _exec_renamed(", 1)
-    assert "def _exe(" not in text
+def test_older_publish_py_without_run_is_left_byte_identical_with_a_note(tmp_path: Path) -> None:
+    text = _pre_guard_shape(_canon()).replace("def run(", "def _run_renamed(", 1)
+    assert "\ndef run(" not in text
     publish = _write(tmp_path, text)
     notes = sp.migrate_publish_py_trufflehog_path(tmp_path)
     assert len(notes) == 1 and "_refuse_cwd_hit" in notes[0] and "--force-templates" in notes[0]
     assert publish.read_bytes() == text.encode("utf-8")
+
+
+_PRE_EXE_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "publish_py_pre_exe"
+# Real renders of generate_plugin_repo.gen_publish_py at two commits, one per profile, stored as
+# `.py.txt` so neither CPV's own self-scan (they hold the GOBIN PATH prepend, an ENV_INJECTION
+# MAJOR) nor UBS/ruff/mypy treats them as project code. Named by source commit.
+_PRE_EXE_NAMES = [
+    "publish_42a956e9_standard.py.txt",
+    "publish_2b812e59_standard.py.txt",
+    "publish_42a956e9_submodule.py.txt",
+    "publish_2b812e59_submodule.py.txt",
+]
+
+
+def _ruff_argv() -> list[str]:
+    """ruff as a module of this interpreter when installed, else the one on PATH; never skipped."""
+    if importlib.util.find_spec("ruff") is not None:
+        return [sys.executable, "-m", "ruff"]
+    exe = shutil.which("ruff")
+    if exe:
+        return [exe]
+    pytest.fail("ruff is required for this test: install it (e.g. `uv sync` / `pip install ruff`)")
+
+
+def _assert_no_undefined_or_redefined_names(publish: Path) -> None:
+    proc = subprocess.run(
+        [*_ruff_argv(), "check", "--select", "F821,F811", "--no-cache", str(publish)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("fixture", _PRE_EXE_NAMES)
+def test_real_pre_exe_publish_py_is_migrated(tmp_path: Path, fixture: str) -> None:
+    """Real renders (no `def _exe(`, exactly one `def run(`) are migrated, not refused."""
+    old = (_PRE_EXE_FIXTURES / fixture).read_text(encoding="utf-8")
+    assert "\ndef _exe(" not in old and old.count("\ndef run(") == 1
+    assert "_gobin + os.pathsep" in old, "fixture no longer carries the pre-fix PATH prepend"
+    publish = _write(tmp_path, old)
+    notes = sp.migrate_publish_py_trufflehog_path(tmp_path)
+    assert len(notes) == 1 and "#231" in notes[0]
+    new = publish.read_text(encoding="utf-8")
+    compile(new, "p", "exec")
+    assert new.count("def _refuse_cwd_hit(") == 1 and new.count("\ndef _exe(") == 1
+    assert new.index("def _refuse_cwd_hit(") < new.index("\ndef run(")
+    assert "_gobin + os.pathsep" not in new
+    assert _env_injection(new) == []
+    _assert_no_undefined_or_redefined_names(publish)
+
+
+@pytest.mark.parametrize("fixture", _PRE_EXE_NAMES)
+def test_pre_exe_publish_py_already_holding_the_helper_gets_only_exe(tmp_path: Path, fixture: str) -> None:
+    """Has `_refuse_cwd_hit` but no `_exe`: exactly one of each after migration, no F821."""
+    old = (_PRE_EXE_FIXTURES / fixture).read_text(encoding="utf-8")
+    defs = sp._canon_refuse_cwd_hit_defs(_canon())
+    assert defs is not None
+    old = old.replace("\ndef run(", "\n" + defs + "def run(", 1)
+    assert old.count("def _refuse_cwd_hit(") == 1 and "\ndef _exe(" not in old
+    publish = _write(tmp_path, old)
+    notes = sp.migrate_publish_py_trufflehog_path(tmp_path)
+    assert len(notes) == 1 and "#231" in notes[0]
+    new = publish.read_text(encoding="utf-8")
+    compile(new, "p", "exec")
+    assert new.count("def _refuse_cwd_hit(") == 1 and new.count("\ndef _exe(") == 1
+    assert new.count("_REQUIRED_TOOLS = ") == 1
+    assert "def _resolve_argv0(" not in new
+    assert _env_injection(new) == []
+    _assert_no_undefined_or_redefined_names(publish)
 
 
 def test_plain_fix_path_runs_the_migrator(tmp_path: Path) -> None:

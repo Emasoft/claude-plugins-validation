@@ -2884,6 +2884,23 @@ def _canon_refuse_cwd_hit_defs(canon: str) -> str | None:
     return span if "def _refuse_cwd_hit(" in span else None
 
 
+_NO_GUARD_HELPER_NOTE = (
+    "publish.py: the trufflehog migration needs the `_refuse_cwd_hit` guard helper and `_exe`, "
+    "which this file lacks and cannot be given safely (no single `def run(` to "
+    "insert before, or canon slice missing) — NOT migrated (left byte-identical). "
+    "Re-run with --force-templates."
+)
+
+
+def _canon_exe_def(canon: str) -> str | None:
+    """The canon `def _exe(` function, up to the next top-level def (`_resolve_argv0` or `run`)."""
+    start = canon.find("def _exe(")
+    if start < 0:
+        return None
+    ends = [e for e in (canon.find("def _resolve_argv0(", start), canon.find("def run(", start)) if e > start]
+    return canon[start : min(ends)] if ends else None
+
+
 def _inject_trufflehog_resolved_path(text: str) -> tuple[str | None, str]:
     """Return (rewritten_text, note). ``None`` text means nothing was written.
 
@@ -2918,23 +2935,29 @@ def _inject_trufflehog_resolved_path(text: str) -> tuple[str | None, str]:
 
     # Why: the lifted canon block calls `_refuse_cwd_hit(...)`; an older publish.py has no
     # such def, so the migrated file would raise NameError at publish time. Lift the helper
-    # (and the constant it reads) from the same canon and put it before `_exe`; if that is
+    # (and the constant it reads) from the same canon and put it before `def run(` (every
+    # publish.py that still carries the GOBIN prepend predates `def _exe(`, which only entered
+    # the template on 2026-10-23, but all of them have exactly one `def run(`); if that is
     # not possible, leave the file alone rather than half-migrate it.
     helper_defs = ""
     if "def _refuse_cwd_hit(" not in text:
         helper_defs = _canon_refuse_cwd_hit_defs(canon) or ""
-        if not helper_defs or text.count("\ndef _exe(") != 1:
-            return None, (
-                "publish.py: the trufflehog migration needs the `_refuse_cwd_hit` guard helper, "
-                "which this file lacks and cannot be given safely (no single `def _exe(` to "
-                "insert before, or canon slice missing) — NOT migrated (left byte-identical). "
-                "Re-run with --force-templates."
-            )
+        if not helper_defs:
+            return None, _NO_GUARD_HELPER_NOTE
+    # Why: the lifted canon block also calls `_exe("brew")`/`_exe("go")`; a publish.py that
+    # predates `def _exe(` (every real target) would raise NameError at publish time too.
+    exe_def = ""
+    if "\ndef _exe(" not in text:
+        exe_def = _canon_exe_def(canon) or ""
+        if not exe_def:
+            return None, _NO_GUARD_HELPER_NOTE
+    if (helper_defs or exe_def) and text.count("\ndef run(") != 1:
+        return None, _NO_GUARD_HELPER_NOTE
 
     new_text = text.replace(old_block, canon_block, 1)
     new_text = new_text.replace(_TRUFFLEHOG_OLD_ARGV, _TRUFFLEHOG_NEW_ARGV, 1)
-    if helper_defs:
-        new_text = new_text.replace("\ndef _exe(", "\n" + helper_defs + "def _exe(", 1)
+    if helper_defs or exe_def:
+        new_text = new_text.replace("\ndef run(", "\n" + helper_defs + exe_def + "def run(", 1)
     return new_text, (
         "migrate publish.py for #231 — trufflehog is called by its resolved path; the GOBIN "
         "PATH prepend (an ENV_INJECTION MAJOR under --strict) is gone"
