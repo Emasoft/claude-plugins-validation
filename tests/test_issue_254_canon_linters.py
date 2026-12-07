@@ -71,13 +71,30 @@ def test_bare_bandit_fails_on_low_findings_where_ll_passes(canon: Path) -> None:
 
 @needs_ruff
 def test_mega_linter_default_ruff_config_flags_canon_publish_py(canon: Path) -> None:
-    """Root cause of the I001: Mega-Linter's own default (line-length 88) disagrees with canon."""
+    """Positive control: Mega-Linter's default ruff config (line-length 88) is stricter than canon.
+
+    Root cause of the original I001 (issue #254): the default config disagrees with the canon's
+    line-length 120. Since e1cd7ebc (issue #318, TRDD-LFBN6XXS) the generated publish.py wraps its
+    network-resilience import one name per line, so the canon scripts are stable at 88 AND at 120
+    and now pass BOTH configurations. The control therefore plants a 101-character one-line import
+    (I001 at 88, stable at 120): it fails if the default config stops being stricter than the
+    canon config, and the scripts assertion fails if the canon regains a line only 120 accepts.
+    """
     assert RUFF is not None
     default = canon / "mega-default.toml"
     default.write_text('line-length = 88\n[lint]\nselect = ["E4", "E7", "E9", "F"]\n', encoding="utf-8")
-    argv = [RUFF, "check", "--no-cache", "--select=E,F,W,I", "--ignore=E501", "scripts"]
-    assert _run([*argv, "--config", str(default)], canon).returncode == 1
-    assert _run([*argv, "--config", ".ruff.toml"], canon).returncode == 0
+    argv = [RUFF, "check", "--no-cache", "--select=E,F,W,I", "--ignore=E501"]
+    # The canon scripts are clean under the Mega-Linter default config too (#318).
+    assert _run([*argv, "--config", str(default), "scripts"], canon).returncode == 0
+    probe = canon / "probe"
+    probe.mkdir()
+    (probe / "wide_import.py").write_text(
+        "from os.path import abspath, basename, commonpath, commonprefix, dirname, exists, expanduser, getsize\n\n"
+        "__all__ = [abspath, basename, commonpath, commonprefix, dirname, exists, expanduser, getsize]\n",
+        encoding="utf-8",
+    )
+    assert _run([*argv, "--config", str(default), "probe"], canon).returncode == 1
+    assert _run([*argv, "--config", ".ruff.toml", "probe"], canon).returncode == 0
 
 
 # ---- the canon is clean under the CPV-authored config -----------------------------
