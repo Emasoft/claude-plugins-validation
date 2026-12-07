@@ -66,6 +66,7 @@ def _resolve_gobin(monkeypatch: pytest.MonkeyPatch, *, gopath: str | None, gobin
     else:
         monkeypatch.setenv("GOBIN", gobin)
     ns: dict[str, object] = {"os": os, "Path": Path}
+    # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs the emitted GOPATH resolution block from CPV's own generator, never external input
     exec(textwrap.dedent(_resolution_block()), ns)  # noqa: S102 - our own generated template text
     return ns["_gobin"]  # type: ignore[return-value]
 
