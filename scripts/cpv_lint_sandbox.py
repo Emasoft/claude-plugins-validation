@@ -606,11 +606,18 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
     # an ancestor ruff.toml and a $XDG_CONFIG_HOME/ruff/ruff.toml each fire E501 without --isolated (positive
     # controls) and neither applies with it. ~/Library/Application Support/ruff was planted too and was not read
     # by 0.17.3 while XDG_CONFIG_HOME was set. allowed_extra_args: the engine's own ruff arguments (lint_python).
+    # WHY --target-version=py312: this reason applies to a CPV self-lint only. --isolated drops a target-version,
+    # and CPV requires Python 3.12 or newer, so without the flag an older Ruff default can classify
+    # tomllib as third-party (it joined the stdlib in Python 3.11) and emit spurious I001 that CI's
+    # project-config ruff rejects. 3.12 is CPV's own supported Python, a constant, never read from the
+    # plugin under validation, so the no-discovery guarantee is unchanged. A third-party plugin gets
+    # ruff's default target instead: 3.12 is not its assumption, and the flag goes only to a CPV checkout.
     "ruff": ToolPolicy(
         config_names=("ruff.toml", ".ruff.toml", "pyproject.toml"),
         no_discovery_args=("--isolated",),
         allowed_extra_args=(
             "check",
+            "--target-version=py312",
             "--select=E,F,W,I",
             "--ignore=E501,E402",
             "--output-format=concise",

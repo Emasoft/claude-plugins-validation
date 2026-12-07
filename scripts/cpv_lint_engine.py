@@ -1059,13 +1059,22 @@ def lint_python(
 
     # ruff check - errors block. The mirror holds only the files to lint and ruff runs --isolated from the
     # mirror root, so no ruff config of the plugin applies; the CPV allowlist passes today's flags.
+    # WHY --target-version=py312 only for CPV's own checkout: --isolated drops a target-version, and CPV
+    # requires Python 3.12 or newer, so a third-party plugin keeps ruff's default instead of a CPV-only
+    # assumption. See the ruff entry in cpv_lint_sandbox.TOOL_POLICY.
     result, ruff_ok = _run_sandboxed(
         "ruff",
         repo_root,
         files,
         report,
         timeout=_LINTER_TIMEOUT_DEFAULT,
-        extra_args=("check", "--select=E,F,W,I", "--ignore=E501,E402", "--output-format=concise"),
+        extra_args=(
+            "check",
+            *(("--target-version=py312",) if own_repo else ()),
+            "--select=E,F,W,I",
+            "--ignore=E501,E402",
+            "--output-format=concise",
+        ),
         own_repo=own_repo,
     )
     if not ruff_ok:
