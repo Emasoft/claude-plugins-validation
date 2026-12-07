@@ -110,10 +110,28 @@ def test_bare_program_name_is_routed_through_the_guard_on_windows(
 ) -> None:
     cwd = _planted_cwd(tmp_path, "git.EXE")
     _simulate_windows(monkeypatch, cwd, [tmp_path / "empty"])
+    hit = publish.shutil.which("git")
+    assert hit is not None and not os.path.isabs(hit), hit  # the unguarded lookup finds the planted file
     with pytest.raises(SystemExit):
         publish._resolve_argv0(["git", "status"])
     explicit = [str(tmp_path / "somewhere" / "git"), "status"]
     assert publish._resolve_argv0(explicit) == explicit
+
+
+def test_ensure_gh_auth_exits_with_blocked_only_on_cwd_hit_on_windows(
+    publish: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("CPV_SKIP_GH_AUTH_CHECK", raising=False)  # the gate must not be bypassed
+    cwd = _planted_cwd(tmp_path, "gh.EXE")
+    _simulate_windows(monkeypatch, cwd, [tmp_path / "empty"])
+    hit = publish.shutil.which("gh")
+    assert hit is not None and not os.path.isabs(hit), hit  # the unguarded lookup finds the planted file
+    with pytest.raises(SystemExit) as exc:
+        publish._ensure_gh_auth("acme", "sample-repo")
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "BLOCKED" in out
+    assert "not installed" not in out
 
 
 def test_tool_in_venv_on_path_is_accepted_on_windows(
@@ -427,6 +445,8 @@ def test_every_process_call_in_rendered_publish_py_resolves_its_program(rendered
     # The two helpers every profile has are present, so the helper check above is not vacuous.
     defined = {n.name for n in ast.walk(ast.parse(rendered)) if isinstance(n, ast.FunctionDef)}
     assert {"run", "run_program"} <= defined
+    if "_SUBMOD_ROOT" in rendered:  # the submodule-build profile adds its own two helpers
+        assert {"_submod_run", "_submod_run_program"} <= defined
 
 
 @pytest.mark.parametrize(

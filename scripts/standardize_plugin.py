@@ -1284,6 +1284,7 @@ def _apply_notify_marketplace_overrides(
     # caller can emit a loud [ACTION REQUIRED] block telling the maintainer
     # to rename their gh secret. We do NOT plumb it back onto PluginParams
     # — the canon name wins.
+    # Why: this holds the gh secret NAME, never its value; UBS read "!=" on a "target_secret" local as a secret-value compare (TRDD-Z8LSK2MB).
     secret_name = detected["secret_name"]
     if secret_name and secret_name != "MARKETPLACE_PAT":
         changes["marketplace_secret_name__DEVIATION"] = (secret_name, "MARKETPLACE_PAT")

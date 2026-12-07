@@ -2152,7 +2152,7 @@ def _ensure_gh_auth(owner: str, repo: str) -> None:
     if os.environ.get("CPV_SKIP_GH_AUTH_CHECK") == "1":
         return
     gh_bin = shutil.which("gh")
-    gh_bin = _refuse_cwd_hit("gh", gh_bin)
+    gh_bin = _refuse_cwd_hit("gh", gh_bin, strict=True)
     if gh_bin is None:
         cprint(f"  {RED}gh CLI not installed. Install: brew install gh{NC}")
         sys.exit(1)
