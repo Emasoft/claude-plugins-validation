@@ -19,6 +19,8 @@ Three layers, each two-sided:
 
 from __future__ import annotations
 
+import ast
+import builtins
 import sys
 from pathlib import Path
 
@@ -123,8 +125,8 @@ def test_every_trufflehog_call_uses_the_resolved_path() -> None:
     assert _NEW_ARGV in body
     assert 'shutil.which("trufflehog", path=_gobin)' in body
     # brew / already-installed paths still resolve through plain PATH.
-    assert '_trufflehog = shutil.which("trufflehog")\n' in body
-    assert '_trufflehog = _trufflehog or shutil.which("trufflehog")' in body
+    assert '_trufflehog = _refuse_cwd_hit("trufflehog", shutil.which("trufflehog"))\n' in body
+    assert '_trufflehog = _trufflehog or _refuse_cwd_hit("trufflehog", shutil.which("trufflehog"))' in body
     compile(canon, "publish.py", "exec")
 
 
@@ -196,6 +198,72 @@ def test_file_without_the_prepend_is_silent(tmp_path: Path) -> None:
 
 def test_no_publish_py_is_silent(tmp_path: Path) -> None:
     assert sp.migrate_publish_py_trufflehog_path(tmp_path) == []
+
+
+# ── an older publish.py has no `_refuse_cwd_hit`: the lifted block must not NameError ──
+
+
+_OLD_EXE_RETURN = "return _refuse_cwd_hit(name, shutil.which(name), strict=True) or name"
+
+
+def _pre_guard_shape(canon: str) -> str:
+    """The pre-fix shape of a publish.py older than the Windows cwd guard."""
+    defs = sp._canon_refuse_cwd_hit_defs(canon)
+    assert defs is not None and canon.count(defs) == 1 and canon.count(_OLD_EXE_RETURN) == 1
+    text = _old_shape(canon).replace(defs, "", 1).replace(_OLD_EXE_RETURN, "return shutil.which(name) or name", 1)
+    assert "def _refuse_cwd_hit(" not in text and "_REQUIRED_TOOLS" not in text
+    return text
+
+
+def _undefined_names_in_refuse_cwd_hit(text: str) -> set[str]:
+    """Names `_refuse_cwd_hit` reads that the module (or builtins) does not define."""
+    tree = ast.parse(text)
+    defined: set[str] = set(dir(builtins))
+    func = None
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            defined.add(node.name)
+            if node.name == "_refuse_cwd_hit":
+                func = node
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            defined.update((a.asname or a.name).split(".")[0] for a in node.names)
+        elif isinstance(node, ast.Assign):
+            defined.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            defined.add(node.target.id)
+    assert func is not None, "_refuse_cwd_hit is not defined"
+    local = {a.arg for a in (*func.args.args, *func.args.kwonlyargs)}
+    used = {n.id for n in ast.walk(func) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+    return used - defined - local
+
+
+def test_older_publish_py_without_the_guard_helper_gets_it(tmp_path: Path) -> None:
+    old = _pre_guard_shape(_canon())
+    publish = _write(tmp_path, old)
+    notes = sp.migrate_publish_py_trufflehog_path(tmp_path)
+    assert len(notes) == 1 and "#231" in notes[0]
+    new = publish.read_text(encoding="utf-8")
+    compile(new, "p", "exec")
+    assert new.count("def _refuse_cwd_hit(") == 1 and new.count("_REQUIRED_TOOLS = ") == 1
+    assert new.index("def _refuse_cwd_hit(") < new.index("def _exe(")
+    assert _undefined_names_in_refuse_cwd_hit(new) == set()
+    assert _env_injection(new) == []
+
+
+def test_publish_py_already_holding_the_helper_is_not_given_a_second_copy(tmp_path: Path) -> None:
+    publish = _write(tmp_path, _old_shape(_canon()))
+    sp.migrate_publish_py_trufflehog_path(tmp_path)
+    new = publish.read_text(encoding="utf-8")
+    assert new.count("def _refuse_cwd_hit(") == 1 and new.count("_REQUIRED_TOOLS = ") == 1
+
+
+def test_older_publish_py_without_exe_is_left_byte_identical_with_a_note(tmp_path: Path) -> None:
+    text = _pre_guard_shape(_canon()).replace("def _exe(", "def _exec_renamed(", 1)
+    assert "def _exe(" not in text
+    publish = _write(tmp_path, text)
+    notes = sp.migrate_publish_py_trufflehog_path(tmp_path)
+    assert len(notes) == 1 and "_refuse_cwd_hit" in notes[0] and "--force-templates" in notes[0]
+    assert publish.read_bytes() == text.encode("utf-8")
 
 
 def test_plain_fix_path_runs_the_migrator(tmp_path: Path) -> None:

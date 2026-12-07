@@ -231,6 +231,7 @@ def _run_stage_gh_release(root: Path, gh_returncode: int = 0) -> list[str]:
         "shutil": type("S", (), {"which": staticmethod(lambda _x: "/usr/bin/gh")}),
         "_resolve_owner_repo": lambda _root: ("o", "r"),
         "_ensure_gh_auth": lambda _o, _r: None,
+        "_resolve_argv0": lambda cmd: list(cmd),  # the Windows-only argv[0] guard is identity here
     }
     for color in ("RED", "GREEN", "YELLOW", "BLUE", "NC", "BOLD"):
         ns[color] = ""

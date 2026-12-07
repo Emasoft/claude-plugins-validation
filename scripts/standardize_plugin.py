@@ -2858,12 +2858,30 @@ _GOBIN_PATH_PREPEND = (
     ' = _gobin + os.pathsep + os.environ.get("PATH", "")'
 )
 _TRUFFLEHOG_OLD_START = '    if not shutil.which("trufflehog"):\n'
-_TRUFFLEHOG_NEW_START = '    _trufflehog = shutil.which("trufflehog")\n'
+_TRUFFLEHOG_NEW_START = '    _trufflehog = _refuse_cwd_hit("trufflehog", shutil.which("trufflehog"))\n'
 # The end anchor is the install-failure message, present in both shapes; the
 # `return 1` after it is shared text and stays outside the replaced span.
 _TRUFFLEHOG_BLOCK_END = '        cprint(f"  {RED}BLOCKED: trufflehog is not installed'
 _TRUFFLEHOG_OLD_ARGV = '["trufflehog", "filesystem", _sec_root,'
 _TRUFFLEHOG_NEW_ARGV = '[_trufflehog, "filesystem", _sec_root,'
+
+
+def _canon_refuse_cwd_hit_defs(canon: str) -> str | None:
+    """The canon span from the comment block above `_REQUIRED_TOOLS` up to `def _exe(`.
+
+    Holds the comment, `_REQUIRED_TOOLS` and `def _refuse_cwd_hit`; ``None`` when any of
+    them is missing or out of order, so the caller can refuse instead of guessing.
+    """
+    end = canon.find("def _exe(")
+    anchor = canon.find("_REQUIRED_TOOLS = ")
+    if end < 0 or anchor < 0 or anchor > end:
+        return None
+    lines = canon[:anchor].splitlines(keepends=True)
+    start = anchor
+    while lines and lines[-1].lstrip().startswith("#"):
+        start -= len(lines.pop())
+    span = canon[start:end]
+    return span if "def _refuse_cwd_hit(" in span else None
 
 
 def _inject_trufflehog_resolved_path(text: str) -> tuple[str | None, str]:
@@ -2898,8 +2916,25 @@ def _inject_trufflehog_resolved_path(text: str) -> tuple[str | None, str]:
     ):
         return None, unrecognised
 
+    # Why: the lifted canon block calls `_refuse_cwd_hit(...)`; an older publish.py has no
+    # such def, so the migrated file would raise NameError at publish time. Lift the helper
+    # (and the constant it reads) from the same canon and put it before `_exe`; if that is
+    # not possible, leave the file alone rather than half-migrate it.
+    helper_defs = ""
+    if "def _refuse_cwd_hit(" not in text:
+        helper_defs = _canon_refuse_cwd_hit_defs(canon) or ""
+        if not helper_defs or text.count("\ndef _exe(") != 1:
+            return None, (
+                "publish.py: the trufflehog migration needs the `_refuse_cwd_hit` guard helper, "
+                "which this file lacks and cannot be given safely (no single `def _exe(` to "
+                "insert before, or canon slice missing) — NOT migrated (left byte-identical). "
+                "Re-run with --force-templates."
+            )
+
     new_text = text.replace(old_block, canon_block, 1)
     new_text = new_text.replace(_TRUFFLEHOG_OLD_ARGV, _TRUFFLEHOG_NEW_ARGV, 1)
+    if helper_defs:
+        new_text = new_text.replace("\ndef _exe(", "\n" + helper_defs + "def _exe(", 1)
     return new_text, (
         "migrate publish.py for #231 — trufflehog is called by its resolved path; the GOBIN "
         "PATH prepend (an ENV_INJECTION MAJOR under --strict) is gone"

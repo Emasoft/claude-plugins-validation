@@ -1925,16 +1925,53 @@ def _fork_parity_timeout() -> float:
     return _test_suite_timeout()
 
 
+# Why: on Windows shutil.which puts the current directory FIRST, and also when path= is
+# given (CPython 3.10 to 3.13 inspected); that hit comes back as a relative path, so a
+# git.exe or trufflehog.exe in the directory publish.py runs from would run. An
+# absolute hit such as .venv/bin or .venv/Scripts is accepted.
+_REQUIRED_TOOLS = frozenset({"git", "trufflehog"})
+
+
+def _refuse_cwd_hit(name: str, found: str | None, *, strict: bool = False) -> str | None:
+    """Return a shutil.which result, except that on Windows a hit in the current directory is refused.
+
+    A refused git or trufflehog (or any tool when `strict`) exits 1 with a RED error
+    naming the file, never a silent fallback; any other refused tool reads as absent.
+    Elsewhere the result is returned as it came.
+    """
+    if found is None or sys.platform != "win32":
+        return found
+    if os.path.isabs(found) and Path(found).resolve().parent != Path.cwd().resolve():
+        return found
+    cprint(f"  {RED}BLOCKED: `{name}` resolved to {os.path.abspath(found)}, in the current "
+           f"directory. Run publish.py from a directory that holds no tool executables.{NC}")
+    if strict or name in _REQUIRED_TOOLS:
+        sys.exit(1)
+    return None
+
+
 def _exe(name: str) -> str:
     """Return the executable path found on PATH, so the canonical publish.py is bandit B607 clean.
 
     Bandit B607 flags a subprocess call whose first list element is a bare executable
     name. Calling through this helper keeps the literal out of the call, which clears the
-    rule. It does NOT change security: `shutil.which` performs the same PATH lookup the
-    subprocess call would have done, so nothing is pinned or hardened. When the tool is
-    absent the bare name is returned and the caller fails exactly as before.
+    rule. It does NOT pin or harden the PATH lookup, except that `_refuse_cwd_hit` refuses a
+    Windows hit in the current directory. When the tool is absent the bare name is
+    returned and the caller fails exactly as before.
     """
-    return shutil.which(name) or name
+    return _refuse_cwd_hit(name, shutil.which(name), strict=True) or name
+
+
+def _resolve_argv0(cmd: list[str]) -> list[str]:
+    """Give a bare program name its guarded absolute path on Windows.
+
+    CreateProcess searches the launching folder and the current directory before PATH
+    for a bare name, so argv[0] goes through `_exe` there. Elsewhere, and for a name
+    that already has a directory part, the argv is returned unchanged.
+    """
+    if sys.platform != "win32" or not cmd or os.path.dirname(cmd[0]):
+        return list(cmd)
+    return [_exe(cmd[0]), *cmd[1:]]
 
 
 def run(
@@ -1949,6 +1986,7 @@ def run(
     `_test_suite_timeout` for the test gate.
     """
     cprint(f"  {BLUE}$ {' '.join(cmd)}{NC}")
+    cmd = _resolve_argv0(cmd)
     # A subprocess exceeding `timeout` raises TimeoutExpired; without this it
     # would die with a raw traceback instead of the styled fail-fast message
     # every other failure path uses. Catch it and exit 1.
@@ -1981,6 +2019,7 @@ def run_program(
     program; no shell runs. Timeout and failure handling are the same as in `run`.
     """
     cprint(f"  {BLUE}$ {' '.join([program, *args])}{NC}")
+    program = _resolve_argv0([program])[0]
     try:
         result = subprocess.run([program, *args], cwd=str(cwd) if cwd else None, text=True,
                                 capture_output=capture, timeout=timeout)
@@ -2113,6 +2152,7 @@ def _ensure_gh_auth(owner: str, repo: str) -> None:
     if os.environ.get("CPV_SKIP_GH_AUTH_CHECK") == "1":
         return
     gh_bin = shutil.which("gh")
+    gh_bin = _refuse_cwd_hit("gh", gh_bin)
     if gh_bin is None:
         cprint(f"  {RED}gh CLI not installed. Install: brew install gh{NC}")
         sys.exit(1)
@@ -2830,7 +2870,7 @@ def _secret_scan(root: Path) -> int:
     blocks — and it must block, because "we never looked" and "we looked and
     found nothing" are not the same answer.
     """
-    _trufflehog = shutil.which("trufflehog")
+    _trufflehog = _refuse_cwd_hit("trufflehog", shutil.which("trufflehog"))
     if not _trufflehog:
         cprint(f"  {YELLOW}trufflehog missing — installing it as a pipeline dependency...{NC}")
         # A stalled installer must land on the styled BLOCKED path below, not
@@ -2857,13 +2897,14 @@ def _secret_scan(root: Path) -> int:
                     (p for p in _gopath_raw.split(os.pathsep) if p), str(Path.home() / "go")
                 )
                 _gobin = os.environ.get("GOBIN") or str(Path(_gopath_first) / "bin")
-                _trufflehog = shutil.which("trufflehog", path=_gobin)
+                _trufflehog = _refuse_cwd_hit("trufflehog", shutil.which("trufflehog", path=_gobin))
         except subprocess.TimeoutExpired:
             cprint(f"  {YELLOW}The trufflehog installer timed out (>900s).{NC}")
         except (OSError, subprocess.SubprocessError) as _exc:
             cprint(f"  {YELLOW}The trufflehog installer failed to run: {_exc}{NC}")
         # brew, or an installer that finished despite the timeout, lands it on PATH.
-        _trufflehog = _trufflehog or shutil.which("trufflehog")
+        _trufflehog = _trufflehog or _refuse_cwd_hit("trufflehog", shutil.which("trufflehog"))
+    _trufflehog = _refuse_cwd_hit("trufflehog", _trufflehog)
     if not _trufflehog:
         cprint(f"  {RED}BLOCKED: trufflehog is not installed and could not be installed.{NC}")
         cprint(f"  {RED}The release was NOT secret-scanned — UNKNOWN is not clean.{NC}")
@@ -3207,11 +3248,13 @@ def run_gate(root: Path) -> int:
     # shellcheck) name a CI backstop only when a workflow actually runs Mega-Linter.
     _ml_wired = _megalinter_workflow_wired(root)
     jscpd_bin = shutil.which("jscpd")
+    jscpd_bin = _refuse_cwd_hit("jscpd", jscpd_bin)
     # Resolve npx ONCE into a variable so mypy narrows it (a second
     # shutil.which("npx") call INSIDE the list keeps the element typed
     # `str | None`, making base_cmd `list[str | None]` → subprocess.run
     # [arg-type] under --strict). issue #151.
     npx_bin = shutil.which("npx")
+    npx_bin = _refuse_cwd_hit("npx", npx_bin)
     base_cmd = [jscpd_bin] if jscpd_bin else ([npx_bin, "--yes", "jscpd"] if npx_bin else None)
     if base_cmd is None:
         cprint(f"  {YELLOW}WARNING: jscpd/npx not found — copy-paste check SKIPPED locally.{NC}")
@@ -3252,6 +3295,7 @@ def run_gate(root: Path) -> int:
     wf_dir = root / ".github" / "workflows"
     has_workflows = wf_dir.is_dir() and (any(wf_dir.glob("*.yml")) or any(wf_dir.glob("*.yaml")))
     actionlint_bin = shutil.which("actionlint")
+    actionlint_bin = _refuse_cwd_hit("actionlint", actionlint_bin)
     # w9-followups #3b (#228 follow-up): claim the CI backstop only when a
     # workflow actually runs actionlint.
     _al_wired = _actionlint_workflow_wired(root)
@@ -3278,7 +3322,9 @@ def run_gate(root: Path) -> int:
     # errors' (BLOCK) — the issue #143 degrade-gracefully pattern.
     cprint(f"\n{BLUE}[G2d] Type-check (mypy, parity with CI)...{NC}")
     mypy_bin = shutil.which("mypy")
+    mypy_bin = _refuse_cwd_hit("mypy", mypy_bin)
     mypy_cmd = [mypy_bin] if mypy_bin else (["uv", "run", "mypy"] if shutil.which("uv") else None)
+    mypy_cmd = _resolve_argv0(mypy_cmd) if mypy_cmd else None
     # w9-followups #3b (#228 follow-up): claim the CI backstop only when CI
     # actually runs mypy — Mega-Linter being wired for SOME linter is not proof
     # it enables PYTHON_MYPY specifically.
@@ -3375,7 +3421,7 @@ def run_gate(root: Path) -> int:
             for _cmd, _cwd in _builder(_manifest):
                 _shown = " ".join(_cmd)
                 try:
-                    _rc = subprocess.run(_cmd, cwd=_cwd, timeout=1200).returncode
+                    _rc = subprocess.run(_resolve_argv0(_cmd), cwd=_cwd, timeout=1200).returncode
                 except subprocess.TimeoutExpired:
                     cprint(f"  {YELLOW}WARNING: `{_shown}` timed out (>1200s) for {_rel} -- SKIPPED locally; CI backstops.{NC}")
                     break
@@ -3965,6 +4011,7 @@ def _detect_layout(plugin_root: Path) -> tuple[str, dict]:
 def _gh_secret_exists(plugin_root: Path, secret_name: str) -> bool | None:
     """Whether a GitHub secret exists on this repo: True, False, or None (cannot check)."""
     gh = shutil.which("gh")
+    gh = _refuse_cwd_hit("gh", gh)
     if gh is None:
         return None
     # Why: issue #239 — without --repo, gh infers the repo from cwd/remotes and can
@@ -4008,6 +4055,7 @@ def _read_plugin_name(plugin_root: Path) -> str:
 
 def _fetch_remote_marketplace_json(owner: str, repo: str) -> dict | None:
     gh = shutil.which("gh")
+    gh = _refuse_cwd_hit("gh", gh)
     if gh is None:
         return None
     r = subprocess.run(
@@ -4034,6 +4082,7 @@ _RECEIVER_PROBE_DEADLINE_S = 90.0
 
 def _remote_has_receiver_workflow(owner: str, repo: str) -> bool:
     gh = shutil.which("gh")
+    gh = _refuse_cwd_hit("gh", gh)
     if gh is None:
         return False
     r = subprocess.run(
@@ -4748,6 +4797,7 @@ def detect_bump_type(root: Path, baseline: str) -> str:
       BREAKING CHANGE / !   -> major
     """
     cliff_bin = shutil.which("git-cliff")
+    cliff_bin = _refuse_cwd_hit("git-cliff", cliff_bin)
     if cliff_bin is None:
         cprint(f"{YELLOW}git-cliff not installed — auto-bump falls back to 'patch'.{NC}")
         return "patch"
@@ -5022,7 +5072,7 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     # reached the terminal.
     try:
         _push_res = git_with_retry(
-            ["git", "push", "--atomic", publish_remote, *push_refs],
+            _resolve_argv0(["git", "push", "--atomic", publish_remote, *push_refs]),
             cwd=str(root),
             # issue #224: the pre-push gate runs inside this call's wall clock.
             timeout=_PUSH_TIMEOUT_SEC,
@@ -5107,7 +5157,7 @@ def stage_gh_release(root: Path, new_ver: str, dry_run: bool) -> None:
         # PREVIOUS release's notes under this tag, which reads as correct.
         args.append("--generate-notes")
     cprint(f"  {BLUE}$ {' '.join(args)}{NC}")
-    result = gh_with_retry(args, cwd=str(root), check=False, capture_output=True)
+    result = gh_with_retry(_resolve_argv0(args), cwd=str(root), check=False, capture_output=True)
     if result.stdout and result.stdout.strip():
         cprint(result.stdout.strip())
     if result.stderr and result.stderr.strip():
@@ -5319,6 +5369,7 @@ def stage_install_smoke(root: Path, new_ver: str, dry_run: bool) -> None:
         return
     strict = os.environ.get("PLUGIN_REQUIRE_INSTALL_SMOKE") == "1"
     claude_bin = shutil.which("claude")
+    claude_bin = _refuse_cwd_hit("claude", claude_bin)
     if claude_bin is None:
         cprint(f"  {YELLOW}SKIPPED - the `claude` CLI is not on PATH (normal on a CI runner).{NC}")
         cprint(f"  {YELLOW}  This is NOT a pass: the release was not proven installable here.{NC}")
@@ -6056,6 +6107,7 @@ def _submod_run(cmd, **kwargs):
     kwargs.setdefault("cwd", str(_SUBMOD_ROOT))
     kwargs.setdefault("capture_output", True)
     kwargs.setdefault("text", True)
+    cmd = _resolve_argv0(cmd)
     # A caller whose argv carries the release version calls
     # _submod_run_program() instead: see there.
     return _sub.run(cmd, **kwargs)  # noqa: S603 — fixed git argv, no shell
@@ -6071,6 +6123,7 @@ def _submod_run_program(program, args, **kwargs):
     kwargs.setdefault("cwd", str(_SUBMOD_ROOT))
     kwargs.setdefault("capture_output", True)
     kwargs.setdefault("text", True)
+    program = _resolve_argv0([program])[0]
     return _sub.run([program, *args], **kwargs)  # noqa: S603 — fixed program per caller, no shell
 
 

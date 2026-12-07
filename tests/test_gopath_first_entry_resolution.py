@@ -44,7 +44,7 @@ _PARAMS = gen.PluginParams(
 )
 
 _START = '                _gopath_raw = os.environ.get("GOPATH")'
-_END = '                _trufflehog = shutil.which("trufflehog", path=_gobin)'
+_END = '                _trufflehog = _refuse_cwd_hit("trufflehog", shutil.which("trufflehog", path=_gobin))'
 
 
 def _resolution_block() -> str:
