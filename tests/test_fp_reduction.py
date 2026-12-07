@@ -57,11 +57,26 @@ class TestFenceTracker:
         state = build_fence_state(content)
         assert state == [False, True, True, True, False, True, True, True, False]
 
-    def test_unclosed_fence_treats_rest_as_in_fence(self) -> None:
-        """An unclosed fence at end-of-file marks subsequent lines as in-fence."""
-        content = "line\n```\nstill in fence\nstill in fence\n"
-        state = build_fence_state(content)
-        assert state == [False, True, True, True, True]
+    def test_unclosed_fence_marks_nothing_closed_pair_still_fenced(self) -> None:
+        """Two-sided: an unclosed opener marks nothing; a closed pair still fences its inside.
+
+        Why (lane-a code-skip fix): the old behaviour treated everything after an
+        unclosed ``` as fenced, so ONE stray fence line hid every later finding in
+        the file. An opener with no closer must fail toward checking.
+        """
+        unclosed = build_fence_state("line\n```\nstill checked\nstill checked\n")
+        assert unclosed == [False, False, False, False, False]
+        closed = build_fence_state("line\n```\ninside\n```\nafter\n")
+        assert closed == [False, True, True, True, False, False]
+        # A closed pair followed by a later unclosed opener: only the unclosed tail is cleared.
+        mixed = build_fence_state("a\n```\nin\n```\nb\n```\nc\n")
+        assert mixed == [False, True, True, True, False, False, False, False]
+
+    def test_non_markdown_file_never_fenced(self) -> None:
+        """A fence-looking line in a code file marks nothing; the same text in .md still does."""
+        content = "x\n```\npayload\n```\ny"
+        assert build_fence_state(content, "scripts/run.sh") == [False] * 5
+        assert build_fence_state(content, "skills/x/SKILL.md") == [False, True, True, True, False]
 
     def test_is_in_fenced_code_block_lookup(self) -> None:
         """is_in_fenced_code_block should respect the fence_state."""

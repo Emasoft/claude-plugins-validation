@@ -8102,7 +8102,10 @@ def check_phase1_credential_rules(plugin_path: Path, report: ValidationReport) -
     """RC-21 — process.env / os.environ bulk harvest."""
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
         for line_no, line in enumerate(content_lines, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -8320,7 +8323,10 @@ def check_phase1_supply_chain_rules(plugin_path: Path, report: ValidationReport)
             )
             issues += 1
 
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines_phase2c = _split_lines(content)
         for line_no, line in enumerate(content_lines_phase2c, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -8332,8 +8338,10 @@ def check_phase1_supply_chain_rules(plugin_path: Path, report: ValidationReport)
             # RC-37 — GTFOBins / LOLBins
             for pattern in GTFOBIN_LOLBIN_PATTERNS:
                 m = pattern.search(line)
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
                 if m and not has_negation_guard_nearby(
-                    content, _line_abs_offset(content_lines_phase2c, line_no) + m.start()
+                    content, _line_abs_offset(content_lines_phase2c, line_no) + m.start(), file_path=rel_path
                 ):
                     level = effective_severity("critical", rel_path, rule_id="RC-37")
                     getattr(report, level)(
@@ -8373,7 +8381,10 @@ def check_phase1_evasion_rules(plugin_path: Path, report: ValidationReport) -> i
     """RC-43 — time-bomb / conditional activation."""
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines_phase1e = _split_lines(content)
         for line_no, line in enumerate(content_lines_phase1e, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -9095,7 +9106,10 @@ def check_phase4_all(plugin_path: Path, report: ValidationReport) -> int:
     """
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
         for line_no, line in enumerate(content_lines, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -9109,7 +9123,11 @@ def check_phase4_all(plugin_path: Path, report: ValidationReport) -> int:
                 m = pattern.search(line)
                 if not m:
                     continue
-                if has_negation_guard_nearby(content, _line_abs_offset(content_lines, line_no) + m.start()):
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
+                if has_negation_guard_nearby(
+                    content, _line_abs_offset(content_lines, line_no) + m.start(), file_path=rel_path
+                ):
                     continue
                 # Issue #67 — RC-87 RFC-1918 IP matching the CONTENT of a raw-string
                 # regex signature is the detector's needle, not a live hardcoded IP.
@@ -9182,7 +9200,10 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     # reading the clipboard. See `_plugin_claims_clipboard_domain`.
     plugin_is_clipboard_domain = _plugin_claims_clipboard_domain(plugin_path)
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
         # Pre-compute Python docstring line numbers (1-based) for
         # this file. Lines INSIDE a `"""…"""` / `'''…'''` block are
@@ -9208,7 +9229,11 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
                 m = pattern.search(line)
                 if not m:
                     continue
-                if has_negation_guard_nearby(content, _line_abs_offset(content_lines, line_no) + m.start()):
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
+                if has_negation_guard_nearby(
+                    content, _line_abs_offset(content_lines, line_no) + m.start(), file_path=rel_path
+                ):
                     continue
                 # Issue #67 — RC-46 (and RC-87, in the phase-4 loop) matching the
                 # CONTENT of a raw-string regex signature is the detector's needle,
@@ -9894,7 +9919,10 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
     RC-164 (copy-only in-plugin script-write guard, issue #152)."""
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
 
         # RC-65 — Cloud IMDS endpoints (with encoding variants)
@@ -9906,7 +9934,11 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
                 continue
             for pattern in CLOUD_IMDS_PATTERNS:
                 m = pattern.search(line)
-                if m and not has_negation_guard_nearby(content, _line_abs_offset(content_lines, line_no) + m.start()):
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
+                if m and not has_negation_guard_nearby(
+                    content, _line_abs_offset(content_lines, line_no) + m.start(), file_path=rel_path
+                ):
                     surrounding = _surrounding_lines(content_lines, line_no - 1, window=4)
                     # v2.42 — opt-in classifier path. The classifier
                     # re-uses `_rc65_is_pattern_source` semantics under
@@ -9953,8 +9985,10 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
                 continue
             for pattern in PERSISTENCE_PATTERNS:
                 m = pattern.search(line)
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
                 if m and not has_negation_guard_nearby(
-                    content, _line_abs_offset(content_lines_persistence, line_no) + m.start()
+                    content, _line_abs_offset(content_lines_persistence, line_no) + m.start(), file_path=rel_path
                 ):
                     # Issue #63 — a persistence INSTALL whose launched daemon is
                     # RESOLVABLE-in-tree, CLEAN, and NON-EXPLOITABLE is a

@@ -247,11 +247,20 @@ class TestNegationGuardDuplicateLine:
         assert any(r.line == 5 for r in rc37), [(r.line, r.message[:40]) for r in rc37]
 
     def test_genuinely_guarded_single_line_stays_suppressed(self):
-        """A single line genuinely near a negation word stays suppressed."""
-        root = _make_plugin({"hooks/x.sh": f"# never run: {self.GTFO}\n"})
-        rep = vs.ValidationReport()
-        vs.check_phase1_supply_chain_rules(root, rep)
-        assert not [r for r in rep.results if "RC-37" in r.message]
+        """Two-sided: a line near a negation word is suppressed in Markdown, reported in code.
+
+        Why (lane-a code-skip fix): the negation guard is a documentation
+        allowance. In a .sh file the word before the match is attacker-controlled
+        and changes nothing about what runs, so the finding must still fire.
+        """
+        md_root = _make_plugin({"hooks/x.md": f"# never run: {self.GTFO}\n"})
+        md_rep = vs.ValidationReport()
+        vs.check_phase1_supply_chain_rules(md_root, md_rep)
+        assert not [r for r in md_rep.results if "RC-37" in r.message]
+        sh_root = _make_plugin({"hooks/x.sh": f"# never run: {self.GTFO}\n"})
+        sh_rep = vs.ValidationReport()
+        vs.check_phase1_supply_chain_rules(sh_root, sh_rep)
+        assert [r for r in sh_rep.results if "RC-37" in r.message]
 
     def test_line_abs_offset_matches_manual_sum(self):
         """`_line_abs_offset` returns the true start offset of each line."""
