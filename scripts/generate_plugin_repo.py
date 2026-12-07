@@ -1953,18 +1953,39 @@ def run(
     # would die with a raw traceback instead of the styled fail-fast message
     # every other failure path uses. Catch it and exit 1.
     try:
-        # Every caller passes a list argv whose first item is a fixed tool name
-        # (git, uv, uvx, git-cliff); a tag message or version only fills a later
-        # argv item and no shell runs, so no caller can choose the program.
-        # The marker below also hides this rule for any caller added later:
-        # keep every new caller to a fixed program name in a list argv.
-        # ubs:ignore[python.taint.command] - fixed program name in a list argv, no shell
+        # A caller whose argv carries a value read from outside the repository (a
+        # version, a tag, a tag message) calls run_program() instead: see there.
         result = subprocess.run(cmd, cwd=str(cwd) if cwd else None, text=True,
                                 capture_output=capture, timeout=timeout)
     except subprocess.TimeoutExpired:
         # Report the ACTUAL bound: a hardcoded "300s" starts lying the moment any
         # caller overrides it, and a wrong number here sends triage the wrong way.
         cprint(f"  {RED}Command timed out after {timeout:g}s: {' '.join(cmd)}{NC}")
+        sys.exit(1)
+    if check and result.returncode != 0:
+        cprint(f"  {RED}Command failed (exit {result.returncode}){NC}")
+        sys.exit(result.returncode)
+    return result
+
+
+def run_program(
+    program: str, args: list[str], cwd: Path | None = None, *, check: bool = True,
+    capture: bool = False, timeout: float = 300,
+) -> subprocess.CompletedProcess[str]:
+    """Same as `run`, with the program passed apart from its arguments.
+
+    For a caller whose arguments carry a value read from outside the repository
+    (a version, a tag, a tag message). The program is a fixed name at the call
+    site and the argv is built at the subprocess call itself, so a taint scanner
+    can see that such a value only fills a later argument and never becomes the
+    program; no shell runs. Timeout and failure handling are the same as in `run`.
+    """
+    cprint(f"  {BLUE}$ {' '.join([program, *args])}{NC}")
+    try:
+        result = subprocess.run([program, *args], cwd=str(cwd) if cwd else None, text=True,
+                                capture_output=capture, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        cprint(f"  {RED}Command timed out after {timeout:g}s: {' '.join([program, *args])}{NC}")
         sys.exit(1)
     if check and result.returncode != 0:
         cprint(f"  {RED}Command failed (exit {result.returncode}){NC}")
@@ -4578,13 +4599,13 @@ def _ensure_tag_at_head(root: Path, tag_name: str, message: str) -> bool:
     False when the caller must abort.
     """
     if not _local_tag_exists(root, tag_name):
-        run(["git", "tag", "-a", tag_name, "-m", message], cwd=root)
+        run_program("git", ["tag", "-a", tag_name, "-m", message], cwd=root)
         cprint(f"  {GREEN}Tag {tag_name} created.{NC}")
         return True
     # An unreadable ref cannot prove the tag matches the validated HEAD: refuse
     # instead of reading a failed lookup as "already at HEAD" (TRDD-4DC84M2T).
-    tag_result = run(["git", "rev-parse", "--verify", f"refs/tags/{tag_name}^{{commit}}"],
-                     cwd=root, check=False, capture=True)
+    tag_result = run_program("git", ["rev-parse", "--verify", f"refs/tags/{tag_name}^{{commit}}"],
+                             cwd=root, check=False, capture=True)
     tag_sha = tag_result.stdout.strip()
     if tag_result.returncode != 0 or not tag_sha:
         cprint(f"  {RED}Could not resolve local tag {tag_name} to a commit. Refusing to continue.{NC}")
@@ -4612,8 +4633,8 @@ def _ensure_tag_at_head(root: Path, tag_name: str, message: str) -> bool:
         return False
     cprint(f"  {YELLOW}Local tag {tag_name} points at {tag_sha[:8]}, HEAD is at "
            f"{head_sha[:8]}. The tag is unpushed; deleting and recreating it at HEAD.{NC}")
-    run(["git", "tag", "-d", tag_name], cwd=root)
-    run(["git", "tag", "-a", tag_name, "-m", message], cwd=root)
+    run_program("git", ["tag", "-d", tag_name], cwd=root)
+    run_program("git", ["tag", "-a", tag_name, "-m", message], cwd=root)
     cprint(f"  {GREEN}Tag {tag_name} re-created at HEAD.{NC}")
     return True
 
@@ -4845,8 +4866,8 @@ def stage_changelog(root: Path, new_ver: str, dry_run: bool) -> None:
         cprint(f"  Would run: git-cliff --bump --tag {tag} -o CHANGELOG.md")
         cprint(f"  Would render release notes: git-cliff --unreleased --tag {tag} --strip all")
         return
-    run(
-        ["git-cliff", "--bump", "--tag", tag, "-o", "CHANGELOG.md"],
+    run_program(
+        "git-cliff", ["--bump", "--tag", tag, "-o", "CHANGELOG.md"],
         cwd=root,
     )
     cprint(f"  {GREEN}CHANGELOG.md updated with {tag} (full history).{NC}")
@@ -4944,12 +4965,12 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
         # Any `@` in the name is stripped: GitHub linkifies `@word` in commit
         # messages, so a handle-shaped name would PAGE a real account.
         _agent_slug = (_plugin_name(root) or "").replace("@", "")
-        _commit_cmd = ["git", "commit", "-m", expected_subject]
+        _commit_args = ["commit", "-m", expected_subject]
         if _agent_slug:
-            _commit_cmd += ["-m", f"Agent: {_agent_slug}"]
+            _commit_args += ["-m", f"Agent: {_agent_slug}"]
         else:
             cprint(f"  {YELLOW}plugin.json name unreadable — commit carries no Agent: trailer (G1.1).{NC}")
-        run(_commit_cmd, cwd=root)
+        run_program("git", _commit_args, cwd=root)
 
     # Both tags route through _ensure_tag_at_head (audit row 7). "Exists locally
     # -> skip" pushed a PREVIOUS attempt's tag after an interrupted publish, so
@@ -6025,12 +6046,22 @@ def _submod_run(cmd, **kwargs):
     kwargs.setdefault("cwd", str(_SUBMOD_ROOT))
     kwargs.setdefault("capture_output", True)
     kwargs.setdefault("text", True)
-    # Every caller passes a list argv that starts with "git"; a version string
-    # or a path only fills a later argv item and no shell runs.
-    # The marker below also hides this rule for any caller added later:
-    # keep every new caller to a fixed program name in a list argv.
-    # ubs:ignore[python.taint.command] - fixed program name in a list argv, no shell
+    # A caller whose argv carries the release version calls
+    # _submod_run_program() instead: see there.
     return _sub.run(cmd, **kwargs)  # noqa: S603 — fixed git argv, no shell
+
+
+def _submod_run_program(program, args, **kwargs):
+    """Same as `_submod_run`, with the program passed apart from its arguments.
+
+    For a caller whose arguments carry the release version. The argv is built at
+    the subprocess call itself, so a taint scanner can see that the version only
+    fills a later argument and never becomes the program.
+    """
+    kwargs.setdefault("cwd", str(_SUBMOD_ROOT))
+    kwargs.setdefault("capture_output", True)
+    kwargs.setdefault("text", True)
+    return _sub.run([program, *args], **kwargs)  # noqa: S603 — fixed program per caller, no shell
 
 
 def _build_source_submodule_paths():
@@ -6151,7 +6182,7 @@ def submodule_commit_before_gitlink(submodule_path, new_version, sub_files=("Car
         add = _submod_run(["git", "-C", str(sub), "add", *staged])
         if add.returncode != 0:
             raise SystemExit(f"submodule git add failed: {add.stderr.strip()}")
-        commit = _submod_run(["git", "-C", str(sub), "commit", "-m", f"chore(release): {new_version}"])
+        commit = _submod_run_program("git", ["-C", str(sub), "commit", "-m", f"chore(release): {new_version}"])
         if commit.returncode != 0 and "nothing to commit" not in (commit.stdout + commit.stderr).lower():
             raise SystemExit(f"submodule git commit failed: {commit.stderr.strip()}")
     # Stage the MOVED gitlink in the parent (after the submodule HEAD advanced).

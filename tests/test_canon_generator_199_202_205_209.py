@@ -151,8 +151,8 @@ def test_the_rationale_is_preserved_above_the_call() -> None:
 def test_the_changelog_call_still_renders_full_history() -> None:
     """ai-maestro#62 must not be regressed by the notes work: `-o` overwrites."""
     body = _func_source(_emitted_publish(), "stage_changelog")
-    assert '["git-cliff", "--bump", "--tag", tag, "-o", "CHANGELOG.md"]' in body
-    argv = body[body.index('["git-cliff"') : body.index("]", body.index('["git-cliff"')) + 1]
+    assert '"git-cliff", ["--bump", "--tag", tag, "-o", "CHANGELOG.md"]' in body
+    argv = body[body.index('"git-cliff", [') : body.index("]", body.index('"git-cliff", [')) + 1]
     assert "--unreleased" not in argv
 
 

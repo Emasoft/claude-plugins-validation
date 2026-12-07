@@ -9,8 +9,15 @@ publish.py that ``gen_publish_py`` renders. Two failures blocked that:
   scan ended ``partial`` (a non-zero exit no marker can clear);
 * seven critical command findings: four came from ``base_cmd + [...]`` argv
   concatenation (now list literals) and three from the shared ``run()`` helper
-  and the trufflehog call (now carrying scoped ``ubs:ignore`` markers with
-  their reasons).
+  and the trufflehog call. The trufflehog call carries a scoped ``ubs:ignore``
+  marker with its reason. The callers that pass a version, a tag or a tag
+  message now call ``run_program()`` (``_submod_run_program()`` in the
+  submodule-build section), which takes the program apart from its arguments,
+  so neither shared wrapper carries a marker.
+
+The positive controls plant a caller that hands each wrapper a program read
+from the environment and require UBS to report it: a marker inside a wrapper
+would hide that caller, as it hid every caller before.
 
 The scan runs the real ``ubs`` binary with a private module and cache dir under
 ``tmp_path``: UBS shares one cache per machine otherwise, and a test must never
@@ -57,20 +64,18 @@ def _render(tmp_path: Path, profile: str) -> Path:
     return target
 
 
-@pytest.fixture(scope="module")
-def ubs_report(tmp_path_factory: pytest.TempPathFactory) -> dict:
+def _run_ubs(tmp_path: Path, targets: list[Path]) -> dict:
+    """Scan `targets` with a private module and cache dir under `tmp_path`."""
     ubs = shutil.which("ubs")
     if ubs is None:
         pytest.skip("ubs is not installed on this machine")
-    tmp_path = tmp_path_factory.mktemp("ubs_canon")
-    targets = [str(_render(tmp_path, profile)) for profile in PROFILES]
     module_dir = tmp_path / "ubs-modules"
     cache_dir = tmp_path / "ubs-cache"
     module_dir.mkdir()
     cache_dir.mkdir()
     proc = subprocess.run(
         [ubs, "--module-dir", str(module_dir), "--cache-dir", str(cache_dir),
-         "--ci", "--format=json", "--files", *targets],
+         "--ci", "--format=json", "--files", *(str(t) for t in targets)],
         capture_output=True, text=True, timeout=UBS_TIMEOUT_S, check=False,
     )
     try:
@@ -86,6 +91,12 @@ def ubs_report(tmp_path_factory: pytest.TempPathFactory) -> dict:
         pytest.fail(f"ubs produced no usable report (exit {proc.returncode}): {proc.stderr.strip()[-2000:]}")
     report["_exit_code"] = proc.returncode
     return report
+
+
+@pytest.fixture(scope="module")
+def ubs_report(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    tmp_path = tmp_path_factory.mktemp("ubs_canon")
+    return _run_ubs(tmp_path, [_render(tmp_path, profile) for profile in PROFILES])
 
 
 def test_scan_completes(ubs_report: dict) -> None:
@@ -107,3 +118,45 @@ def test_no_critical_findings(ubs_report: dict) -> None:
 def test_ubs_exit_code_is_clean(ubs_report: dict) -> None:
     """What a commit hook actually checks."""
     assert ubs_report["_exit_code"] == 0
+
+
+# Positive controls: each planted caller hands a shared wrapper a program read
+# from the environment, and UBS must report it at that wrapper's subprocess call.
+# They get their own scan: the clean scan above must stay at zero findings, and
+# UBS shows one trace per sink, so a planted file must not share a scan with a
+# render that may still carry a real tainted caller.
+_PLANTS = {
+    gen.PROFILE_STANDARD: ("run", "result = subprocess.run(cmd, "),
+    "submodule-build": ("_submod_run", "return _sub.run(cmd, "),
+}
+
+
+@pytest.fixture(scope="module")
+def planted(tmp_path_factory: pytest.TempPathFactory) -> tuple[dict, dict[str, tuple[Path, int]]]:
+    tmp_path = tmp_path_factory.mktemp("ubs_canon_planted")
+    sinks: dict[str, tuple[Path, int]] = {}
+    for profile, (wrapper, sink) in _PLANTS.items():
+        target = _render(tmp_path, profile)
+        text = target.read_text(encoding="utf-8")
+        lines = [n for n, line in enumerate(text.splitlines(), 1) if sink in line]
+        assert len(lines) == 1, (profile, sink, lines)
+        planted_caller = f'\n\ndef _planted_caller():\n    {wrapper}([os.environ["X"], "x"])\n'
+        target.write_text(text + planted_caller, encoding="utf-8")
+        sinks[profile] = (target, lines[0])
+    return _run_ubs(tmp_path, [target for target, _ in sinks.values()]), sinks
+
+
+@pytest.mark.parametrize("profile", tuple(_PLANTS))
+def test_planted_environ_program_is_reported(
+    planted: tuple[dict, dict[str, tuple[Path, int]]], profile: str
+) -> None:
+    report, sinks = planted
+    target, sink_line = sinks[profile]
+    criticals = [f for f in report.get("findings", []) if f.get("severity") == "critical"]
+    hits = [
+        f for f in criticals
+        if f.get("rule_id") == "python.taint.command"
+        and Path(f.get("file", "")).resolve() == target.resolve()
+        and f.get("line") == sink_line
+    ]
+    assert hits, [(f.get("rule_id"), f.get("file"), f.get("line")) for f in criticals]

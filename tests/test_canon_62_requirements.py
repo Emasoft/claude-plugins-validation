@@ -49,7 +49,7 @@ def _canon_publish_py() -> str:
 def test_emitted_changelog_call_has_no_unreleased_flag() -> None:
     """The emitted CHANGELOG.md call must not carry --unreleased (it would overwrite history)."""
     body = _canon_publish_py()
-    assert '["git-cliff", "--bump", "--tag", tag, "-o", "CHANGELOG.md"]' in body
+    assert '"git-cliff", ["--bump", "--tag", tag, "-o", "CHANGELOG.md"]' in body
     assert '"--unreleased", "--tag", tag, "-o", "CHANGELOG.md"' not in body
 
 

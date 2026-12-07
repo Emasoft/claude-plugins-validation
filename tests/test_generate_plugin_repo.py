@@ -913,7 +913,7 @@ class TestPublishPyPipelineOrder:
         body = src[start:end]
 
         # The argv literal is the only thing that decides behaviour.
-        argv_start = body.index('["git-cliff"')
+        argv_start = body.index('"git-cliff", [')
         argv = body[argv_start : body.index("]", argv_start) + 1]
 
         assert '"--bump"' in argv

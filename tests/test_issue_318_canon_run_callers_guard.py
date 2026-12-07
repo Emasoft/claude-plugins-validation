@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """Every caller of the canon publish.py shared wrappers passes a fixed program.
 
-Why (TRDD-Z8LSK2MB): the `# ubs:ignore[python.taint.command]` markers sit on the
-subprocess call INSIDE the shared wrappers `run()` and `_submod_run()`. A marker
-there hides the rule for EVERY caller, so UBS can no longer notice a caller that
-feeds an attacker-chosen program into the wrapper. This test keeps the property
-the markers rely on true: the first element of every argv handed to a wrapper
-is a string literal (directly, or through a local name that is only ever bound
-to list/tuple literals starting with a string literal). The wrappers must also
-only ever be CALLED, never passed or aliased, or a call could escape this scan.
+Why (TRDD-Z8LSK2MB): the wrappers `run()` and `_submod_run()` carry no
+`# ubs:ignore[python.taint.command]` marker any more, so UBS reports a caller that
+feeds an attacker-chosen program into them. The callers whose argv carries a value
+read from outside the repository (a version, a tag, a tag message) use
+`run_program()` / `_submod_run_program()` instead, which take the program as a
+separate argument and build the argv at the subprocess call. This test keeps the
+property both shapes rely on true: for `run` / `_submod_run` the first element of
+every argv is a string literal (directly, or through a local name that is only ever
+bound to list/tuple literals starting with a string literal); for `run_program` /
+`_submod_run_program` the program argument is itself a string literal. The wrappers
+must also only ever be CALLED, never passed or aliased, or a call could escape this
+scan.
 """
 
 from __future__ import annotations
@@ -25,8 +29,12 @@ if str(SCRIPTS) not in sys.path:
 
 import generate_plugin_repo as gen  # noqa: E402
 
-WRAPPERS = ("run", "_submod_run")
+WRAPPERS = ("run", "_submod_run", "run_program", "_submod_run_program")
+# These take the program as its own first argument; the others take a whole argv.
+PROGRAM_WRAPPERS = ("run_program", "_submod_run_program")
 MIN_CALL_SITES = 10
+# After the tainted callers moved to the program wrappers: 6 run_program callers (standard).
+MIN_PROGRAM_CALL_SITES = 6
 # Methods that can replace the first element of a list bound to a local name.
 _FIRST_ELEMENT_MUTATORS = {"insert", "pop", "remove", "clear", "reverse", "sort", "__setitem__"}
 _FUNC_NODES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -131,9 +139,17 @@ def scan_wrapper_callers(source: str) -> tuple[dict[str, int], list[str]]:
             failures.append(f"line {node.lineno}: {node.id} used as a value, not called")
             continue
         found[node.id] += 1
-        argv = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "cmd"), None)
         segment = ast.get_source_segment(source, call) or "<no source>"
         where = f"line {call.lineno}: {segment.splitlines()[0]}"
+        if node.id in PROGRAM_WRAPPERS:
+            # The program is its own argument: it must be a plain str literal at the call.
+            program = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "program"), None)
+            if program is None:
+                failures.append(f"{where}: no program passed")
+            elif not (isinstance(program, ast.Constant) and isinstance(program.value, str)):
+                failures.append(f"{where}: program is {type(program).__name__}, not a str literal")
+            continue
+        argv = call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "cmd"), None)
         if argv is None:
             failures.append(f"{where}: no argv passed")
         elif isinstance(argv, ast.Name):
@@ -149,12 +165,16 @@ def scan_wrapper_callers(source: str) -> tuple[dict[str, int], list[str]]:
 def test_every_wrapper_caller_passes_a_fixed_program(profile: str) -> None:
     found, failures = scan_wrapper_callers(_render(profile))
     assert found["run"] >= MIN_CALL_SITES, found
+    # The moved callers must stay visible to this scan, or deleting them would pass silently.
+    assert found["run_program"] >= MIN_PROGRAM_CALL_SITES, found
     if profile == "submodule-build":
         assert found["_submod_run"] >= MIN_CALL_SITES, found
+        assert found["_submod_run_program"] >= 1, found
     assert failures == []
 
 
 _TAINTED_CALLER = "\n\ndef _planted_caller():\n    run([os.environ[\"X\"], \"x\"])\n"
+_TAINTED_PROGRAM_CALLER = "\n\ndef _planted_caller():\n    run_program(os.environ[\"X\"], [])\n"
 _TAINTED_NAME_CALLER = "\n\ndef _planted_caller():\n    _cmd = [os.environ[\"X\"]]\n    run(_cmd)\n"
 
 
@@ -174,11 +194,21 @@ _TAINTED_NAME_CALLER = "\n\ndef _planted_caller():\n    _cmd = [os.environ[\"X\"
         "\n\ndef _planted_caller():\n    run(never_bound)\n",
         "\n\ndef _planted_caller():\n    r = run\n    r([sys.argv[1]])\n",
         "\n\ndef _planted_caller():\n    list(map(run, [[sys.argv[1]]]))\n",
+        _TAINTED_PROGRAM_CALLER,
+        _TAINTED_PROGRAM_CALLER.replace("run_program(", "_submod_run_program("),
+        "\n\ndef _planted_caller():\n    p = os.environ[\"X\"]\n    run_program(p, [])\n",
+        "\n\ndef _planted_caller():\n    run_program(program=os.environ[\"X\"], args=[])\n",
+        "\n\ndef _planted_caller():\n    run_program(f\"{sys.argv[1]}\", [])\n",
+        "\n\ndef _planted_caller(program):\n    run_program(program, [])\n",
+        "\n\ndef _planted_caller():\n    run_program()\n",
+        "\n\ndef _planted_caller():\n    r = run_program\n    r(sys.argv[1], [])\n",
     ],
     ids=[
         "environ-literal-list", "environ-via-name", "submod-environ-literal-list", "submod-environ-via-name",
         "parameter", "starred-first", "subscript", "fstring", "rebound-name", "item-assigned",
         "never-bound", "alias", "passed-as-value",
+        "program-environ", "submod-program-environ", "program-via-name", "program-keyword",
+        "program-fstring", "program-parameter", "program-missing", "program-alias",
     ],
 )
 def test_guard_reports_planted_tainted_caller(planted: str) -> None:
