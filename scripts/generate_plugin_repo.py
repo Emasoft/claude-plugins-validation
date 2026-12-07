@@ -4577,7 +4577,17 @@ def _dependency_tag_name(root: Path, new_ver: str) -> str | None:
     This is the exact name `claude plugin tag` produces.
     """
     name = _plugin_name(root)
-    return f"{name}--v{new_ver}" if name else None
+    if not name:
+        return None
+    # A leading "-" would be parsed by git as an option, and the tag reaches `git tag`,
+    # `git rev-parse` and `git push` as a positional argument. Skipping the tag instead
+    # would ship a release dependents cannot resolve, so a bad name stops the publish.
+    # Same pattern as CPV's own plugin-name rule (cpv_validation_common.NAME_PATTERN).
+    if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", name):
+        cprint(f"  {RED}Plugin name {name!r} in plugin.json is not lowercase kebab-case "
+               f"(rule: [a-z0-9]+(-[a-z0-9]+)*); refusing to build the dependency tag.{NC}")
+        sys.exit(1)
+    return f"{name}--v{new_ver}"
 
 
 def _ensure_tag_at_head(root: Path, tag_name: str, message: str) -> bool:
