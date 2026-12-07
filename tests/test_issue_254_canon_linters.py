@@ -78,7 +78,8 @@ def test_mega_linter_default_ruff_config_flags_canon_publish_py(canon: Path) -> 
     network-resilience import one name per line, so the canon scripts are stable at 88 AND at 120
     and now pass BOTH configurations. The control therefore plants a 101-character one-line import
     (I001 at 88, stable at 120): it fails if the default config stops being stricter than the
-    canon config, and the scripts assertion fails if the canon regains a line only 120 accepts.
+    canon config, and the scripts assertion fails if the canon gains an import that ruff would wrap
+    differently at 88 columns than at 120 (I001), since E501 is ignored.
     """
     assert RUFF is not None
     default = canon / "mega-default.toml"
@@ -242,6 +243,7 @@ def test_canon_publish_py_resolves_executables_through_exe_helper() -> None:
     assert 'subprocess.run(["git"' not in src and 'subprocess.run(["uv"' not in src
     namespace: dict[str, object] = {"shutil": shutil}
     helper = src[src.index("def _exe(") : src.index("def run(")]
+    # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs the generator's own _exe helper text, never external input
     exec(helper, namespace)  # noqa: S102 - the generator's own helper, no external input
     exe = namespace["_exe"]
     assert callable(exe)
