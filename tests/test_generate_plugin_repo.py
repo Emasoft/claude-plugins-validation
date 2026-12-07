@@ -766,6 +766,7 @@ class TestTemplateGetRemoteSlug:
             # #284: the slug helper reads the URL of the publish remote; the default is origin.
             "_publish_remote": lambda _root: "origin",
         }
+        # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs the emitted _get_remote_slug from CPV's own generator, never external input
         exec(fn_src, ns)
         return ns["_get_remote_slug"], _Result
 

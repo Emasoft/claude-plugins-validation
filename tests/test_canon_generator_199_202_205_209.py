@@ -234,6 +234,7 @@ def _run_stage_gh_release(root: Path, gh_returncode: int = 0) -> list[str]:
     }
     for color in ("RED", "GREEN", "YELLOW", "BLUE", "NC", "BOLD"):
         ns[color] = ""
+    # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs the emitted stage_gh_release from CPV's own generator, never external input
     exec(compile(ast.parse(src), "<stage>", "exec"), ns)  # noqa: S102 - executing our own emitted canon
     ns["stage_gh_release"](root, "1.2.3", False)
     assert captured, "gh was never invoked"
@@ -444,6 +445,7 @@ def _smoke_ns(registry: Path) -> dict:
     for color in ("RED", "GREEN", "YELLOW", "BLUE", "NC", "BOLD"):
         ns[color] = ""
     for name in ("_smoke_records_still_registered", "_report_smoke_registry_orphan"):
+        # ubs:ignore[py.eval-exec, py.security.eval-exec-usage] - runs the emitted registry helpers from CPV's own generator, never external input
         exec(compile(ast.parse(_func_source(emitted, name)), "<helper>", "exec"), ns)  # noqa: S102
     return ns
 
