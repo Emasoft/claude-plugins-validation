@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import ast
 import codecs
+import functools
 import io
 import re
 import tokenize
@@ -2924,6 +2925,27 @@ def _subprocess_match_is_annotation_only(tree: ast.AST, line: int, match: str) -
         if not _is_in_annotation(attr):
             return False
     return True
+
+
+# Issue #318: parse facts for the TOOL_SHADOW match step in cpv_skillaudit_native, whose own import
+# list is closed (no ast there). Not a verdict. Cached: one parse per file, however many occurrences.
+@functools.lru_cache(maxsize=4)
+def stdlib_proxyhandler_calls(source: str) -> frozenset[tuple[int, int]]:
+    """(line, UTF-8 column) of every argument-less ``urllib.request.ProxyHandler()`` call; empty if unparseable."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return frozenset()
+    return frozenset(
+        (node.func.lineno, node.func.col_offset)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and not node.args
+        and not node.keywords
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "ProxyHandler"
+        and ast.unparse(node.func) == "urllib.request.ProxyHandler"
+    )
 
 
 def classify(

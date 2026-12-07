@@ -3793,6 +3793,65 @@ def _reported_match(m: re.Match[str]) -> str:
     return m.group(0)
 
 
+# Issue #318: the WHOLE line must have this shape. One literal `ssh` value with options that can
+# neither run code nor weaken host checks, set only for a `git` command on the same line. The tail
+# admits no `=`, so no other assignment, `-c name=value` or `--exec-path=` can share the line.
+_INERT_GIT_SSH_LINE_RE: re.Pattern[str] = re.compile(
+    r"[ \t]*(?:[a-z_]+_out=\"\$\()?"
+    r"(?:GIT_TERMINAL_PROMPT=[01] )?"
+    r"GIT_SSH_COMMAND=(?P<q>[\"'])ssh"
+    r"(?: -o (?:BatchMode=(?:yes|no)"
+    r"|(?:ConnectTimeout|ConnectionAttempts|ServerAliveInterval|ServerAliveCountMax)=[0-9]{1,5}))+"
+    r"(?P=q) git(?: -c http\.lowSpeed(?:Limit|Time)=[0-9]{1,9})* [^=\\`]*"
+)
+# `+=` and `${VAR:=...}` set the value without matching the catalog pattern, so with one of
+# these in the file the literal is not proven to be the final value.
+_GIT_SSH_APPEND_RE: re.Pattern[str] = re.compile(r"GIT_SSH_COMMAND[+:]=")
+
+
+def _is_inert_git_ssh_command(lines: list[str], line_idx: int, m: re.Match[str]) -> bool:
+    """True iff this ENV_INJECTION occurrence sets an inert ``GIT_SSH_COMMAND`` for one ``git`` command.
+
+    A standalone or exported assignment is a match: its value outlives the line, so a later ``+=``
+    could add ``ProxyCommand``. So is a continuation of the previous line, which can carry another
+    assignment for the same command.
+    """
+    if m.group(0) != "GIT_SSH_COMMAND=" or _INERT_GIT_SSH_LINE_RE.fullmatch(lines[line_idx]) is None:
+        return False
+    if line_idx > 0 and lines[line_idx - 1].rstrip("\r").endswith("\\"):
+        return False
+    return not any(_GIT_SSH_APPEND_RE.search(text) for text in lines)
+
+
+def _is_stdlib_proxyhandler_call(lines: list[str], line_idx: int, m: re.Match[str]) -> bool:
+    """True iff this TOOL_SHADOW occurrence is the class name in a ``urllib.request.ProxyHandler()`` call.
+
+    Proven on the AST, not on the text: ``urllib.request.ProxyHandler = Evil`` (replacing the stdlib
+    class) is the attack itself. A subclass and a call WITH arguments (an explicit proxy reroutes
+    traffic) are matches too, and so is a source that does not parse as Python.
+    """
+    ref = "urllib.request.ProxyHandler"
+    line = lines[line_idx]
+    start = m.end() - len(ref)
+    # ast also ends a line at a lone carriage return, so the text itself must be the empty call:
+    # a node on another physical line can then never vouch for a different shape here.
+    if m.group(0) != "ProxyHandler" or start < 0 or not line.startswith(ref + "()", start):
+        return False
+    try:
+        from _skillaudit_python_context import stdlib_proxyhandler_calls  # type: ignore[import-not-found]
+    except ImportError:
+        return False
+    column = len(line[:start].encode("utf-8", "surrogatepass"))  # ast columns are UTF-8 byte offsets
+    return (line_idx + 1, column) in stdlib_proxyhandler_calls("\n".join(lines))
+
+# Rule id -> predicate "this occurrence of the pattern is not the rule's shape" (issue #318).
+# It sees the source text only: no file path, marker or comment can take part.
+_OCCURRENCE_EXCLUSIONS: dict[str, Callable[[list[str], int, re.Match[str]], bool]] = {
+    "ENV_INJECTION": _is_inert_git_ssh_command,
+    "TOOL_SHADOW": _is_stdlib_proxyhandler_call,
+}
+
+
 def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
     """Run the full skillaudit native scan on a single string of content.
 
@@ -3843,7 +3902,14 @@ def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
             for i, line in enumerate(lines):
                 # #53: bound the regex input — see _MAX_SCAN_LINE. Match only;
                 # `line` (full) is still used for reporting/context below.
-                m = pat.search(line if len(line) <= _MAX_SCAN_LINE else line[:_MAX_SCAN_LINE])
+                searched = line if len(line) <= _MAX_SCAN_LINE else line[:_MAX_SCAN_LINE]
+                m = pat.search(searched)
+                # Issue #318: an occurrence that is not the rule's shape is not a match, so no finding
+                # exists for it. The search goes on one character later: every other occurrence on
+                # the line, including one inside the rejected greedy span, still matches.
+                not_the_shape = _OCCURRENCE_EXCLUSIONS.get(rule_id)
+                while m and not_the_shape is not None and not_the_shape(lines, i, m):
+                    m = pat.search(searched, m.start() + 1)
                 if not m:
                     continue
                 in_cb = cb_map[i]
