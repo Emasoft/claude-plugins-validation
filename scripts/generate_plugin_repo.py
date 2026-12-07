@@ -1752,7 +1752,7 @@ try:
     # is the [no-redef, misc] on the shims). Suppress exactly that — the
     # standard import-fallback idiom. issue #151.
     # WHY one name per line (issue #318): CPV lints a plugin with ruff --isolated,
-    # whose default line length is 88, so the old 112-character one-line import
+    # whose default line length is 88, so the old one-line import, longer than 88 characters,
     # raised I001 in CPV's own strict scan of an unmodified canon. The trailing
     # comma keeps this shape stable at 88 and at the canon's own 120.
     from cpv_network_resilience import (
