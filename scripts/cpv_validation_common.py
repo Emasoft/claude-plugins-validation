@@ -2652,6 +2652,22 @@ _SYSTEM_BINARY_PREFIXES = (
 # form and still fires, and no home root (`/Users`, `/home`, `/root`) is listed.
 _SYSTEM_BINARY_DIRS = tuple(prefix.rstrip("/") for prefix in _SYSTEM_BINARY_PREFIXES)
 
+
+def _is_bare_system_dir(matched_text: str) -> bool:
+    """True when the match is a BARE allowed system directory with no trailing slash.
+
+    Issue #316: every ALLOWED_DOC_PATH_PREFIXES entry ends in "/", so startswith()
+    clears "/var/folders/zz/..." but NOT the bare directory "/var/folders" named in
+    prose, which then raised MAJOR and blocked --strict. A bare match qualifies only
+    when it is an allowed prefix minus its trailing slash: "/var/spool" (not
+    allowlisted) and "/var/foldersx" (not a prefix boundary) still fire. No allowlist
+    entry equals a home path ("/Users" is not an FHS root), so a /Users or /home
+    path is never an exact root and still fires. Doc files only; the caller gates
+    on is_doc_file.
+    """
+    return matched_text in _SYSTEM_PATH_ROOTS or (matched_text + "/") in ALLOWED_DOC_PATH_PREFIXES
+
+
 # FHS system-directory roots (issue #158). An absolute path under one of these
 # is a fixed operating-system location that CANNOT be rewritten to a
 # plugin-relative form (`${CLAUDE_PLUGIN_ROOT}/usr/bin` is meaningless), so a
@@ -8736,7 +8752,10 @@ def scan_file_for_absolute_paths(
                 continue
 
             # Skip allowed documentation paths — only in doc files, not in code/scripts
-            if is_doc_file and any(matched_text.startswith(prefix) for prefix in ALLOWED_DOC_PATH_PREFIXES):
+            if is_doc_file and (
+                any(matched_text.startswith(prefix) for prefix in ALLOWED_DOC_PATH_PREFIXES)
+                or _is_bare_system_dir(matched_text)
+            ):
                 continue
 
             # Skip if it's an environment variable reference
