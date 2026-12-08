@@ -2020,6 +2020,17 @@ _CLAUSE_TAIL_RE = re.compile(r"[`*_ \t]*(?:[.;:!?|]|$)")
 _STATEMENT_OPENER_RE = re.compile(
     r"(?:the|a|an|this|that|these|those|its|their|our|it|they|we|there|here)\b", re.IGNORECASE
 )
+# TRDD-FMTALCP3: the whole clause before the escape in the third form: opener, a tool or report as the subject, an
+# optional adverb, a verb of a fixed positive list that reports or finds, then at most 6 words up to the escape. It is
+# matched with fullmatch, so the subject must open the clause. A word not on the lists keeps the NIT.
+_ESCAPE_REPORTING_CLAUSE_RE = re.compile(
+    r"(?:the|this|that|our|its)\s+(?:scanner|validator|detector|rule|check|report|finding|row|warning)s?\s+"
+    r"(?:(?:now|also|then|still|already)\s+)?"
+    r"(?:report|reports|reported|flag|flags|flagged|detect|detects|detected|match|matches|matched"
+    r"|catch|catches|caught|find|finds|found|list|lists|listed|warn|warns|warned)"
+    r"(?:\s+\S+){0,6}",
+    re.IGNORECASE,
+)
 _ESCAPE_PROSE_INFO_NAME = (
     "Invisible-character escape spelling in Markdown prose: text only, no invisible character is present"
 )
@@ -2138,11 +2149,20 @@ def _escape_spelling_is_markdown_prose(content: str, lines: list[str], line_idx:
         # The escape must be named as a spelling: "as a <escape>" (spelling advice), alone in its clause (a table
         # cell), or "<escape> escape|spelling|sequence|notation" inside a clause that opens like a statement (the,
         # a, this, it, ...). "The answer contains the <escape> character" names the character, and "Answer with
-        # the <escape> escape" opens like a command: both keep the NIT (narrowed twice after review).
+        # the <escape> escape" opens like a command: both keep the NIT (narrowed twice after review). The third form
+        # also needs the clause to be a tool or report that reports the spelling: it must match
+        # _ESCAPE_REPORTING_CLAUSE_RE from its start (opener, subject, positive verb, escape within 6 words), and hold
+        # no instruction verb. "The answer contains the <escape> escape", "The rule wants the <escape> escape" and
+        # "The <escape> escape goes in the gaps" state a wanted state and keep the NIT (an unlisted word fails closed).
         if not (
             _SPELL_AS_RE.search(before.rstrip("`"))
             or (not before.strip(" \t`*_") and _CLAUSE_TAIL_RE.match(line, end))
-            or (_SPELLING_NOUN_AFTER_RE.match(line, end) and _STATEMENT_OPENER_RE.match(before.lstrip(" \t`*_")))
+            or (
+                _SPELLING_NOUN_AFTER_RE.match(line, end)
+                and _STATEMENT_OPENER_RE.match(before.lstrip(" \t`*_"))
+                and _ESCAPE_REPORTING_CLAUSE_RE.fullmatch(before.strip(" \t`*_"))
+                and not _ESCAPE_INSTRUCTION_RE.search(before)
+            )
         ):
             return False
     return True

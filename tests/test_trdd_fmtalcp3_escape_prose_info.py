@@ -36,11 +36,14 @@ INFO_LINES = [
     f"- Write U+FEFF as a {E} escape, not a literal invisible character (eb65514)",
     f"- **installer, tests:** Write U+FEFF as a {E} escape, not a literal invisible character (eb65514)",
     f"Fixed: the scanner now reports the {E} escape in prose.",
-    f"## The {E} escape",
+    f"## The scanner reports the {E} escape",
     f"| BOM | `{E}` | byte order mark |",
-    f"The {Z} spelling stands for a zero-width space.",
-    f"```text\nfoo\n```\nThe {E} escape below a closed fence names the BOM.",
-    "- In" + f"sert a header.\n- The {E} escape names the BOM.\n- Third item.",
+    f"The scanner reports the {Z} spelling for a zero-width space.",
+    f"```text\nfoo\n```\nThe scanner reports the {E} escape below a closed fence.",
+    "- In" + f"sert a header.\n- The scanner reports the {E} escape for the BOM.\n- Third item.",
+    f"The validator flags the {Z} spelling in notes.",
+    f"This rule still detects the {E} escape in notes.",
+    f"The scanner now reports the {E} escape.",
 ]
 
 # Shapes that keep the demoted NIT (low, demoted): code, literals, insertion verbs, no talk about the character.
@@ -95,6 +98,29 @@ NIT_TEXTS = {
     "table cell without topic": f"| join | {Z} |",
     "code token in a spelling statement": f"The x={E} escape is a BOM.",
     "modal in a spelling statement": f"The {E} escape must stay in the file.",
+    # TRDD-FMTALCP3 narrowing: a statement about the spelling that is not a tool or report reporting it keeps the NIT.
+    "statement contains escape": f"The answer contains the {E} escape.",
+    "statement goes": f"The {E} escape goes in the gaps.",
+    "statement sits": f"A {E} escape sits in the keywords.",
+    "statement opens": f"The {E} spelling opens the file.",
+    "reporting subject with a write verb": f"The scanner write notes as a {E} escape and the {E} escape.",
+    # Reporting word with a verb off the positive list, or not at the clause start: wanted state, keeps the NIT.
+    "report contains": f"The report contains the {E} escape.",
+    "rows contain": f"The rows contain the {E} escape.",
+    "rule wants": f"The rule wants the {E} escape.",
+    "scanner expects": f"The scanner expects the {E} escape.",
+    "check goes": f"The check goes in the gaps with the {E} escape.",
+    "subject not at the clause start": f"The answer says the scanner reports the {E} escape.",
+    "escape more than 6 words after the verb": f"The scanner reports a b c d e f g h the {E} escape.",
+    # The bare statement shapes the first narrowing turned from INFO to NIT: pinned as the NIT.
+    "bare statement names": f"The {E} escape names the BOM.",
+    "bare heading": f"## The {E} escape",
+    "bare spelling stands": f"The {Z} spelling stands for a zero-width space.",
+    "bare closed fence": f"```text\nfoo\n```\nThe {E} escape below a closed fence names the BOM.",
+    "bare list item": "- In" + f"sert a header.\n- The {E} escape names the BOM.\n- Third item.",
+    # A positive verb followed by an instruction verb inside the 6-word window keeps the NIT.
+    "positive verb then instruction verb": f"The scanner reports put the {E} escape.",
+    "positive verb then place verb": f"The rule flags to place the {E} escape.",
 }
 
 
@@ -130,7 +156,7 @@ def test_entity_stays_blocking_and_wins_on_a_shared_line() -> None:
     """TRDD-FMTALCP3: an HTML entity is decoded by a renderer, so it stays the NIT, also beside a prose escape."""
     entity_only = _rows("The &#x" + "200B; entity is a zero-width space.", "skills/demo/SKILL.md")
     assert [(r["severity"], r["demoted"], r["match"]) for r in entity_only] == [("low", True, ENTITY)]
-    shared = _rows(f"The {E} escape and the &#x" + "200B; entity", "skills/demo/SKILL.md")
+    shared = _rows(f"The scanner reports the {E} escape and the &#x" + "200B; entity", "skills/demo/SKILL.md")
     assert [(r["severity"], r["demoted"], r["match"]) for r in shared] == [("low", True, ENTITY)], shared
 
 
@@ -147,7 +173,7 @@ def test_documentation_only_paths_are_left_to_trdd_p8zk615r(file_path: str) -> N
 @pytest.mark.parametrize("code_point", [0x200B, 0xFEFF])
 def test_real_invisible_character_in_the_same_file_still_fires(code_point: int) -> None:
     """TRDD-FMTALCP3: the prose line turns INFO while a real U+200B or U+FEFF two lines below still fires high."""
-    text = f"The {E} escape names the BOM.\n\nHidden" + chr(code_point) + "text"
+    text = f"The scanner reports the {E} escape for the BOM.\n\nHidden" + chr(code_point) + "text"
     rows = native.scan_content(text + "\n", "skills/demo/SKILL.md")
     raw = [r for r in rows if r["ruleId"] == "INVISIBLE_UNICODE_RAW"]
     assert [(r["line"], r["severity"], r["suppressed"]) for r in raw] == [(3, "high", False)], raw
