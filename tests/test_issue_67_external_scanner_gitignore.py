@@ -53,33 +53,88 @@ def _mkplugin(tmp: Path) -> Path:
     return tmp
 
 
+# TRDD-AQDK6633: git flags that isolate the fixture from the machine git config (no signing, no hooks).
+_GIT_ISOLATED = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+]
+# The plugin files _mkplugin creates that a committed fixture tracks; INPUT_DEV/ and *.log stay untracked.
+_MKPLUGIN_TRACKED = [".claude-plugin/plugin.json", ".gitignore", "scripts/app.py"]
+
+
+def _commit_only(root: Path, tracked: list[str]) -> None:
+    """A REAL repository with ONE commit holding exactly ``tracked``; every other file stays untracked."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *_GIT_ISOLATED, "add", "--", *tracked], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *_GIT_ISOLATED, "commit", "-q", "-m", "fixture"], check=True, capture_output=True
+    )
+
+
 class TestGitignorePredicate:
     """Unit-level two-sided coverage of the shared predicate."""
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_file_under_dir_only_pattern_is_gitignored(self) -> None:
         """A FILE under a dir-only pattern (INPUT_DEV/) is recognised as ignored —
-        the exact reported corpus case."""
+        the exact reported corpus case. Committed repo: the corpus is untracked, the tracked twin is kept."""
+        with tempfile.TemporaryDirectory() as d:
+            root = _mkplugin(Path(d))
+            _commit_only(root, _MKPLUGIN_TRACKED)
+            gi = cvc.get_gitignore_filter(root)
+            assert vs._external_finding_is_gitignored("INPUT_DEV/vendor/leak.txt", gi) is True
+            assert vs._external_finding_is_gitignored("scripts/app.py", gi) is False
+
+    def test_file_under_dir_only_pattern_is_kept_without_git(self) -> None:
+        """TRDD-AQDK6633 owner answer 2026-11-29: with no git, no finding is suppressed by .gitignore."""
         with tempfile.TemporaryDirectory() as d:
             root = _mkplugin(Path(d))
             gi = cvc.get_gitignore_filter(root)
-            assert vs._external_finding_is_gitignored("INPUT_DEV/vendor/leak.txt", gi) is True
+            assert vs._external_finding_is_gitignored("INPUT_DEV/vendor/leak.txt", gi) is False
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_absolute_path_form_is_gitignored(self) -> None:
         """External scanners hand back ABSOLUTE paths (trufflehog/cc-audit/Cisco);
         the predicate normalises them to plugin-root-relative first."""
         with tempfile.TemporaryDirectory() as d:
             root = _mkplugin(Path(d))
+            _commit_only(root, _MKPLUGIN_TRACKED)
             gi = cvc.get_gitignore_filter(root)
             abs_ref = str(root / "INPUT_DEV" / "vendor" / "leak.txt")
             assert vs._external_finding_is_gitignored(abs_ref, gi) is True
+            assert vs._external_finding_is_gitignored(str(root / "scripts" / "app.py"), gi) is False
 
+    def test_absolute_path_form_is_kept_without_git(self) -> None:
+        """TRDD-AQDK6633 owner answer 2026-11-29: the absolute form is kept too when there is no git."""
+        with tempfile.TemporaryDirectory() as d:
+            root = _mkplugin(Path(d))
+            gi = cvc.get_gitignore_filter(root)
+            abs_ref = str(root / "INPUT_DEV" / "vendor" / "leak.txt")
+            assert vs._external_finding_is_gitignored(abs_ref, gi) is False
+
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_glob_pattern_is_gitignored(self) -> None:
-        """A *.log glob match is ignored."""
+        """A *.log glob match is ignored (committed repo, debug.log untracked)."""
+        with tempfile.TemporaryDirectory() as d:
+            root = _mkplugin(Path(d))
+            _commit_only(root, _MKPLUGIN_TRACKED)
+            (root / "debug.log").write_text("noise")
+            gi = cvc.get_gitignore_filter(root)
+            assert vs._external_finding_is_gitignored("debug.log", gi) is True
+
+    def test_glob_pattern_is_kept_without_git(self) -> None:
+        """TRDD-AQDK6633 owner answer 2026-11-29: a *.log glob match is kept when there is no git."""
         with tempfile.TemporaryDirectory() as d:
             root = _mkplugin(Path(d))
             (root / "debug.log").write_text("noise")
             gi = cvc.get_gitignore_filter(root)
-            assert vs._external_finding_is_gitignored("debug.log", gi) is True
+            assert vs._external_finding_is_gitignored("debug.log", gi) is False
 
     def test_tracked_file_is_not_gitignored(self) -> None:
         """A shipped (tracked) file must NOT be treated as gitignored — the finding

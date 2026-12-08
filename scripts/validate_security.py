@@ -388,9 +388,7 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     ``validate_plugin.check_tracked_gitignored_files`` (which independently fails
     any plugin that tracks a gitignored file) as the only line of defence.
 
-    The tracked lookup FAILS OPEN toward today's behaviour: outside a git repo,
-    or on any git error, the tracked set is empty and the pattern verdict stands
-    unchanged — so a non-git tree keeps the issue-#67 noise suppression.
+    Outside a git repository, or in a repository with no commit or no tracked file, git cannot prove a path untracked, so the finding is KEPT (owner answers on TRDD-AQDK6633, 2026-11-29).
 
     ``file_ref`` may be absolute (cc-audit / tirith / Cisco hand them back) or
     plugin-root-relative; it is normalised against ``gi.root`` (the resolved

@@ -32,6 +32,7 @@ No mocking of the unit under test. Real files in tmp_path.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -76,6 +77,28 @@ def _make_plugin(tmp_path: Path, files: dict[str, str]) -> Path:
 
 def _files(report: ValidationReport, marker: str) -> set[str]:
     return {r.file for r in report.results if marker in r.message and r.file}
+
+
+# TRDD-AQDK6633: git flags that isolate the fixture from the machine git config (no signing, no hooks).
+_GIT_ISOLATED = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+]
+
+
+def _commit_only(root: Path, tracked: list[str]) -> None:
+    """A REAL repository with ONE commit holding exactly ``tracked``; every other file stays untracked."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *_GIT_ISOLATED, "add", "--", *tracked], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *_GIT_ISOLATED, "commit", "-q", "-m", "fixture"], check=True, capture_output=True
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -203,8 +226,27 @@ class TestM4Phase3ManifestWalk:
         assert "package.json" in flagged
         assert not any("node_modules" in f for f in flagged)
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_gitignored_tree_not_scanned(self, tmp_path: Path) -> None:
-        """A package.json inside a gitignored dir is never enumerated (issue #19 pattern)."""
+        """A package.json inside a gitignored untracked dir is never enumerated (issue #19 pattern); a tracked one still fires."""
+        plugin = _make_plugin(
+            tmp_path,
+            {
+                ".gitignore": "INPUT_DEV/\n",
+                "INPUT_DEV/sub/package.json": self._BAD_PKG,
+                "package.json": self._BAD_PKG,
+                "src/keep.py": "x = 1\n",
+            },
+        )
+        _commit_only(plugin, [".claude-plugin/plugin.json", ".gitignore", "package.json", "src/keep.py"])
+        report = ValidationReport()
+        check_phase3_all(plugin, report)
+        flagged = _files(report, "RC-33")
+        assert "package.json" in flagged
+        assert not any("INPUT_DEV" in f for f in flagged)
+
+    def test_gitignored_tree_scanned_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 owner answer 2026-11-29: with no git, .gitignore prunes nothing, so the package.json is flagged."""
         plugin = _make_plugin(
             tmp_path,
             {
@@ -215,7 +257,7 @@ class TestM4Phase3ManifestWalk:
         )
         report = ValidationReport()
         check_phase3_all(plugin, report)
-        assert not _files(report, "RC-33")
+        assert any("INPUT_DEV/sub/package.json" in f for f in _files(report, "RC-33"))
 
 
 # ---------------------------------------------------------------------------

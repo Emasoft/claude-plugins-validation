@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 import sys
 from pathlib import Path
 
@@ -24,6 +25,28 @@ from cpv_taint_engine import (  # noqa: E402
 
 def _analyze(src: str) -> list[TaintFinding]:
     return analyze_module(ast.parse(src))
+
+
+# TRDD-AQDK6633: git flags that isolate the fixture from the machine git config (no signing, no hooks).
+_GIT_ISOLATED = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+]
+
+
+def _commit_only(root: Path, tracked: list[str]) -> None:
+    """A REAL repository with ONE commit holding exactly ``tracked``; every other file stays untracked."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *_GIT_ISOLATED, "add", "--", *tracked], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *_GIT_ISOLATED, "commit", "-q", "-m", "fixture"], check=True, capture_output=True
+    )
 
 
 # -----------------------------------------------------------------------------
@@ -267,35 +290,69 @@ class TestFileLevel:
         assert tmp_path / "a.py" in files
         assert (tmp_path / "node_modules" / "b.py") not in files
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_iter_python_files_skips_dev_folders(self, tmp_path: Path) -> None:
+        """Committed repo: an untracked scripts_dev/ is skipped by name, the tracked a.py is walked."""
+        (tmp_path / "a.py").write_text("")
+        (tmp_path / "scripts_dev").mkdir()
+        (tmp_path / "scripts_dev" / "b.py").write_text("")
+        _commit_only(tmp_path, ["a.py"])
+        files = list(iter_python_files(tmp_path))
+        assert tmp_path / "a.py" in files
+        assert (tmp_path / "scripts_dev" / "b.py") not in files
+
+    def test_iter_python_files_walks_dev_folders_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 (main-agent reading, re-askable): with no git nothing proves scripts_dev/ unshipped, so it is walked."""
         (tmp_path / "a.py").write_text("")
         (tmp_path / "scripts_dev").mkdir()
         (tmp_path / "scripts_dev" / "b.py").write_text("")
         files = list(iter_python_files(tmp_path))
         assert tmp_path / "a.py" in files
-        assert (tmp_path / "scripts_dev" / "b.py") not in files
+        assert (tmp_path / "scripts_dev" / "b.py") in files
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_iter_python_files_skips_gitignored_dir(self, tmp_path: Path) -> None:
         """Issue #112: a gitignored dir's .py is not scanned, a tracked .py is."""
-        # GitignoreFilter reads <root>/.gitignore directly; no .git dir needed.
+        (tmp_path / ".gitignore").write_text("/INPUT_DEV/\n")
+        (tmp_path / "shipped.py").write_text("")
+        (tmp_path / "INPUT_DEV").mkdir()
+        (tmp_path / "INPUT_DEV" / "scratch.py").write_text("")
+        _commit_only(tmp_path, [".gitignore", "shipped.py"])
+        files = list(iter_python_files(tmp_path))
+        # FP that must CLEAR: the gitignored untracked scratch file is absent.
+        assert (tmp_path / "INPUT_DEV" / "scratch.py") not in files
+        # Real surface that must STILL be scanned: the tracked shipped file.
+        assert tmp_path / "shipped.py" in files
+
+    def test_iter_python_files_walks_gitignored_dir_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 owner answer 2026-11-29: with no git, .gitignore prunes nothing, so INPUT_DEV/ is walked."""
         (tmp_path / ".gitignore").write_text("/INPUT_DEV/\n")
         (tmp_path / "shipped.py").write_text("")
         (tmp_path / "INPUT_DEV").mkdir()
         (tmp_path / "INPUT_DEV" / "scratch.py").write_text("")
         files = list(iter_python_files(tmp_path))
-        # FP that must CLEAR: the gitignored scratch file is absent.
-        assert (tmp_path / "INPUT_DEV" / "scratch.py") not in files
-        # Real surface that must STILL be scanned: the tracked shipped file.
+        assert (tmp_path / "INPUT_DEV" / "scratch.py") in files
         assert tmp_path / "shipped.py" in files
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_iter_python_files_skips_uppercase_dev_suffix(self, tmp_path: Path) -> None:
-        """Issue #112: the _dev-suffix skip is case-insensitive (FOO_DEV), even untracked."""
+        """Issue #112: the _dev-suffix skip is case-insensitive (FOO_DEV), untracked in a committed repo."""
+        (tmp_path / "a.py").write_text("")
+        (tmp_path / "FOO_DEV").mkdir()
+        (tmp_path / "FOO_DEV" / "b.py").write_text("")
+        _commit_only(tmp_path, ["a.py"])
+        files = list(iter_python_files(tmp_path))
+        assert tmp_path / "a.py" in files
+        assert (tmp_path / "FOO_DEV" / "b.py") not in files
+
+    def test_iter_python_files_walks_uppercase_dev_suffix_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 (main-agent reading, re-askable): with no git, FOO_DEV/ is walked."""
         (tmp_path / "a.py").write_text("")
         (tmp_path / "FOO_DEV").mkdir()
         (tmp_path / "FOO_DEV" / "b.py").write_text("")
         files = list(iter_python_files(tmp_path))
         assert tmp_path / "a.py" in files
-        assert (tmp_path / "FOO_DEV" / "b.py") not in files
+        assert (tmp_path / "FOO_DEV" / "b.py") in files
 
 
 # -----------------------------------------------------------------------------

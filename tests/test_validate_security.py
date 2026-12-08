@@ -15,6 +15,7 @@ No mocking -- all tests use real files in tmp_path.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -38,6 +39,27 @@ from validate_security import (  # noqa: E402
     scan_ide_config_files,
     validate_security,
 )
+
+# TRDD-AQDK6633: git flags that isolate the fixture from the machine git config (no signing, no hooks).
+_GIT_ISOLATED = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+]
+
+
+def _commit_only(root: Path, tracked: list[str]) -> None:
+    """A REAL repository with ONE commit holding exactly ``tracked``; every other file stays untracked."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *_GIT_ISOLATED, "add", "--", *tracked], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *_GIT_ISOLATED, "commit", "-q", "-m", "fixture"], check=True, capture_output=True
+    )
 
 
 class TestScanForInjection:
@@ -810,8 +832,9 @@ class TestScanIdeConfigFiles:
         )
         assert any(".idea/workspace.xml" in (r.file or "") for r in critical)
 
+    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
     def test_gitignored_ide_config_is_skipped(self, tmp_path):
-        """scan_ide_config_files should skip gitignored IDE config files — they are not shipped."""
+        """scan_ide_config_files should skip gitignored untracked IDE config files in a committed repo — they are not shipped."""
         plugin_dir = tmp_path / "ide-gitignored-plugin"
         plugin_dir.mkdir()
         (plugin_dir / ".claude-plugin").mkdir()
@@ -827,6 +850,10 @@ class TestScanIdeConfigFiles:
             '{\n  "GITHUB_TOKEN": "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef1234"\n}\n'
         )
 
+        # Committed repo: .gitignore and plugin.json tracked, .vscode/ untracked and ignored.
+        (plugin_dir / ".claude-plugin" / "plugin.json").write_text('{"name":"t","version":"1.0.0"}')
+        _commit_only(plugin_dir, [".gitignore", ".claude-plugin/plugin.json"])
+
         report = ValidationReport()
         stats = scan_ide_config_files(plugin_dir, report)
 
@@ -841,6 +868,24 @@ class TestScanIdeConfigFiles:
         assert not any(".vscode/settings.json" in (r.file or "") for r in critical), (
             "Gitignored .vscode/settings.json should never produce a CRITICAL finding"
         )
+
+    def test_gitignored_ide_config_is_scanned_without_git(self, tmp_path):
+        """TRDD-AQDK6633 owner answer 2026-11-29: with no git, a gitignored IDE config is scanned and its secret reported."""
+        plugin_dir = tmp_path / "ide-gitignored-nogit-plugin"
+        plugin_dir.mkdir()
+        (plugin_dir / ".claude-plugin").mkdir()
+        (plugin_dir / ".gitignore").write_text(".vscode/\n")
+        vscode_dir = plugin_dir / ".vscode"
+        vscode_dir.mkdir()
+        # Built at run time (ghp_ + 36 alphanumerics) so the test source carries no token literal.
+        token = "ghp_" + "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6"
+        (vscode_dir / "settings.json").write_text('{\n  "GITHUB_TOKEN": "' + token + '"\n}\n')
+
+        report = ValidationReport()
+        stats = scan_ide_config_files(plugin_dir, report)
+
+        assert stats["files_scanned"] == 1, f"No-git IDE config must be scanned, got {stats}"
+        assert stats["secret_issues"] >= 1, f"No-git IDE config secret must be reported, got {stats}"
 
     def test_clean_ide_configs_produce_no_findings(self, tmp_path):
         """scan_ide_config_files should report zero issues when IDE configs contain no secrets."""
