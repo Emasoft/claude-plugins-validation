@@ -1959,6 +1959,12 @@ def _entity_hidden_text_survives_render(content: str, line_idx: int, match: str,
     return fence is None or fence[2] in _ENTITY_DECODING_FENCE_LANGS
 
 
+# TRDD-S6NRURC3: ``plugin_root`` = the root of the plugin being scanned, set by ``_scan_one_file_skillaudit``
+# around its ``scan_content`` call and read here for the dispatcher. In-process only: neither the cwd nor an env
+# var of the scanned or scanning process can set it. Absent/None (any direct ``scan_content`` call) = no root known.
+_SCAN_STATE = threading.local()
+
+
 def _context_classifier_verdict(
     file_path: str,
     lines: list[str],
@@ -1976,7 +1982,8 @@ def _context_classifier_verdict(
     finding). Each marker is reported once per scan as an ignored-marker INFO
     row by ``scan_content`` instead.
     """
-    return _context_classifier_dispatch(file_path, lines, line_idx, match, rule_id)
+    plugin_root = getattr(_SCAN_STATE, "plugin_root", None)
+    return _context_classifier_dispatch(file_path, lines, line_idx, match, rule_id, plugin_root=plugin_root)
 
 
 def _context_classifier_dispatch(
@@ -1985,6 +1992,8 @@ def _context_classifier_dispatch(
     line_idx: int,
     match: str,
     rule_id: str,
+    *,
+    plugin_root: Path | None = None,
 ) -> str:
     """v2.100.0 — per-file-type context classification (TRDD-a4260cc6).
 
@@ -2268,7 +2277,7 @@ def _context_classifier_dispatch(
             )
         except ImportError:
             return ""
-        classifier_verdict = _sh_classify(file_path, content, line_idx, match, rule_id)
+        classifier_verdict = _sh_classify(file_path, content, line_idx, match, rule_id, plugin_root=plugin_root)
     elif fp_lower.endswith((".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")):
         # Issue #39 — TS/JS classifier for CRED_ENV_READ, TOKEN_STEAL,
         # SECRET_* and SQL_INJECTION FP shapes documented in issue #39
@@ -4843,7 +4852,16 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
                 return findings_cached
             return [{"_skillaudit_sentinel": "scanned", "file": rel}]
 
-    findings = scan_content(content, rel)
+    # TRDD-S6NRURC3: the shell classifier resolves a persistence target against the SCANNED plugin root only
+    # (set by scan_path/scan_files), handed over in a thread-local slot so the public scan_content signature
+    # stays as pinned. With no root known: None, never the file's own folder, so the PERSISTENCE clear is not
+    # attempted. Restored in the finally so no later direct scan_content call inherits it.
+    prev_root = getattr(_SCAN_STATE, "plugin_root", None)
+    _SCAN_STATE.plugin_root = Path(plugin_root_str) if plugin_root_str else None
+    try:
+        findings = scan_content(content, rel)
+    finally:
+        _SCAN_STATE.plugin_root = prev_root
     for f in findings:
         f["file"] = rel
 
