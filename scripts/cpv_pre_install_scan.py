@@ -374,6 +374,12 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
     # If the archive contains a single top-level directory, descend into it.
     entries = list(dest.iterdir())
     root = entries[0] if len(entries) == 1 and entries[0].is_dir() else dest
+    # TRDD-AQDK6633 WHY (scan evasion): a `.git` inside an archive is written by the archive author, so it can forge
+    # which files are tracked or ignored. The scanners must not believe it: every extracted file is scanned, the
+    # `.git` folder included. (A local FOLDER keeps repository scope: its `.git` is the user's own.)
+    from cpv_validation_common import distrust_git_in  # noqa: PLC0415
+
+    distrust_git_in(dest)
     # WHY (TRDD-TMCJWQGK): tarfile filter="data" checks a link against the extraction folder, not
     # against the folder returned here, so a member pkg/up -> .. passes it yet points above the
     # returned root (zip extractall never creates links, but the check is cheap). Checked after

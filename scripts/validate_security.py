@@ -402,9 +402,24 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     rel = _normalize_to_relpath(str(file_ref), gi.root)
     if rel is None:
         return False
-    if rel in _git_tracked_relpaths(gi.root):
+    # TRDD-AQDK6633 WHY (scan evasion): a finding may be dropped only when git PROVES the path is untracked
+    # (a real repository: commit + tracked file). With no git, a repo with no commit or nothing tracked, the
+    # present tree is the artifact, so the finding is kept even if .gitignore matches the path.
+    from cpv_validation_common import VENDORED_DIR_NAMES, git_proves_tree  # noqa: PLC0415
+
+    try:
+        proven = git_proves_tree(gi.root)
+    except Exception:  # noqa: BLE001 - an unreadable git state proves nothing: keep the finding
+        return False
+    if proven is None:
+        return False
+    if rel in proven[0] or rel in proven[1] or rel in _git_tracked_relpaths(gi.root):
         # Tracked ⇒ ships ⇒ never suppressed, whatever .gitignore says.
         return False
+    # WHY: an UNTRACKED path under a vendored name (node_modules/, vendor/, .git ...) is not shipped either;
+    # the tracked case returned above, so the name skip never hides a tracked payload.
+    if any(part in VENDORED_DIR_NAMES for part in PurePath(rel).parts):
+        return True
     try:
         return bool(gi.is_ignored(gi.root / rel))
     except Exception:  # noqa: BLE001 — the gitignore filter must never crash a scan
@@ -8456,7 +8471,8 @@ def check_phase1_mcp_rules(plugin_path: Path, report: ValidationReport) -> int:
     gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for mcp_path in gi.rglob(".mcp.json"):
         rel_path = str(mcp_path.relative_to(gi.root))
-        if _is_vendored_dep_path(rel_path):
+        # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
+        if _vendored_name_skip(rel_path, gi.root):
             continue
         try:
             data = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -8728,19 +8744,28 @@ _VENDORED_DEP_DIR_PARTS = frozenset(
 )
 
 
-def _is_vendored_dep_path(file_path: str) -> bool:
+# TRDD-AQDK6633 WHY (scan evasion): when git proves nothing (no git, no commit, nothing tracked) the present tree is the
+# artifact, so these build-output names and `.git` are scanned instead of exempted; package caches stay exempt.
+_UNPROVEN_SCANNED_DIR_PARTS = frozenset({"dist", "build", ".git"})
+
+
+def _is_vendored_dep_path(file_path: str, skip_parts: frozenset[str] = frozenset()) -> bool:
     """True if any directory segment matches a vendored / cache / build dir.
 
     Used by the external-scanner post-filters (trufflehog, gitleaks,
     semgrep, cc-audit) so a transitive dep's bundled README that
     matches a credential-detector pattern doesn't surface as a
     plugin-author finding. Only top-level segment match — substring
-    matches like `node_modules-helper.py` stay scanned.
+    matches like `node_modules-helper.py` stay scanned. ``skip_parts`` names are not tested.
     """
     if not file_path:
         return False
     normalized = file_path.replace("\\", "/").lower()
-    return any(f"/{part}/" in normalized or normalized.startswith(f"{part}/") for part in _VENDORED_DEP_DIR_PARTS)
+    return any(
+        f"/{part}/" in normalized or normalized.startswith(f"{part}/")
+        for part in _VENDORED_DEP_DIR_PARTS
+        if part not in skip_parts
+    )
 
 
 def _plugin_relpath(file_ref: str, roots: tuple[Path, ...]) -> str | None:
@@ -8800,6 +8825,23 @@ class PathJudge:
         """Plugin-relative POSIX form of ``file_ref``, or None when it cannot be placed inside the plugin."""
         return _plugin_relpath(file_ref, self.roots)
 
+    def tracked_state(self, rel: str) -> bool | None:
+        """True/False = git PROVES the plugin-relative ``rel`` is tracked/untracked; None = nothing proven.
+
+        TRDD-AQDK6633: proof needs a real repository (commit + tracked file, ``git_proves_tree``). No git, no
+        commit, nothing tracked, an unplaceable root or any error proves nothing, so the answer is None.
+        """
+        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+        for root in self.roots:
+            try:
+                proven = git_proves_tree(root)
+            except Exception:  # noqa: BLE001 - an unreadable git state proves nothing
+                return None
+            if proven is not None:
+                return rel in proven[0] or rel in proven[1]
+        return None
+
     def exempt(self, file_ref: str, *, include_tests: bool = True) -> bool:
         """True iff the plugin-relative path is vendored or dev-scratch — or, by default, a test file.
 
@@ -8816,7 +8858,14 @@ class PathJudge:
         if rel is None:
             return False
         if _is_vendored_dep_path(rel) or _is_dev_scratch_path(rel):
-            return True
+            # TRDD-AQDK6633 WHY (scan evasion): a NAME exemption (node_modules/, vendor/, docs_dev/ ...) never drops a
+            # file git tracks: a tracked file ships whatever its folder is called, so it stays in the findings.
+            state = self.tracked_state(rel)
+            if state is not None:
+                return not state
+            # WHY: with nothing proven (no git, no commit, nothing tracked) the present tree is the artifact, so the
+            # build-output, dev-scratch and `.git` names are scanned; only the package-cache names stay exempt.
+            return _is_vendored_dep_path(rel, _UNPROVEN_SCANNED_DIR_PARTS)
         return include_tests and _is_test_file_path(rel)
 
     def is_fp_corpus(self, file_ref: str, content: str) -> bool:
@@ -8838,6 +8887,20 @@ def make_path_judge(plugin_root: Path | None) -> PathJudge:
     return PathJudge(roots=roots)
 
 
+def _vendored_name_skip(rel: str, plugin_root: Path) -> bool:
+    """True iff a vendored-dir NAME skip applies to the plugin-relative ``rel`` (TRDD-AQDK6633).
+
+    WHY (scan evasion): a tracked file ships whatever its folder is called, so a name skip never drops it
+    (git PROVES tracked => False). Proven untracked => the lexical name verdict. Nothing proven (no git, no commit,
+    nothing tracked) => the present tree is the artifact: build-output names and `.git` are scanned, only the
+    package-cache names stay skipped.
+    """
+    if not _is_vendored_dep_path(rel):
+        return False
+    state = make_path_judge(plugin_root).tracked_state(rel)
+    if state is not None:
+        return not state
+    return _is_vendored_dep_path(rel, _UNPROVEN_SCANNED_DIR_PARTS)
 
 
 def _rc76_is_source_code_file(rel_path: str) -> bool:
@@ -9509,7 +9572,8 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for manifest_path in list(gi.rglob("package.json")) + list(gi.rglob("requirements*.txt")):
         rel_parts = manifest_path.relative_to(gi.root).parts
-        if any(part in _VENDORED_DEP_DIR_PARTS for part in rel_parts):
+        # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
+        if _vendored_name_skip("/".join(rel_parts), gi.root):
             continue
         try:
             text = manifest_path.read_text(encoding="utf-8", errors="ignore")
@@ -10203,13 +10267,35 @@ def _trufflehog_exclude_args(plugin_path: Path, gi: object) -> list[str]:
     config is not — the failure must never remove coverage.
     """
     try:
-        from cpv_validation_common import gitignored_unshipped_paths  # noqa: PLC0415
+        from cpv_validation_common import git_proves_tree, gitignored_unshipped_paths  # noqa: PLC0415
 
+        # TRDD-AQDK6633 WHY (scan evasion): excludes come only from a REAL repository (commit + tracked file). With no
+        # git, a repo with no commit or nothing tracked, nothing is proven untracked and the present tree is the
+        # artifact, so trufflehog walks everything (a `.git` folder included).
+        if git_proves_tree(plugin_path) is None:
+            return []
         unshipped = gitignored_unshipped_paths(plugin_path)
     except Exception:  # noqa: BLE001 - any failure falls back to a full scan
         return []
-    if not unshipped:
+    # TRDD-AQDK6633 WHY: an EMPTY unshipped set must not skip the always-excluded `.git` and cache entries below,
+    # which are never shipped content of a real repository (None = git cannot enumerate: full scan).
+    if unshipped is None:
         return []
+    # TRDD-AQDK6633 WHY: an UNTRACKED, not-ignored path under a vendored name (node_modules/, vendor/ ...) is not
+    # shipped either, so it is excluded like the gitignored set; a TRACKED vendored file is never in this list.
+    try:
+        from cpv_validation_common import VENDORED_DIR_NAMES, _git_run  # noqa: PLC0415
+
+        others = _git_run(str(plugin_path), "ls-files", "--others", "--exclude-standard", "--directory", timeout=30)
+        if others is not None and others.returncode == 0:
+            extra = {
+                line.rstrip("/")
+                for line in others.stdout.decode("utf-8", "surrogateescape").splitlines()
+                if line.strip() and any(part in VENDORED_DIR_NAMES for part in line.rstrip("/").split("/"))
+            }
+            unshipped = set(unshipped) | extra
+    except Exception:  # noqa: BLE001 - a failure here only means fewer excludes (a full scan), never fewer findings
+        pass
     try:
         import re as _re  # noqa: PLC0415
         import tempfile as _tf  # noqa: PLC0415

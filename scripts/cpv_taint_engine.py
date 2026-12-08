@@ -1078,6 +1078,7 @@ def iter_python_files(root: Path) -> Iterable[Path]:
     finding. A TRACKED shipped ``.py`` with a real source→sink still fires (its
     dir is not gitignored).
     """
+    from cpv_validation_common import git_proves_tree  # noqa: PLC0415 - local, keeps cold path cheap
     from gitignore_filter import GitignoreFilter  # local — keeps cold path cheap
 
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
@@ -1111,8 +1112,19 @@ def iter_python_files(root: Path) -> Iterable[Path]:
         rel = p.relative_to(gi.root)
         # ``.lower()`` also catches uppercase convention dirs (``INPUT_DEV``);
         # defense-in-depth — the gitignore prune above is the primary fix.
-        if any(part in skip_dirs or part.lower().endswith("_dev") for part in rel.parts[:-1]):
-            continue
+        # TRDD-AQDK6633 WHY (scan evasion): a NAME skip drops only content git PROVES untracked: a tracked
+        # node_modules/x.py ships whatever its folder is called. With nothing proven (no git, no commit, nothing
+        # tracked) the present tree is the artifact: build-output (dist, build), `.git` and `*_dev` names are
+        # scanned, only the package-cache names keep their skip.
+        dir_parts = rel.parts[:-1]
+        if any(part in skip_dirs or part.lower().endswith("_dev") for part in dir_parts):
+            proven = git_proves_tree(root)
+            if proven is not None:
+                rel_str = rel.as_posix()
+                if rel_str not in proven[0] and rel_str not in proven[1]:
+                    continue
+            elif any(part in skip_dirs - {"dist", "build", ".git"} for part in dir_parts):
+                continue
         yield root / rel
 
 

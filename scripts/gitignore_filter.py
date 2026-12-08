@@ -209,20 +209,36 @@ class GitignoreFilter:
         # to self.root); populated lazily via `_spec_for_dir`.
         self._dir_specs: dict[Path, tuple[list[str], object | None]] = {}
 
-    def _is_tracked_path(self, rel: str) -> bool:
-        """True iff tracked_safe is on and git tracks `rel` (a file) or a file below it (a directory)."""
-        if not self.tracked_safe:
-            return False
-        if not self._tracked_loaded:
-            from cpv_validation_common import _git_tracked_index  # noqa: PLC0415
+    def _proven_sets(self) -> tuple[frozenset[str], frozenset[str]] | None:
+        """(tracked files, tracked dirs) when tracked_safe is on AND git proves what ships, else None.
 
-            sets = _git_tracked_index(self.root)
+        TRDD-AQDK6633 WHY: scan evasion. None means "git proves nothing" (tracked_safe off, no git, git error,
+        a plugin inside an unrelated repo, a repo with no commit or nothing tracked): the callers then ignore
+        NOTHING on gitignore or name grounds, because the present tree is the artifact.
+        """
+        if not self.tracked_safe:
+            return None
+        if not self._tracked_loaded:
+            from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+            sets = git_proves_tree(self.root)
             if sets is not None:
                 self._tracked_files, self._tracked_dirs = sets
             self._tracked_loaded = True
         if self._tracked_files is None or self._tracked_dirs is None:
+            return None
+        return self._tracked_files, self._tracked_dirs
+
+    def _git_unproven(self) -> bool:
+        """True iff tracked_safe is on and git proves nothing (see ``_proven_sets``): scan everything."""
+        return self.tracked_safe and self._proven_sets() is None
+
+    def _is_tracked_path(self, rel: str) -> bool:
+        """True iff tracked_safe is on and git tracks `rel` (a file) or a file below it (a directory)."""
+        sets = self._proven_sets()
+        if sets is None:
             return False
-        return rel in self._tracked_files or rel in self._tracked_dirs
+        return rel in sets[0] or rel in sets[1]
 
     def _spec_for_dir(self, d: Path) -> tuple[list[str], object | None]:
         """Return (patterns, spec) for `d`'s own .gitignore, caching per-dir."""
@@ -313,8 +329,20 @@ class GitignoreFilter:
         # TRDD-AQDK6633: tracked_safe mode, a tracked file (or a directory holding one) is never ignored,
         # whatever the patterns say. Tested before is_dir so is_dir_ignored's second call (is_dir=False on
         # a directory) cannot re-ignore a directory the first call kept. Always False when tracked_safe is off.
-        if self._is_tracked_path(rel):
-            return False
+        if self.tracked_safe:
+            proven = self._proven_sets()
+            # WHY (scan evasion): when git proves nothing (no git, no commit, nothing tracked, plugin inside an
+            # unrelated repo) the present tree is the artifact, so NOTHING is ignored on gitignore grounds.
+            if proven is None:
+                return False
+            if rel in proven[0] or rel in proven[1]:
+                return False
+            # WHY: a vendored-name skip (node_modules/, vendor/, .git ...) drops only UNTRACKED content; the
+            # tracked case returned above, so a tracked payload under such a name is still scanned.
+            from cpv_validation_common import VENDORED_DIR_NAMES  # noqa: PLC0415
+
+            if any(part in VENDORED_DIR_NAMES for part in rel_path.parts):
+                return True
         if is_dir:
             rel = rel.rstrip("/") + "/"
         if self._match_spec(self.patterns, self._spec, rel):
@@ -388,7 +416,8 @@ class GitignoreFilter:
             if self._is_unsafe_symlink(entry):
                 continue
             if entry.is_dir():
-                if skip_hidden and entry.name.startswith("."):
+                # TRDD-AQDK6633 WHY: same as rglob, an unproven `.git` is scanned content, not VCS metadata.
+                if skip_hidden and entry.name.startswith(".") and not (entry.name == ".git" and self._git_unproven()):
                     continue
                 if entry.name in skip_dirs:
                     continue
@@ -485,7 +514,9 @@ class GitignoreFilter:
                     # (workflows, agent/skill configs, LSP settings) that the
                     # linter + documentation validator MUST see. Blanket-skipping
                     # all dot-dirs silently hid them (audit finding).
-                    if entry.name in _VCS_CACHE_DIR_NAMES:
+                    # TRDD-AQDK6633 WHY: when git proves nothing (no git, no commit, nothing tracked) a `.git` folder is
+                    # ordinary content of the artifact (an archive's .git, a plain folder named .git): scan it.
+                    if entry.name in _VCS_CACHE_DIR_NAMES and not (entry.name == ".git" and self._git_unproven()):
                         continue
                     if self.is_dir_ignored(entry):
                         continue
