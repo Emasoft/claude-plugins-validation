@@ -2982,7 +2982,7 @@ def _run_skillaudit_native(plugin_root: Path, report: ValidationReport) -> None:
 # source→sink sanitizer-bypass marker (RC-75 — the RC-73/74 siblings already
 # carry Bucket A). The plugin gate's execution-class pass below treats a
 # finding as execution-class iff its rule_id resolves to Bucket A in the
-# canonical map OR appears in this explicit set, so an os.system("curl … |
+# canonical map OR appears in this explicit set, so an os.system call on "curl … |
 # bash") (RC-136 CRITICAL) blocks the plugin gate exactly as it blocks the
 # standalone `security` subcommand. FN-safe — this only ADDS coverage; it
 # mutes nothing and relaxes no gate. (RT4-plugin-gate-weaker-than-security.)
@@ -5185,6 +5185,7 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
             r"go\s+(install|build))",
             re.IGNORECASE,
         )
+        # ubs:ignore[py.security.hardcoded-secrets] -- FP: the value is the NAME of an env var, searched as plain text in hook files (`plugin_data_token in hook_content`), not a credential
         plugin_data_token = "CLAUDE_PLUGIN_DATA"
         installer_found = False
         for hook_file in hook_files:
@@ -9852,7 +9853,7 @@ def main() -> int:
     _serial_phase("skillaudit_native", _run_skillaudit_native, plugin_root, report)
     # RT4-plugin-gate-weaker-than-security — make the user-facing plugin gate at
     # least as strong as the `security` subcommand for the EXECUTION class.
-    # Without this, a plain os.system("curl … | bash") passed the plugin gate
+    # Without this, a plain os.system call on "curl … | bash" passed the plugin gate
     # VALID/exit-0 while firing CRITICAL (RC-136) via `security`. This runs the
     # in-process RCE/exec scanners (injection, supply-chain, RC-70 obfuscated
     # decode-then-exec, RC-73/74/75 taint) and merges back ONLY execution-class

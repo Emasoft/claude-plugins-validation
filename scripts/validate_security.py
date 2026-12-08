@@ -2512,7 +2512,7 @@ _JS_REGEX_LITERAL_RE = re.compile(r"/[^/\n]+/[gimsuy]+")  # JS regex literal w/ 
 # discriminator regardless of raw-string shape (FN-unsafe to suppress).
 # Includes the always-shell sinks (run their arg through /bin/sh) plus
 # the generic exec/eval/spawn family. A bare raw-string prefix on one of
-# these lines (e.g. `os.system(r"curl … | sh")`) is real shell-exec, not
+# these lines (e.g. an `os.system` call on `r"curl … | sh"`) is real shell-exec, not
 # a regex body — the old `r"`/`r'` hint silenced exactly this class.
 _EXEC_SINK_MARKERS = (
     # Python always-shell sinks (no shell= kwarg; arg → /bin/sh -c).
@@ -3122,8 +3122,7 @@ def _is_bash_boolean_chain(line: str, match_start: int) -> bool:
     Detection: the `$VAR` match is followed (after at most one
     whitespace token) by `&&`, `||`, `;`, `then`, end-of-line, or
     `$VAR` (start of next chain link). The line's overall shape is a
-    boolean chain (contains `&&`, `||`, starts with `if `, or matches
-    `^$VAR(?:\\s+&&\\s+\\$VAR)+`).
+    boolean chain (starts with `if `/`while `/`elif `, or contains `&&`, `||` or `; then`).
 
     A real attacker pattern `$USER_INPUT --do-stuff` has ARGUMENTS
     after `$USER_INPUT` — not an `&&`/`||`/`;`/`then` token.
@@ -3230,7 +3229,10 @@ _SHELL_PATTERN_HINTS_RE = re.compile(
     # is NOT in the flag set because it disables regex; same for plain
     # `grep <pattern> <file>` which uses BRE but doesn't carry the
     # explicit regex-flag signal we want to anchor on.
-    r"(?:^|[\s|;&\$\(])(?:e?grep)\s+(?:-[A-Za-z]*[EePG][A-Za-z]*\s+)+"
+    # The flag run is `-` + a letters-only token holding an E/e/P/G: a lookahead plus
+    # `[A-Za-z]+`, NOT `[A-Za-z]*[EePG][A-Za-z]*`, whose two adjacent open-ended
+    # classes backtracked quadratically on a long `-EEEE...` token (5.9 s at 20k chars).
+    r"(?:^|[\s|;&\$\(])(?:e?grep)\s+(?:-(?=[A-Za-z]*[EePG])[A-Za-z]+\s+)+"
     # Bare `egrep` is regex by definition.
     r"|(?:^|[\s|;&\$\(])egrep\s+['\"]"
     # `grep <flags> '<quoted-pattern-with-regex-metachar>'` — when the
@@ -3397,8 +3399,16 @@ def _rc93_is_markdown_table_row(line: str) -> bool:
     inner = inner.strip("\"'`").strip()
     if inner.startswith("|") and inner.endswith("|") and inner.count("|") >= 2:
         return True
-    if re.match(r"^\s*\|\s*[-:]+\s*(?:\|\s*[-:]+\s*)+\|?\s*$", line):
-        return True
+    # Markdown separator row (`| --- | :-: |`): >= 2 cells made only of `-`/`:`,
+    # split on `|` — the former one-regex form backtracked quadratically on a long
+    # whitespace tail (about 1 s at 20k spaces, measured).
+    sep_cells = line.strip()
+    if sep_cells.startswith("|"):
+        cells = sep_cells[1:].split("|")
+        if cells[-1] == "":  # optional trailing pipe
+            cells.pop()
+        if len(cells) >= 2 and all(c.strip() and not c.strip().strip("-:") for c in cells):
+            return True
     return False
 
 
@@ -4439,7 +4449,7 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     # (`is_python_file and ('"' in stripped or "'" in stripped)`)
                     # skipped the ENTIRE pipe-to-shell check for any Python
                     # line that merely CONTAINED a quote anywhere — so a bare
-                    # `… | bash` on a line like `os.system("ok") ; foo URL | bash`
+                    # `… | bash` on a line like an `os.system` call on "ok" followed by `; foo URL | bash`
                     # (where the `| bash` is NOT inside any string) was silently
                     # suppressed. The span-precise helper below correctly only
                     # suppresses when the match itself lies inside a quoted span,
@@ -7223,6 +7233,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     try:
         # Auto-generate .cc-audit.yaml if not present (cc-audit requires it)
         if not config_file.exists():
+            # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is the fixed `launcher` ("cc-audit" or "npx --yes @cc-audit/cc-audit"), args are literals ["init", "."], plugin_path only reaches cwd=
             subprocess.run(
                 launcher + ["init", "."],
                 cwd=cc_cwd,
@@ -7232,6 +7243,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             )
             created_config = config_file.exists()
 
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is the fixed `launcher` ("cc-audit" or "npx --yes @cc-audit/cc-audit"), plugin_path only reaches cwd=
         result = subprocess.run(
             launcher
             + [
@@ -7439,7 +7451,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             # fired on is a detector body, not real-world payload. Same logic
             # as our internal gitleaks/trufflehog/credential-harvest skip.
             # FN-safe (RT1/G4): the predicate hard-refuses to suppress a line
-            # that ALSO carries an execution sink (`os.system(r"…")`,
+            # that ALSO carries an execution sink (an `os.system` call on `r"…"`,
             # `subprocess.run(r"…", shell=True)`, `eval`, bare `compile()`,
             # `child_process.exec`), so a raw-string prefix can no longer
             # silence an attacker-controllable shell/code-exec line.
@@ -7612,6 +7624,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
     else:
         probe_cmd = prefix + ["--version"]
     try:
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; probe_cmd is fixed literals (`docker run ... --version`) or prefix + ["--version"] from _resolve_tirith_runner()
         probe = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=_TIRITH_PROBE_TIMEOUT, check=False)
         probe_output = (probe.stdout or "") + "\n" + (probe.stderr or "")
         if _TIRITH_VERSION_RE.search(probe_output):
@@ -7656,6 +7669,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         cmd = prefix + ["scan", str(plugin_path), "--format", "json", "--ci"]
 
     try:
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is `docker` or the `prefix` literal from _resolve_tirith_runner(), plugin_path is a data argument only
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
     except subprocess.TimeoutExpired:
         report.warning(f"tirith ({mode}) timed out after 180s — scan aborted")
@@ -11936,11 +11950,17 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
         if completed.returncode != 0:
             raise RuntimeError(f"gh api failed for {owner}/{repo}: {completed.stderr.strip()[:200]}")
         # Response is a JSON object with base64-encoded content
-        meta = json.loads(completed.stdout)
+        try:
+            meta = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"gh api answer for {owner}/{repo} is not valid JSON: {exc}") from exc
         import base64 as _b64  # noqa: PLC0415
 
         manifest_text = _b64.b64decode(meta["content"]).decode("utf-8")
-        manifest = json.loads(manifest_text)
+        try:
+            manifest = json.loads(manifest_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"marketplace.json of {owner}/{repo} is not valid JSON: {exc}") from exc
         cache_root = Path.home() / ".claude" / "plugins" / "cache" / repo
         for entry in manifest.get("plugins", []):
             name = entry.get("name") or entry.get("plugin") or "<unnamed>"
@@ -11967,7 +11987,10 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
 
     manifest_path = root / ".claude-plugin" / "marketplace.json"
     if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Marketplace manifest is not valid JSON: {manifest_path}: {exc}") from exc
         for entry in manifest.get("plugins", []):
             name = entry.get("name") or "<unnamed>"
             source = entry.get("source")

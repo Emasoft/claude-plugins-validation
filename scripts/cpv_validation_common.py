@@ -3826,6 +3826,7 @@ OBFUSCATION_DECODER_PATTERNS: tuple[re.Pattern[str], ...] = (
     # `"".join(map(chr, ...))`). The chr/bytes-of-int-list shape is the decoder.
     re.compile(r"\bchr\s*\(\s*\w+\s*\)\s+for\s+\w+\s+in\b"),
     re.compile(r"\bmap\s*\(\s*chr\s*,"),
+    # ubs:ignore[py.regex.nested-quantifiers] -- FP: every repeat of the group starts with a literal `,` and the classes `\d`/`\s` are disjoint, so no ambiguous split; measured 0.002 s on a 40k-element list
     re.compile(r"\bbytes\s*\(\s*\[\s*\d+\s*(?:,\s*\d+\s*)+\]\s*\)\s*\.\s*decode\s*\("),
     # marshal/pickle deserialization as a code-payload decoder. `marshal.loads`
     # of a bytes literal followed by exec is a classic compiled-code-object

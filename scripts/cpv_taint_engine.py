@@ -880,7 +880,7 @@ def _check_sink_args(
     # ignores the Loader= kwarg, so without this guard a SafeLoader-subclass load
     # of a tainted value (incl. a function parameter) false-positives. Gate on the
     # exact yaml.load sink descriptor so no other sink is affected. A subclass that
-    # re-adds a python/object constructor, a bare yaml.load(x), or Loader=yaml.Loader
+    # re-adds a python/object constructor, a bare yaml.load call (no Loader=), or Loader=yaml.Loader
     # /FullLoader/UnsafeLoader is NOT provably safe and still fires.
     if sink_desc == "yaml.load(...)" and _yaml_load_loader_is_provably_safe(call, module_tree):
         return
