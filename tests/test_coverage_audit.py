@@ -120,6 +120,21 @@ def test_fires_when_suite_is_a_js_or_ts_spec() -> None:
     assert len(warnings) == 1
     assert "scripts/tool.py" in warnings[0]
 
+def test_native_js_module_tests_count_toward_coverage() -> None:
+    """ES module and CommonJS suites credit a reference without hiding uncovered scripts."""
+    for suffix in ("test.mjs", "test.cjs", "spec.mjs", "spec.cjs"):
+        warnings = _warnings_for(
+            {
+                "scripts/subject_probe.py": "x = 1\n",
+                "scripts/control_probe.py": "x = 1\n",
+                "tests/test_baseline.py": "def test_baseline(): pass\n",
+                f"tests/check.{suffix}": "const target = \"scripts/subject_probe.py\";\n",
+            }
+        )
+        assert len(warnings) == 1, suffix
+        assert "scripts/control_probe.py" in warnings[0], suffix
+        assert "scripts/subject_probe.py" not in warnings[0], f"Discovery did not credit {suffix}"
+
 
 # ── CLEARS — fully covered / no suite / no components / content-covered ───────
 
