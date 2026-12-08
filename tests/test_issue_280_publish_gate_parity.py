@@ -44,7 +44,10 @@ def _plugin(tmp_path: Path, *, workflow: str | None, publish: str | None, manife
 def _majors(plugin: Path) -> list[str]:
     report = ValidationReport()
     validate_publish_gate_parity(plugin, report)
-    return [r.message for r in report.results if r.level == "MAJOR"]
+    # Only this rule: the same function also emits the #299 C2 security-gate rows
+    # ([RC-PUBLISH-SECURITY-GATE-001]) and the EC13BT9R downgrade row, which the
+    # minimal publish.py fixtures here would otherwise add to the count.
+    return [r.message for r in report.results if r.level == "MAJOR" and "[RC-PUBLISH-GATE-PARITY-001]" in r.message]
 
 
 def test_ci_mypy_publish_without_mypy_is_major(tmp_path):

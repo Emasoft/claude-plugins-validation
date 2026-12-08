@@ -5048,6 +5048,160 @@ def _gitignore_covers_category(plugin_root: Path, patterns: list[str], lines: li
     return any(any(p.lower() in line.lower() for line in lines) for p in patterns)
 
 
+# Issue #303: the keys of package.json that npm installs at runtime. devDependencies is
+# deliberately absent: a plugin that inlines its runtime code in a committed bundle keeps
+# every package there and has nothing to install into ${CLAUDE_PLUGIN_DATA}.
+_NODE_RUNTIME_DEP_KEYS: tuple[str, ...] = ("dependencies", "optionalDependencies", "peerDependencies")
+
+
+def _package_json_declares_runtime_deps(plugin_root: Path) -> bool:
+    """False only when package.json parses to an object whose runtime-dep keys are all absent or ``{}``.
+
+    Issue #303. Fail closed: a lockfile with no package.json, an unreadable or
+    unparseable file, a non-object top level, and a runtime key holding anything other
+    than an empty object (``null`` and strings included) all return True, so
+    RC-DATA-INSTALLER-001 keeps firing when the absence of runtime deps is not proven.
+    """
+    pkg = plugin_root / "package.json"
+    if not pkg.is_file():
+        return True
+    try:
+        data = json.loads(pkg.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    for key in _NODE_RUNTIME_DEP_KEYS:
+        if key not in data:
+            continue
+        value = data[key]
+        if not isinstance(value, dict) or value:
+            return True
+    return False
+
+
+# Issue #305 / #310 A: a relative module specifier in an import/export ... from,
+# a bare import, a dynamic import() or a require() of JS/TS source. Only "./" and
+# "../" specifiers: a package name is not a file of the plugin.
+_JS_RELATIVE_SPECIFIER_RE = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["\x27`](\.{1,2}/[^"\x27`\s]+)["\x27`]"""
+)
+_JS_RESOLVE_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# TS source imported under its emitted name ("./x.js" for x.ts, the NodeNext convention).
+_JS_EMITTED_TO_SOURCE: dict[str, tuple[str, ...]] = {
+    ".js": (".ts", ".tsx"),
+    ".jsx": (".tsx",),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+}
+
+
+def _resolve_js_relative_specifier(base_dir: Path, spec: str, root_resolved: Path) -> Path | None:
+    """The existing file a relative JS/TS specifier names, or None.
+
+    Tries the literal path, the TS source of an emitted name, every source suffix and
+    ``index.<suffix>``. A candidate whose RESOLVED path (symlinks followed) leaves
+    ``root_resolved`` is never returned: a file outside the plugin is not plugin code.
+    """
+    raw = base_dir / spec
+    candidates: list[Path] = [raw]
+    candidates += [raw.with_suffix(s) for s in _JS_EMITTED_TO_SOURCE.get(raw.suffix, ())]
+    candidates += [raw.with_name(raw.name + s) for s in _JS_RESOLVE_SUFFIXES]
+    candidates += [raw / ("index" + s) for s in _JS_RESOLVE_SUFFIXES]
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+# Issue #305: bounds of the static import walk. Hitting one returns None, so the
+# RC-DATA-INSTALLER-001 finding keeps firing rather than clearing on partial evidence.
+_MOD_CLOSURE_MAX_FILES = 200
+_MOD_CLOSURE_MAX_CHARS = 4_000_000
+# A quoted package-manager command (the reporter of #305 resolves npm to a binary,
+# `firstFile($, os, dirs, 'npm')`, and runs it with cwd = CLAUDE_PLUGIN_DATA). A bare word
+# (a comment saying npm) does not match.
+_MOD_PKG_MANAGER_LITERAL_RE = re.compile(r"""["\x27`](?:npm|pnpm|yarn|bun)["\x27`]""")
+
+
+def _hooks_module_closure_text(plugin_root: Path, hooks_json: Path) -> str | None:
+    """Static text of the hooks modules declared by ``hooks_json`` and their relative imports.
+
+    Issue #305. Text only: no module is imported, loaded or run. Each ``modules``
+    entry resolves against the hooks.json folder (as validate_hook.validate_modules_entry
+    does); an entry that is not a non-empty relative string, leaves the plugin root, or
+    names no file makes the whole result None (Claude Code would not load that mod).
+    The walk follows relative specifiers only, inside the plugin root, with a visited
+    set and the bounds above; a bound hit returns None.
+    """
+    try:
+        data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    modules = data.get("modules") if isinstance(data, dict) else None
+    if not isinstance(modules, list) or not modules:
+        return None
+    root_resolved = plugin_root.resolve()
+    queue: list[Path] = []
+    for entry in modules:
+        if not isinstance(entry, str) or not entry or Path(entry).is_absolute():
+            return None
+        try:
+            resolved = (hooks_json.parent / entry).resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError, RuntimeError):
+            return None
+        if not resolved.is_file():
+            return None
+        queue.append(resolved)
+    seen: set[Path] = set()
+    parts: list[str] = []
+    total = 0
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if len(seen) > _MOD_CLOSURE_MAX_FILES:
+            return None
+        try:
+            text = current.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        total += len(text)
+        if total > _MOD_CLOSURE_MAX_CHARS:
+            return None
+        parts.append(text)
+        for match in _JS_RELATIVE_SPECIFIER_RE.finditer(text):
+            nxt = _resolve_js_relative_specifier(current.parent, match.group(1), root_resolved)
+            if nxt is not None and nxt not in seen:
+                queue.append(nxt)
+    return "\n".join(parts)
+
+
+def _hooks_module_installs_into_data(plugin_root: Path, hooks_json: Path, installer_re: re.Pattern[str]) -> bool:
+    """True when a declared hooks module (mod) installs deps into ${CLAUDE_PLUGIN_DATA} (issue #305).
+
+    The import closure must mention a session-start hook, CLAUDE_PLUGIN_DATA, and an
+    installer: an install command matched by ``installer_re`` or a quoted
+    package-manager command literal. Residual (disclosed): the three signals are
+    checked over the whole closure, not proven to sit on one code path.
+    """
+    text = _hooks_module_closure_text(plugin_root, hooks_json)
+    if text is None:
+        return False
+    return (
+        ("session.start" in text or "SessionStart" in text)
+        and "CLAUDE_PLUGIN_DATA" in text
+        and bool(installer_re.search(text) or _MOD_PKG_MANAGER_LITERAL_RE.search(text))
+    )
+
+
 def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
     """Validate that the plugin has a .gitignore with essential patterns.
 
@@ -5086,7 +5240,11 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
             continue
         # Only flag if the gitignore misses this category AND the artifact
         # actually exists in the plugin. Don't speculate about future files.
-        if _gitignore_covers_category(plugin_root, patterns, lines):
+        # Issue #317: `.claude/*` (+ a `!.claude/<keep>/` negation) ignores every cache
+        # FILE but not the bare `.claude` entry, so `git check-ignore .claude` misses it.
+        # For this category also probe a child; any other category probes unchanged.
+        probe_patterns = [*patterns, ".claude/__cpv_probe__"] if patterns == [".claude"] else patterns
+        if _gitignore_covers_category(plugin_root, probe_patterns, lines):
             continue
         if _category_has_matching_artifact(plugin_root, patterns):
             missing_categories.append((description, severity))
@@ -5178,7 +5336,10 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
         "bun.lock",
     )
     matched_manifests: list[str] = [m for m in node_manifests if (plugin_root / m).is_file()]
-    has_runtime_deps = bool(matched_manifests)
+    # Issue #303: a package.json that parses and declares no runtime deps (every
+    # package under devDependencies, e.g. inlined in a committed bundle) has nothing to
+    # install. _package_json_declares_runtime_deps fails closed on every other shape.
+    has_runtime_deps = bool(matched_manifests) and _package_json_declares_runtime_deps(plugin_root)
 
     if has_runtime_deps:
         # Look for a SessionStart hook in either of the two valid hook
@@ -5214,6 +5375,12 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
             ):
                 installer_found = True
                 break
+            # Issue #305: a hooks module (mod) declared by `modules` that installs into
+            # ${CLAUDE_PLUGIN_DATA} is an installer too. Static text of the module and
+            # its in-root relative imports only; nothing is loaded or run.
+            if _hooks_module_installs_into_data(plugin_root, hook_file, installer_keywords):
+                installer_found = True
+                break
 
         if not installer_found:
             manifests_str = ", ".join(matched_manifests)
@@ -5227,7 +5394,9 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
                 "canonical pattern is a SessionStart hook that runs `npm ci --prefix "
                 "$CLAUDE_PLUGIN_DATA` (or `uv pip install --target $CLAUDE_PLUGIN_DATA/...` "
                 "for Python, etc.) on first session and is a no-op afterwards. See "
-                "https://code.claude.com/docs/en/plugins-reference#persistent-data-directory."
+                "https://code.claude.com/docs/en/plugins-reference#persistent-data-directory. "
+                "Packages that are only inputs of a committed bundle belong in devDependencies, "
+                "not dependencies (issue #303)."
             )
 
     # Check that no script / hook / config file references
@@ -6125,6 +6294,18 @@ def validate_publish_gate_parity(plugin_root: Path, report: ValidationReport) ->
             "scanned plugin (owner policy); remove the opt-in and fix the findings instead.",
             file="scripts/publish.py",
         )
+    # Issue #299 C2: a THIRD independent check, also before the mypy early returns and
+    # also blind to intentional_divergence: one MAJOR per canon security gate the local
+    # publish gate does not run (stricter; owner severity ruling pending, census in the
+    # Lane C batch 1 report).
+    for gate in _publish_security_gate_gaps(plugin_root, text):
+        report.major(
+            f"[RC-PUBLISH-SECURITY-GATE-001] scripts/publish.py does not run the canon security gate: "
+            f"{gate}. A divergent publish gate must still run every canon security gate (or say "
+            "which one it replaces); this check applies even when publish.py is declared in "
+            "cpv.pipeline.intentional_divergence.",
+            file="scripts/publish.py",
+        )
     try:
         from cpv_ci_preflight import _mypy_workflow_wired
     except ImportError:
@@ -6142,6 +6323,192 @@ def validate_publish_gate_parity(plugin_root: Path, report: ValidationReport) ->
         "publish.py is declared in cpv.pipeline.intentional_divergence.",
         file="scripts/publish.py",
     )
+
+
+# RC-PUBLISH-SECURITY-GATE-001 (issue #299 C2). Probes of the canon security gates in
+# COMMAND context only, on non-comment lines: a quoted argv element / shutil.which name,
+# or a shell form with a subcommand. A prose mention (a print string, a docstring
+# "Secret scan (trufflehog)") does not count. Every canon profile publish.py (standard,
+# remote-validation, submodule-build, binary-release) and the canon pre-push satisfy them.
+_PUBLISH_SECRET_SCAN_RE = re.compile(
+    r"(?m)^[^#\n]*(?:[\"\x27](?:trufflehog|gitleaks)[\"\x27]"
+    r"|\btrufflehog\s+(?:git|filesystem|github|gitlab|s3|gcs|docker)\b"
+    r"|\bgitleaks\s+(?:detect|protect|git|dir|stdin)\b)"
+)
+# A CPV validator invocation (quoted argv element, shell `... plugin`, or the script
+# path) with a quoted or shell --strict on that line or the next three (the canon
+# splits the argv list over lines). A --strict further away (`mypy --strict`) does not count.
+_PUBLISH_CPV_STRICT_RE = re.compile(
+    r"(?m)^[^#\n]*(?:[\"\x27](?:cpv-remote-validate|cpv-validate)[\"\x27]"
+    r"|\b(?:cpv-remote-validate|cpv-validate)\s+plugin\b|(?:remote_validation|validate_plugin)\.py)"
+    r"[^\n]*(?:\n[^\n]*){0,3}?(?:[\"\x27]--strict[\"\x27]|\s--strict\b)"
+)
+# bandit run as a command (quoted argv element or `bandit -...`), or delegated to CPV
+# ci-preflight (quoted argv element, shell form, or an import), which runs the
+# Mega-Linter-enabled scanners, bandit included.
+_PUBLISH_BANDIT_RE = re.compile(
+    r"(?m)^[^#\n]*(?:[\"\x27](?:bandit|ci-preflight)[\"\x27]|\bbandit\s+-"
+    r"|\bcpv-remote-validate\s+ci-preflight\b|\bimport\s+cpv_ci_preflight\b"
+    r"|\bfrom\s+cpv_ci_preflight\s+import\b|cpv_ci_preflight\.py)"
+)
+
+
+def _publish_security_gate_gaps(plugin_root: Path, publish_text: str) -> list[str]:
+    """Names of canon security gates the local publish gate does not run (issue #299 C2).
+
+    Independent of ``cpv.pipeline.intentional_divergence`` (never read): a divergent
+    publish.py must still run each canon security gate. The secret scan may also live
+    in git-hooks/pre-push (the canon runs trufflehog there on feature branches).
+    Bandit is required only when .mega-linter.yml enables PYTHON_BANDIT.
+    """
+    # Code-only view of publish.py (issue #299 C2 hardening): docstrings and bare
+    # module-level strings, which may QUOTE a gate command without running it, are dropped.
+    code_text = _publish_code_text(publish_text)
+    gaps: list[str] = []
+    pre_push = plugin_root / "git-hooks" / "pre-push"
+    pre_push_text = ""
+    if pre_push.is_file():
+        try:
+            pre_push_text = pre_push.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pre_push_text = ""
+    if not (_PUBLISH_SECRET_SCAN_RE.search(code_text) or _PUBLISH_SECRET_SCAN_RE.search(pre_push_text)):
+        gaps.append("secret scan (trufflehog or gitleaks) at publish or pre-push")
+    if not _PUBLISH_CPV_STRICT_RE.search(code_text):
+        gaps.append("CPV strict validation (`cpv-remote-validate plugin . --strict`)")
+    try:
+        from cpv_ci_preflight import (  # noqa: PLC0415
+            _megalinter_disabled_linters,
+            _megalinter_enabled_linters,
+        )
+
+        enabled = _megalinter_enabled_linters(plugin_root) or set()
+        disabled = _megalinter_disabled_linters(plugin_root)
+        bandit_on = "PYTHON_BANDIT" in enabled and not ({"PYTHON_BANDIT", "PYTHON"} & disabled)
+    except ImportError:
+        # Fail closed: without the parser, treat bandit as enabled when a config exists.
+        bandit_on = (plugin_root / ".mega-linter.yml").is_file()
+    if bandit_on and not _PUBLISH_BANDIT_RE.search(code_text):
+        gaps.append("bandit (enabled in .mega-linter.yml)")
+    return gaps
+
+
+
+def _publish_code_text(publish_text: str) -> str:
+    """A code-only rendering of publish.py for the C2 probes (issue #299 C2 hardening).
+
+    Parsed with ``ast`` (never imported or run). Kept, one line per node: every
+    import statement; the string constants that are direct arguments / keyword values
+    of a call; the string elements of every list, tuple and set literal (argv lists
+    held in a variable or returned included); a string assigned to a variable, returned,
+    or held as a dict value; the literal parts of an f-string. Each string is rendered
+    quoted, with its own newlines kept, so a shell script string keeps one shell line per
+    text line.
+    Dropped: comments, docstrings and any other bare string expression statement (a
+    module-level string), which can QUOTE a gate command without running it.
+    Message-only positions are dropped too: the arguments of print() and of logging /
+    logger calls (exact receiver names logging/logger/log, <x>.logger, <x>.log,
+    getLogger(...); never a substring match), and raise / assert messages.
+    Residuals (stated in the Lane C batch 1 report): a returned or dict-value string
+    counts in ANY context (lenient: it may quote a command that never runs); a message
+    passed to another printer (e.g. a custom cprint()) still counts; a command built by
+    "a" + "b" concatenation, or held as a default argument value, is not read (stricter:
+    the gate is reported missing); a gate run INSIDE a print()/log argument is not read
+    (stricter). A publish.py that does not parse falls back to the raw text (the
+    pre-hardening behaviour, lenient; such a file cannot run as a publish gate at all).
+    """
+    import ast  # noqa: PLC0415
+
+    try:
+        tree = ast.parse(publish_text)
+    except (SyntaxError, ValueError):
+        return publish_text
+
+    def _q(values: list[ast.expr]) -> str:
+        return ", ".join(
+            "\"" + v.value + "\"" for v in values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+        )
+
+    # Message-only positions (main-agent decision, Lane C batch 1 final round): the
+    # arguments of print(...) and of logging/logger calls, and the message of a raise or
+    # an assert, only DESCRIBE a command, so nothing under them is read. Collected first,
+    # because ast.walk below visits every nested node of those subtrees too.
+    log_methods = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
+
+    def _is_logger_receiver(value: ast.expr) -> bool:
+        # Exact logger names only (`logging`, `logger`, `log`, `_logger`, `LOGGER`, and
+        # `<x>.logger` / `<x>.log`), never a substring: `catalog.error(...)` or
+        # `dialog.info(...)` is not a logger, and its arguments stay code.
+        if isinstance(value, ast.Name):
+            return value.id.lower().lstrip("_") in {"logging", "logger", "log"}
+        if isinstance(value, ast.Attribute):
+            return value.attr.lower().lstrip("_") in {"logger", "log"}
+        if isinstance(value, ast.Call):
+            # logging.getLogger(__name__).info(...)
+            return isinstance(value.func, ast.Attribute) and value.func.attr == "getLogger"
+        return False
+    message_only: set[int] = set()
+
+    def _mark(subtree: ast.AST | None) -> None:
+        if subtree is not None:
+            message_only.update(id(n) for n in ast.walk(subtree))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            is_print = isinstance(func, ast.Name) and func.id == "print"
+            is_log = (
+                isinstance(func, ast.Attribute)
+                and func.attr in log_methods
+                and _is_logger_receiver(func.value)
+            )
+            if is_print or is_log:
+                message_only.add(id(node))  # the call itself renders its args below
+                for arg in [*node.args, *(k.value for k in node.keywords)]:
+                    _mark(arg)
+        elif isinstance(node, ast.Raise):
+            _mark(node.exc)
+            _mark(node.cause)
+        elif isinstance(node, ast.Assert):
+            _mark(node.msg)
+
+    lines: list[str] = []
+    for node in ast.walk(tree):
+        if id(node) in message_only:
+            continue
+        if isinstance(node, ast.Import):
+            lines.extend(f"import {alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            lines.append(f"from {node.module} import " + ", ".join(a.name for a in node.names))
+        elif isinstance(node, ast.Call):
+            rendered = _q([*node.args, *(k.value for k in node.keywords)])
+            if rendered:
+                lines.append(rendered)
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            rendered = _q(list(node.elts))
+            if rendered:
+                lines.append(rendered)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.Return)) and node.value is not None:
+            # A command string held in a variable (`CMD = "trufflehog git ."`) or returned
+            # by a helper (`return "trufflehog git ."`) is code.
+            rendered = _q([node.value])
+            if rendered:
+                lines.append(rendered)
+        elif isinstance(node, ast.Dict):
+            # A command string held as a dict value (a gate table) is code.
+            rendered = _q([v for v in node.values if v is not None])
+            if rendered:
+                lines.append(rendered)
+        elif isinstance(node, ast.JoinedStr):
+            # An f-string command (`f"trufflehog git {root}"`): its literal parts, joined.
+            literal = "".join(
+                v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)
+            )
+            if literal:
+                lines.append("\"" + literal + "\"")
+    # Nodes are separated by 4 empty lines so the 3-line window of _PUBLISH_CPV_STRICT_RE
+    # never pairs a validator call with a --strict of an UNRELATED node (`mypy --strict`).
+    return "\n\n\n\n\n".join(lines)
 
 
 # ── RC-WORKFLOW-PATH-BROKEN (issue #21 ask #2) ────────────────────────────────
@@ -6980,6 +7347,8 @@ def check_untested_until_release(plugin_root: Path, report: ValidationReport) ->
 _COVERAGE_TEST_GLOBS: tuple[str, ...] = (
     "test_*.py",
     "*_test.py",
+    # Issue #317: the dotted Python form (`helper.test.py`) names a test too.
+    "*.test.py",
     "*.test.js",
     "*.test.jsx",
     "*.test.ts",
@@ -7123,6 +7492,80 @@ def _coverage_path_needle_in(text: str, needle: str) -> bool:
         start = i + width
 
 
+# Issue #310 E: a path built from quoted segments (`path.join(root, "commands", "x.md")`,
+# `os.path.join(...)`, `Path("commands", "x.md")`, `ROOT / "commands" / "x.md"`) names
+# `commands/x.md` without ever spelling it. Only CONSECUTIVE literal segments are joined:
+# a variable between them breaks the run, so nothing is guessed.
+# One level of nested call is allowed inside the argument list, so the common
+# `os.path.join(os.path.dirname(__file__), "commands", "x.md")` shape is read; a nested
+# call is a non-literal argument and only breaks the run.
+_COVERAGE_JOIN_CALL_RE = re.compile(
+    r"(?:\bpath\.(?:join|resolve)|\bos\.path\.join|\bposixpath\.join|\b(?:pure)?(?:posix)?path)\s*"
+    r"\(((?:[^()]|\([^()]*\))*)\)"
+)
+_COVERAGE_LITERAL_ARG_RE = re.compile(r"""^\s*(["\x27`])([^"\x27`\n$]*)\1\s*$""")
+_COVERAGE_SLASH_CHAIN_RE = re.compile(r"""(?:/\s*["\x27][^"\x27\n]+["\x27]\s*){2,}""")
+_COVERAGE_QUOTED_SEGMENT_RE = re.compile(r"""["\x27]([^"\x27\n]+)["\x27]""")
+
+
+def _coverage_joined_segment_paths(text: str) -> str:
+    """Extra lines, one per run of 2+ consecutive quoted path segments in ``text``, joined by "/".
+
+    Issue #310 E. Appended to a test file text before matching, so the boundary-checked
+    path needles see `commands/x.md`. An f-string over a tuple (needs evaluation) is
+    not handled.
+    """
+    joined: list[str] = []
+    for call in _COVERAGE_JOIN_CALL_RE.finditer(text):
+        run: list[str] = []
+        for arg in call.group(1).split(","):
+            lit = _COVERAGE_LITERAL_ARG_RE.match(arg)
+            if lit:
+                run.append(lit.group(2))
+                continue
+            if len(run) >= 2:
+                joined.append("/".join(run))
+            run = []
+        if len(run) >= 2:
+            joined.append("/".join(run))
+    for chain in _COVERAGE_SLASH_CHAIN_RE.finditer(text):
+        joined.append("/".join(_COVERAGE_QUOTED_SEGMENT_RE.findall(chain.group(0))))
+    return "\n".join(joined)
+
+
+def _coverage_relative_import_tokens(plugin_root: Path, test_files: list[Path], wanted: set[str]) -> set[str]:
+    """Path needles in ``wanted`` that a test reaches through a RELATIVE import (issue #310 A).
+
+    Each relative import / require / dynamic import of a test file is resolved
+    against the test file folder with _resolve_js_relative_specifier (literal path,
+    emitted .js -> .ts source, suffix and index variants, never outside the plugin
+    root); the resolved file credits its own root-relative needle only. Credit is
+    additive: a budget stop (_COVERAGE_CONTENT_SCAN_CAP) only withholds credit, it
+    never hides a finding.
+    """
+    if not wanted:
+        return set()
+    root_resolved = plugin_root.resolve()
+    credited: set[str] = set()
+    total = 0
+    for tf in test_files:
+        if total >= _COVERAGE_CONTENT_SCAN_CAP or credited >= wanted:
+            break
+        try:
+            text = tf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        total += len(text)
+        for match in _JS_RELATIVE_SPECIFIER_RE.finditer(text):
+            resolved = _resolve_js_relative_specifier(tf.parent, match.group(1), root_resolved)
+            if resolved is None:
+                continue
+            needle = resolved.relative_to(root_resolved).with_suffix("").as_posix().lower()
+            if needle in wanted:
+                credited.add(needle)
+    return credited
+
+
 def _coverage_path_is_vendored(path: Path, root: Path) -> bool:
     """True if any segment of ``path`` (relative to ``root``) is a vendored /
     build / VCS directory that never holds the plugin's own test suite."""
@@ -7170,6 +7613,68 @@ def _coverage_drop_unshipped(paths: list[Path], root: Path) -> tuple[list[Path],
     return kept, len(paths) - len(kept)
 
 
+# Issue #310 D: folder names that hold a test suite and its support files.
+_COVERAGE_TEST_DIR_SEGMENTS: frozenset[str] = frozenset({"tests", "test", "__tests__"})
+
+
+def _coverage_is_hook_test_support(hook: Path, hooks_dir: Path) -> bool:
+    """True if ``hook`` sits under a tests/test/__tests__ folder of ``hooks_dir``."""
+    try:
+        parents = hook.relative_to(hooks_dir).parts[:-1]
+    except ValueError:
+        return False
+    return any(part.lower() in _COVERAGE_TEST_DIR_SEGMENTS for part in parents)
+
+
+def _coverage_referenced_hook_support(plugin_root: Path, hooks_dir: Path, hook_candidates: list[Path]) -> set[Path]:
+    """The hook test-support files something OUTSIDE the test suite references (issue #310 D guard).
+
+    Reference text: every file of the plugin that is not test code (not under a
+    tests/test/__tests__ folder anywhere, not matching a test glob), vendored/VCS trees
+    skipped: hooks.json, .claude-plugin/, scripts/, bin/, git-hooks/, docs included. A
+    support file is referenced when its path from its first test folder without suffix
+    (``tests/lib``) occurs in that text as a plain lowercase substring: wider than an
+    exact match on purpose, so any doubt keeps the file listed. Fails closed: an
+    unreadable source or a text beyond _COVERAGE_CONTENT_SCAN_CAP returns every support
+    file (all stay listed). Residual: a reference built at runtime (a computed path) is
+    not seen.
+    """
+    support = [h for h in hook_candidates if _coverage_is_hook_test_support(h, hooks_dir)]
+    if not support:
+        return set()
+    sources: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(plugin_root):
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _COVERAGE_SKIP_SEGMENTS and d.lower() not in _COVERAGE_TEST_DIR_SEGMENTS
+        )
+        for name in sorted(filenames):
+            if not any(fnmatch.fnmatchcase(name, g) for g in _COVERAGE_TEST_GLOBS):
+                sources.append(Path(dirpath) / name)
+    parts: list[str] = []
+    total = 0
+    for src in sources:
+        if not src.is_file():
+            continue
+        try:
+            text = src.read_text(encoding="utf-8", errors="ignore").lower()
+        except OSError:
+            return set(support)
+        total += len(text)
+        if total > _COVERAGE_CONTENT_SCAN_CAP:
+            return set(support)
+        parts.append(text)
+    ref_text = "\n".join(parts)
+    # The key starts at the FIRST test folder (hooks/sub/tests/x.ts -> "tests/x"), so a
+    # sibling import ("./tests/x") and a full path ("hooks/sub/tests/x") both match.
+    referenced: set[Path] = set()
+    for h in support:
+        rel_parts = h.relative_to(hooks_dir).with_suffix("").parts
+        first = next(i for i, p in enumerate(rel_parts) if p.lower() in _COVERAGE_TEST_DIR_SEGMENTS)
+        if "/".join(rel_parts[first:]).lower() in ref_text:
+            referenced.add(h)
+    return referenced
+
+
 def _coverage_enumerate_components(plugin_root: Path) -> list[tuple[str, str, str]]:
     """Testable components as (display-path, component ROOT, reference needle).
 
@@ -7203,6 +7708,7 @@ def _coverage_enumerate_components(plugin_root: Path) -> list[tuple[str, str, st
 
     hooks_dir = plugin_root / "hooks"
     if hooks_dir.is_dir():
+        hook_candidates: list[Path] = []
         for hook in sorted(hooks_dir.rglob("*")):
             if (
                 hook.is_file()
@@ -7213,10 +7719,19 @@ def _coverage_enumerate_components(plugin_root: Path) -> list[tuple[str, str, st
                 and not any(fnmatch.fnmatchcase(hook.name, g) for g in _COVERAGE_TEST_GLOBS)
                 and not _coverage_path_is_vendored(hook, plugin_root)
             ):
-                rel = hook.relative_to(plugin_root)
-                components.append(
-                    (str(rel), "hooks", rel.with_suffix("").as_posix().lower())
-                )
+                hook_candidates.append(hook)
+        # Issue #310 D: a file under a tests/test/__tests__ folder of hooks/ is test
+        # support (fixtures, mocks), not a runtime hook. Guard (a skip must never hide a
+        # runtime hook placed there): it stays a component when hooks.json, the manifest
+        # or a non-test hook file references it.
+        support_referenced = _coverage_referenced_hook_support(plugin_root, hooks_dir, hook_candidates)
+        for hook in hook_candidates:
+            if _coverage_is_hook_test_support(hook, hooks_dir) and hook not in support_referenced:
+                continue
+            rel = hook.relative_to(plugin_root)
+            components.append(
+                (str(rel), "hooks", rel.with_suffix("").as_posix().lower())
+            )
 
     skills_dir = plugin_root / "skills"
     if skills_dir.is_dir():
@@ -7390,6 +7905,11 @@ def _coverage_match_tokens(
         except OSError:
             continue
         total += len(text)
+        # Issue #310 E: also match paths spelled as joined quoted segments. Appended
+        # after the budget count, so the cap still measures the bytes actually read.
+        joined = _coverage_joined_segment_paths(text)
+        if joined:
+            text = text + "\n" + joined
         hit = {
             tok
             for tok in remaining
@@ -7655,6 +8175,10 @@ def check_test_coverage(plugin_root: Path, report: ValidationReport) -> None:
         test_files, tokens - by_name, path_tokens=path_tokens
     )
     matched |= by_name
+    # Issue #310 A: a test that imports `../hooks/switches/logic` refers to that hook
+    # without spelling its root-relative path; resolve relative imports and credit the
+    # file they name (path needles only, never a bare module stem).
+    matched |= _coverage_relative_import_tokens(plugin_root, test_files, set(path_tokens) - matched)
 
     if not scan_complete:
         # The budget ran out with components still unaccounted for. Naming them
@@ -7731,6 +8255,58 @@ def check_test_coverage(plugin_root: Path, report: ValidationReport) -> None:
         f"component(s) are not referenced by any test — no test names their path, "
         f"and none enumerates the directory they live in (the plugin ships a suite of "
         f"{len(test_files)} test file(s){excluded}, so its coverage looks thin): {listing}. "
+        "Advisory only — this WARNING does not block the publish."
+    )
+
+
+# RC-WINDOWS-CI-001 (issue #282, static part). Files whose presence says the plugin
+# runs on Windows. Diagnosing a failing Windows CI run needs the network and is out of
+# scope here; this only states that Windows behaviour is not exercised by any workflow.
+_WINDOWS_TARGET_SUFFIXES: frozenset[str] = frozenset({".ps1", ".psm1", ".cmd", ".bat", ".exe"})
+# A Windows GitHub runner on a non-comment line: a hosted label (windows-latest,
+# windows-2022, windows-11-arm, ...) anywhere (matrix lists included), or a bare
+# `windows` label on a runs-on line (self-hosted).
+_WINDOWS_RUNNER_RE = re.compile(
+    r"(?mi)^[^#\n]*\bwindows-(?:latest|\d{4}|11-arm)\b|^[^#\n]*\bruns-on:[^#\n]*\bwindows\b"
+)
+_WINDOWS_TARGET_WALK_CAP = 50_000
+
+
+def check_windows_ci_coverage(plugin_root: Path, report: ValidationReport) -> None:
+    """Advisory WARNING (NON-BLOCKING): a Windows-targeting plugin with no Windows CI runner (issue #282).
+
+    Windows targeting is read from shipped files only (.ps1/.psm1/.cmd/.bat/.exe,
+    vendored and VCS trees skipped). WARNING never changes the verdict or a --strict
+    outcome; it states a gap in what CI verifies, it does not claim the plugin is
+    broken on Windows. The walk stops after _WINDOWS_TARGET_WALK_CAP files (a miss
+    then only withholds this advisory).
+    """
+    evidence: list[str] = []
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(plugin_root):
+        dirnames[:] = [d for d in dirnames if d not in _COVERAGE_SKIP_SEGMENTS]
+        for name in filenames:
+            seen += 1
+            if Path(name).suffix.lower() in _WINDOWS_TARGET_SUFFIXES:
+                evidence.append((Path(dirpath) / name).relative_to(plugin_root).as_posix())
+        if seen >= _WINDOWS_TARGET_WALK_CAP or len(evidence) >= 3:
+            break
+    if not evidence:
+        return
+    workflows_dir = plugin_root / ".github" / "workflows"
+    if workflows_dir.is_dir():
+        for wf in sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]):
+            try:
+                text = wf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if _WINDOWS_RUNNER_RE.search(text):
+                return
+    shown = ", ".join(sorted(evidence)[:3])
+    report.warning(
+        f"[RC-WINDOWS-CI-001] Plugin targets Windows (ships {shown}) but no "
+        "GitHub workflow runs on a Windows runner: Windows behaviour is not verified by CI. Add a "
+        "windows-latest job (or matrix entry) that runs the test suite. "
         "Advisory only — this WARNING does not block the publish."
     )
 
@@ -7993,6 +8569,29 @@ def _params_with_notify_values(params: Any, plugin_root: Path) -> Any:
         return params
 
 
+# Issue #306: the canon publish.py imports gh_with_retry / git_with_retry from this
+# helper inside try/except ImportError, falling back to plain subprocess shims with no
+# retry. A missing helper therefore degrades every release silently (one stderr line).
+_NETWORK_RESILIENCE_REL = "scripts/cpv_network_resilience.py"
+# A real (non-comment) import statement at line start; a commented-out line starts with "#".
+_NETWORK_RESILIENCE_IMPORT_RE = re.compile(
+    r"^[ \t]*(?:from[ \t]+cpv_network_resilience[ \t]+import\b|import[ \t]+cpv_network_resilience\b)",
+    re.MULTILINE,
+)
+
+
+def _publish_imports_network_resilience(plugin_root: Path) -> bool:
+    """True when scripts/publish.py has a non-comment import of cpv_network_resilience (issue #306)."""
+    publish = plugin_root / "scripts" / "publish.py"
+    if not publish.is_file():
+        return False
+    try:
+        text = publish.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return bool(_NETWORK_RESILIENCE_IMPORT_RE.search(text))
+
+
 def validate_canonical_pipeline_drift(plugin_root: Path, report: ValidationReport) -> None:
     """Emit a WARNING for every canonical pipeline file that drifts from the
     latest CPV template.
@@ -8014,7 +8613,8 @@ def validate_canonical_pipeline_drift(plugin_root: Path, report: ValidationRepor
     Skipped silently when:
       - The file is missing (validate_pipeline_readiness already flags missing
         publish.py / cliff.toml / workflows; emitting a drift warning on top
-        would be noise).
+        would be noise). Exceptions: a ruff/bandit config .mega-linter.yml points
+        at, and the network helper publish.py imports (issue #306, MAJOR).
       - `generate_plugin_repo` cannot be imported (e.g. the plugin under test
         is on an old CPV checkout that lacks one of the gen_* helpers).
       - The plugin's manifest cannot be read (other validators already warn).
@@ -8154,6 +8754,26 @@ def validate_canonical_pipeline_drift(plugin_root: Path, report: ValidationRepor
                     f"points at it: the canonical lint/security rule set is not applied. "
                     f"Restore it with `/cpv-upgrade-plugin` (or "
                     f"`generate_plugin_repo.py --force-templates`).",
+                    file=rel_path,
+                )
+            # Issue #306: publish.py imports the network helper but it is absent, so
+            # its ImportError fallback runs every git push / gh release with no retry.
+            # MAJOR (main agent kept the triage severity). Skipped for remote-validation
+            # (triage decision 6, confirmed by the main agent after the Lane C batch 1
+            # round 2 check): that canon does not ship the helper, and the canon
+            # remote-validation publish.py itself imports it inside try/except
+            # ImportError with fallback shims, so the missing helper is benign by design
+            # there; flagging it would fail CPV on its own generator output.
+            if (
+                rel_path == _NETWORK_RESILIENCE_REL
+                and profile != "remote-validation"
+                and _publish_imports_network_resilience(plugin_root)
+            ):
+                report.major(
+                    "[RC-PUBLISH-NETWORK-HELPER-001] scripts/publish.py imports cpv_network_resilience "
+                    "but scripts/cpv_network_resilience.py is missing: its ImportError fallback runs "
+                    "git push and gh release with no retry, silently. Restore the helper with "
+                    "`/cpv-upgrade-plugin` (or `generate_plugin_repo.py --force-templates`).",
                     file=rel_path,
                 )
             continue
@@ -9503,7 +10123,8 @@ def _run_cache_audit_separate(plugin_root: Path, main_report_path: str | None, r
     audit (CA-01..CA-07, all WARNING since v2.102.0) runs as a SEPARATE step
     that writes its OWN report file. Only a one-line pointer lands in the main
     report — the cache findings never enter the main report's results, counts,
-    or VALID/INVALID verdict. The standalone ``cpv-cache-optimize`` audit/fix
+    or VALID/INVALID verdict (a failure to WRITE the cache report is a MAJOR
+    [RC-REPORT-OUTPUT-001], issue #315). The standalone ``cpv-cache-optimize`` audit/fix
     commands remain the way to act on these findings.
 
     Returns the one-line pointer string (also added to ``report`` as INFO so it
@@ -9531,7 +10152,6 @@ def _run_cache_audit_separate(plugin_root: Path, main_report_path: str | None, r
 
     if main_report_path:
         cache_path = _derive_cache_report_path(Path(main_report_path))
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
         # Write-only: capture the verbose render WITHOUT printing a second
         # compact summary (we only want a one-line pointer, not a full block).
         import io  # noqa: PLC0415
@@ -9547,8 +10167,28 @@ def _run_cache_audit_separate(plugin_root: Path, main_report_path: str | None, r
         # truncated/partial report on disk if the process is interrupted
         # mid-write, and a reader would then consume a corrupt cache report.
         tmp_cache_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
-        tmp_cache_path.write_text(buffer.getvalue())
-        os.replace(tmp_cache_path, cache_path)
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_cache_path.write_text(buffer.getvalue())
+            os.replace(tmp_cache_path, cache_path)
+        except OSError as exc:
+            # Issue #315: an unwritable report dir (PermissionError, ENOSPC, a file
+            # where a dir should be) raised out of _serial_phase as a traceback and
+            # no report at all. Fail CLOSED instead: remove the partial tmp, record a
+            # MAJOR (blocks the verdict; main() computes the exit code after this
+            # phase) and return no pointer, so no "see <path>" receipt is printed for
+            # a file that does not exist. The errno name only, never the path (a
+            # host path in the report would leak the local layout). Prefix shared
+            # with the main-report save fix (Batch 2) by contract.
+            import errno as _errno  # noqa: PLC0415
+
+            try:
+                tmp_cache_path.unlink(missing_ok=True)
+            except OSError:
+                pass  # best effort; the MAJOR below is the signal either way
+            reason = _errno.errorcode.get(exc.errno or 0, type(exc).__name__)
+            report.major(f"[RC-REPORT-OUTPUT-001] cache-audit report could not be written: {reason}")
+            return None
         if warning_count:
             pointer = f"Cache audit: {warning_count} WARNING(s) (CA-01..CA-07, non-blocking) — see {cache_path}"
         else:
@@ -9975,6 +10615,10 @@ def main() -> int:
         # blocks --strict). Universal: generic conventions, zero marketplace /
         # ai-maestro assumptions.
         ("check_test_coverage", check_test_coverage, ((), {})),
+        # issue #282 (static part) — NON-BLOCKING advisory: a plugin shipping Windows
+        # files (.ps1/.cmd/.bat/.exe) with no workflow on a Windows runner. WARNING-level
+        # (never changes the verdict / blocks --strict).
+        ("check_windows_ci_coverage", check_windows_ci_coverage, ((), {})),
         # CC v2.1.207 — NON-BLOCKING advisory: `pluginConfigs` in project-level
         # .claude/settings.json is no longer read (only user / --settings /
         # managed settings are). The values are silently ignored at runtime, so
@@ -10029,7 +10673,8 @@ def main() -> int:
 
     # Prompt-cache audit (CA-01..CA-07, all WARNING) — CALLED, not integrated.
     # Writes its OWN report and contributes only a one-line pointer to the main
-    # report; cache findings never affect the VALID/INVALID verdict. The
+    # report; cache findings never affect the VALID/INVALID verdict (an unwritable
+    # cache report is a MAJOR, issue #315: a failed output, not a cache finding). The
     # standalone `cpv-cache-optimize` audit/fix commands act on these findings.
     cache_pointer = _serial_phase("cache_audit", _run_cache_audit_separate, plugin_root, args.report, report)
 

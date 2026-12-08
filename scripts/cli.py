@@ -55,9 +55,12 @@ def _no_bytecode_cache() -> None:
 def validate_plugin() -> None:
     """Main plugin validator (orchestrates all 17 sub-validators)."""
     _no_bytecode_cache()
-    from validate_plugin import main
+    # TRDD-IZ4GB2KF: go through _run_cli(), the process entry point that arms the
+    # #190 wall-clock watchdog. main() no longer arms (it is called in-process by
+    # tests and the launcher), so calling main() here ran cpv-validate unbounded.
+    from validate_plugin import _run_cli
 
-    sys.exit(main())
+    sys.exit(_run_cli())
 
 
 def validate_skill() -> None:
