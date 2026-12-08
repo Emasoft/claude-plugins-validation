@@ -233,7 +233,7 @@ def hook_is_exec_form(hook: object) -> bool:
     return isinstance(args, list) and bool(args)
 
 
-_PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
+_PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"  # ubs:ignore[py.security.hardcoded-secrets] -- FP: literal is the CLAUDE_PLUGIN_ROOT placeholder text, not a credential
 
 
 def unquoted_plugin_root_in_shell(command: object) -> bool:

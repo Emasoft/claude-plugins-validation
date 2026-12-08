@@ -389,6 +389,7 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
             # Declared sizes: zipfile stops each member at its declared size (a lying header gets a CRC
             # error, not more bytes), so the declared total bounds what extractall writes.
             _check_members([(info.filename, info.file_size) for info in zf.infolist()])
+            # ubs:ignore[py.security.archive-extraction] -- FP: names checked above, member count, size and collisions checked before extraction
             zf.extractall(dest)
     else:
         with tarfile.open(src) as tf:
