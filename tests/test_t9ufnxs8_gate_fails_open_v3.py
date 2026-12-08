@@ -2,9 +2,9 @@
 """TRDD-T9UFNXS8: MOD-CAP-GATE-FAILS-OPEN under the owner decision of 2026-12-07 (verbatim answer
 "V3: refusing handlers (Recommended)"). A hook on one of Claude Code's 134 native gating events is a
 MAJOR only when it can refuse (it returns the refusal object of its event) and has no `.catch` chained on
-its on(...) call; a handler that only passes next() through stays at its older level; command.run and
-classic.* refusals are never counted. Every rule is tested two-sided, on the fixtures under
-tests/fixtures/t9ufnxs8_gate_v3/ and on short inline modules."""
+its on(...) call; a handler that only passes next() through stays at its older level; command.run is
+never counted; classic.* refusals count (coordinator decision 2026-12-08). Every rule is tested
+two-sided, on the fixtures under tests/fixtures/t9ufnxs8_gate_v3/ and on short inline modules."""
 
 from __future__ import annotations
 
@@ -76,12 +76,14 @@ def test_gating_events_are_the_134_native_events_of_the_parity_fixture() -> None
     assert {"tool.call", "tool.check", "plugin.register", "session.compact", "telemetry.log"} <= GATING_EVENTS
 
 
-def test_refusal_spec_excludes_command_run_classic_and_non_gating() -> None:
+def test_refusal_spec_excludes_command_run_and_non_gating() -> None:
     assert refusal_spec("command.run") is None
-    assert refusal_spec("classic.PreToolUse") is None
     assert refusal_spec("session.start") is None
     assert refusal_spec("tool.check") == {"decision": ("deny", "ask")}
     assert refusal_spec("fs.read") == {"deny": None}
+    # Coordinator decision 2026-12-08 under V3: a refusing classic handler is a refusing handler.
+    assert refusal_spec("classic.PreToolUse") == {"deny": None, "ask": None}
+    assert refusal_spec("classic.Stop") == {"block": None, "preventContinuation": (True,)}
 
 
 # -- the six owner-named cases, on fixtures ---------------------------------------------------------
@@ -111,10 +113,13 @@ def test_command_run_handler_is_never_counted() -> None:
     assert "refuses" not in inventory(findings)
 
 
-def test_classic_pretooluse_deny_without_catch_stays_at_its_current_level() -> None:
-    """classic.* refusals are the "V3 + classic" variant the owner did not choose (2026-12-07): out of
-    scope pending an owner decision, so a classic deny or block hook keeps its current level (nothing)."""
-    assert gate(scan_fixture("classic_pretooluse_deny.js")) == []
+def test_classic_refusals_without_catch_are_major() -> None:
+    """Coordinator decision 2026-12-08 under V3 "refusing handlers": a classic PreToolUse deny and a
+    classic Stop block are refusing handlers, so with no .catch they are MAJOR like the new-API ones."""
+    majors = gate_majors(scan_fixture("classic_pretooluse_deny.js"))
+    assert [f.line for f in majors] == [5, 9]
+    assert "{ deny } at line 6" in majors[0].message
+    assert "{ block } at line 9" in majors[1].message
 
 
 def test_non_gating_event_returning_deny_is_nothing() -> None:

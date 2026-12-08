@@ -1175,8 +1175,17 @@ def validate_mod_capabilities(module_path: Path, plugin_root: Path, report: Hook
     MOD-CAP-ENV-SET-LOADER stays MAJOR by owner decision (held-out accepted modules: 6 PATH writes
     in 5 modules, all genuine uses of the capability). MOD-CAP-ASUSER-SUBMIT is a WARNING by owner
     decision 2026-11-28, because MAJOR would fail 335 of 7418 accepted modules (445 asUser submits).
-    MOD-CAP-GATE-FAILS-OPEN is a WARNING because the held-out sweep found it in 1556 of 7418
-    accepted modules, which MAJOR would fail.
+    MOD-CAP-GATE-FAILS-OPEN follows the owner decision of 2026-12-07 (TRDD-T9UFNXS8, verbatim answer "V3:
+    refusing handlers (Recommended)"): MAJOR when a hook on one of the 134 native gating events can refuse
+    (it returns its event's refusal object) and has no `.catch` chained on its on(...) call, with the hook
+    followed into the plugin's own files (an imported handler, a handler bound inside register, a returned
+    call, the registrar handed to another function, re-exports, CommonJS `exports.register`); classic.*
+    refusals count (coordinator decision 2026-12-08) and a pattern event ("*", "tool.*", "!X") is graded
+    over the events it selects. WARNING when such a hook could not be read to the end, when a hook whose
+    event name is not a literal has a refusing or unread handler, or when a handler that cannot refuse
+    keeps the older shape (an inline tool.call, tool.check or plugin.register handler that awaits with no
+    catch; the held-out sweep found that shape in 1556 of 7418 accepted modules, which MAJOR would fail).
+    Each finding's severity is set in cpv_mod_capabilities and passed through here.
     """
     file = str(module_path)
     for cap in scan_mod_capabilities(module_path, plugin_root):
