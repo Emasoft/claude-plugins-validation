@@ -4774,7 +4774,9 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
     # gitignored file never ships, so an install command inside one is not an
     # autonomous surface. Local filter for the same reason as the symlink
     # scan — direct callers (tests) have no module-global `_gi`.
-    gi = _gi or GitignoreFilter(plugin_root)
+    # TRDD-AQDK6633 WHY tracked_safe + dedicated filter: scan evasion, `git add payload` + `.gitignore payload` ships the file but a
+    # pattern-only walk skips it. The module-global `_gi` is built pattern-only in main(), so it must NOT be reused here.
+    gi = GitignoreFilter(plugin_root, tracked_safe=True)
     for dirpath, dirnames, filenames in os.walk(plugin_root):
         dirnames[:] = [
             d

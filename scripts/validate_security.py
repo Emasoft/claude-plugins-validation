@@ -6425,7 +6425,8 @@ def check_permission_escalation(plugin_path: Path, report: ValidationReport) -> 
 def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
     """Check for presence of dangerous files in the plugin. Returns count found."""
     issues_found = 0
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6441,7 +6442,8 @@ def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
 def check_script_permissions(plugin_path: Path, report: ValidationReport) -> int:
     """Check script files for proper permissions. Returns count of issues found."""
     issues_found = 0
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6737,7 +6739,8 @@ def _collect_files_for_scan(plugin_path: Path) -> list[Path]:
     them. Centralising the walk lets us pre-count the file set for the
     parallel-vs-serial threshold decision.
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     files: list[Path] = []
     for root, _dirs, filenames in gi.walk(plugin_path):
         for filename in filenames:
@@ -7104,7 +7107,8 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
     """
     stats = {"files_scanned": 0, "files_skipped": 0, "secret_issues": 0}
 
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     # Deduplicate — glob patterns can overlap with literal filenames
     # (e.g. ".idea/*.xml" matches ".idea/workspace.xml").
     seen: set[Path] = set()
@@ -7992,7 +7996,8 @@ def _iter_scannable_files(plugin_path: Path):
     already validates these files; the security scanner re-emitting on
     them is duplicate noise.
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
             file_path = Path(root) / filename
@@ -8433,7 +8438,8 @@ def check_phase1_mcp_rules(plugin_path: Path, report: ValidationReport) -> int:
     # `/private` symlink prefix). Compute the relative path against
     # `gi.root`, NOT `plugin_path` — using `plugin_path` here would raise
     # ValueError on every file and silently skip the whole scan.
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for mcp_path in gi.rglob(".mcp.json"):
         rel_path = str(mcp_path.relative_to(gi.root))
         if _is_vendored_dep_path(rel_path):
@@ -9485,7 +9491,8 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     # unresolved `plugin_path`). Compute relatives against `gi.root`, NOT
     # `plugin_path`, or every `relative_to` raises ValueError and the
     # whole RC-30/RC-33 scan silently skips.
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for manifest_path in list(gi.rglob("package.json")) + list(gi.rglob("requirements*.txt")):
         rel_parts = manifest_path.relative_to(gi.root).parts
         if any(part in _VENDORED_DEP_DIR_PARTS for part in rel_parts):

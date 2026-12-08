@@ -1080,7 +1080,8 @@ def iter_python_files(root: Path) -> Iterable[Path]:
     """
     from gitignore_filter import GitignoreFilter  # local — keeps cold path cheap
 
-    gi = GitignoreFilter(root)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = GitignoreFilter(root, tracked_safe=True)
     skip_dirs = {
         "node_modules",
         ".venv",

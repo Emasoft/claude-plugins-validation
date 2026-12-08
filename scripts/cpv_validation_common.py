@@ -6185,11 +6185,16 @@ def _is_path_gitignored_fallback(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
-def get_gitignore_filter(plugin_root: Path):  # noqa: ANN201
+def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False):  # noqa: ANN201
     """Create a GitignoreFilter for the given plugin root.
 
     Returns a GitignoreFilter instance that respects .gitignore patterns.
     All validators should use this instead of hardcoded skip lists.
+
+    ``tracked_safe=True`` (TRDD-AQDK6633) is the opt-in mode for SECURITY
+    scanners: a path git tracks is never reported ignored or pruned, because
+    ``.gitignore`` does not untrack a file and a tracked-but-gitignored payload
+    still ships. Default False keeps the pattern-only behaviour unchanged.
 
     Usage:
         gi = get_gitignore_filter(plugin_root)
@@ -6200,7 +6205,7 @@ def get_gitignore_filter(plugin_root: Path):  # noqa: ANN201
     """
     from gitignore_filter import GitignoreFilter
 
-    return GitignoreFilter(plugin_root)
+    return GitignoreFilter(plugin_root, tracked_safe=tracked_safe)
 
 
 def get_skip_dirs_with_gitignore(root_path: Path, additional_skip: set[str] | None = None) -> set[str]:
