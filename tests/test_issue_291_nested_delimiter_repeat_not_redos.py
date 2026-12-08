@@ -81,6 +81,74 @@ def test_catastrophic_shapes_still_fire(src: str) -> None:
     assert _redos_hits(src), f"must still fire REGEX_DOS: {src}"
 
 
+def _pattern2_hits(content: str, line: int | None = None) -> list[dict]:
+    """Actionable REGEX_DOS findings of catalog pattern 2 (the shape the #291 clear judges)."""
+    return [
+        f
+        for f in _redos_hits(content)
+        if tsctx._REGEX_DOS_REPEAT_GROUP_RE.fullmatch(f.get("match", "")) and (line is None or f.get("line") == line)
+    ]
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        r"const A = /^v\d+(?:\.\d+)*(?:-[a-z]+)*$/;",
+        r"const A = /^[a-z]+(?:-[a-z]+)*(?:\.\d+)*$/;",
+        r"const S = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+)?$/;",
+        r"const A = /macos(?:[-_][a-z]+(?:-[a-z]+)*)?(?:\.\d+)?/;",
+    ],
+)
+def test_adjacent_groups_with_disjoint_delimiters_are_not_redos(src: str) -> None:
+    """Issue #264(a) benign side: adjacent repeat groups whose delimiters no earlier group can match stay clear."""
+    assert not _redos_hits(src), f"must not fire REGEX_DOS: {_redos_hits(src)!r}"
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        r"const E = /^(-[a-z]+)*(-[a-z]+)*(-[a-z]+)*(-[a-z]+)*(-[a-z]+)*x/;",
+        r"const E = /^(-[a-z]+)*(-[a-z]+)*$/;",
+        r"const E = /^(-[a-z]+)*(\.\d+)*(-[a-z]+)*(\.\d+)*(-[a-z]+)*x/;",
+        r"const E = /^(-[a-z]+)*(-[a-z]{1,3})*x/;",
+        r"const E = /^(-[a-z.]+)*(\.[a-z]+)*$/;",
+        r"const E = /^(-[a-z]+)*-?(-[a-z]+)*$/;",
+        r"const E = /^(?:x(-[a-z]+)*)?(-[a-z]+)*$/;",
+        r"const E = /^(-[a-z]+)*'?'?(-[a-z]+)*$/;",
+        r"const E = /^(-[a-z]+)*x{99999999999}(-[a-z]+)*$/;",
+    ],
+)
+def test_adjacent_overlapping_repeat_groups_fire(src: str) -> None:
+    """Issue #264(a) FN: adjacent repeat groups an earlier group can also match are polynomial (n^k), so they fire."""
+    assert _pattern2_hits(src), f"must fire REGEX_DOS: {src}"
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        'const P = "^(-[a-z]+)*" +\n  "(-[a-z]+)*$";\n',
+        'const P = "^(-[a-z]+)*"\n  + "(-[a-z]+)*$";\n',
+    ],
+)
+def test_concatenated_line_repeat_group_fires(src: str) -> None:
+    """Issue #264(a) FN: a line continued by ``+`` (its own end or the next line start) may join an adjacent group."""
+    assert _pattern2_hits(src, line=1), f"line 1 must fire REGEX_DOS: {src!r}"
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        'const E = new RegExp("(" +\n  "(-[a-z]+)*" +\n  ")*$");\n',
+        'const E = new RegExp("(" +\n  "(-[a-z]+)*)*$");\n',
+        'const E = new RegExp("("\n  + "(-[a-z]+)*"\n  + ")*$");\n',
+        "const E = new RegExp(`(\n(-[a-z]+)*\n)*$`);\n",
+    ],
+)
+def test_multiline_fragment_repeat_group_fires(src: str) -> None:
+    """Issue #264(a) FN: a repeat group on one line of a multi-line regex can be repeated on another line, so it fires."""
+    assert _pattern2_hits(src, line=2), f"line 2 must fire REGEX_DOS: {src!r}"
+
+
 def test_pat2_copy_matches_catalog() -> None:
     """The classifier's copy of catalog REGEX_DOS pattern 2 equals the catalog string."""
     rules = json.loads((REPO / "scripts" / "rules" / "skillaudit_patterns.json").read_text(encoding="utf-8"))["rules"]
