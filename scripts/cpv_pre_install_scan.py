@@ -57,6 +57,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -342,6 +343,40 @@ def _curl_download(url: str, sandbox: Path) -> Path:
     return dest
 
 
+# TRDD-M08JWSBM: caps for an untrusted archive, checked on its member list before anything is written. A
+# zip or tar bomb (a tiny file that expands to gigabytes, or to millions of entries) would fill the disk or
+# hang the scan. 2 GiB and 100,000 entries are far above any real plugin and far below a bomb. The tests
+# lower both through the module attributes.
+_MAX_ARCHIVE_BYTES = 2 * 1024**3
+_MAX_ARCHIVE_ENTRIES = 100_000
+
+
+def _member_key(name: str) -> str:
+    """Where a member lands on a case-insensitive, normalizing filesystem (APFS, NTFS): ./pkg/A.txt and
+    pkg/a.txt are the same file there."""
+    return unicodedata.normalize("NFC", posixpath.normpath(name.replace("\\", "/"))).casefold()
+
+
+def _check_members(members: list[tuple[str, int]]) -> None:
+    """Refuse an archive past the entry or size cap, or with two members that land on one path. Measured on
+    2026-12-08 (TRDD-M08JWSBM): on a case-insensitive filesystem pkg/A.txt and pkg/a.txt, or one name
+    twice, left a single file holding the second member, so a benign first copy could hide what is
+    scanned or installed."""
+    if len(members) > _MAX_ARCHIVE_ENTRIES:
+        raise RuntimeError(f"archive has {len(members)} entries, more than the limit of {_MAX_ARCHIVE_ENTRIES}")
+    total = sum(size for _, size in members)
+    if total > _MAX_ARCHIVE_BYTES:
+        raise RuntimeError(
+            f"archive expands to {total} bytes uncompressed, more than the limit of {_MAX_ARCHIVE_BYTES}"
+        )
+    seen: dict[str, str] = {}
+    for name, _size in members:
+        key = _member_key(name)
+        if key in seen:
+            raise RuntimeError(f"archive has colliding member names: {seen[key]!r} and {name!r}")
+        seen[key] = name
+
+
 def _extract_archive(src: Path, sandbox: Path) -> Path:
     dest = sandbox / "target"
     dest.mkdir()
@@ -351,6 +386,9 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
             for name in zf.namelist():
                 if name.startswith("/") or ".." in Path(name).parts:
                     raise RuntimeError(f"archive contains unsafe path: {name!r}")
+            # Declared sizes: zipfile stops each member at its declared size (a lying header gets a CRC
+            # error, not more bytes), so the declared total bounds what extractall writes.
+            _check_members([(info.filename, info.file_size) for info in zf.infolist()])
             zf.extractall(dest)
     else:
         with tarfile.open(src) as tf:
@@ -360,6 +398,7 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
             for member in tf.getmembers():
                 if member.name.startswith("/") or ".." in Path(member.name).parts:
                     raise RuntimeError(f"archive contains unsafe path: {member.name!r}")
+            _check_members([(m.name, m.size if m.isfile() else 0) for m in tf.getmembers()])
             # filter="data" (Python 3.12+, which this project requires) is the
             # authoritative guard: it rejects absolute/traversing linknames,
             # special files, and out-of-tree extraction that the name-only loop

@@ -1189,6 +1189,12 @@ def validate_mod_capabilities(module_path: Path, plugin_root: Path, report: Hook
     refuse keeps the older shape (an inline tool.call, tool.check or plugin.register handler that awaits
     with no catch; the held-out sweep found that shape in 1556 of 7418 accepted modules, which MAJOR would
     fail).
+    MOD-CAP-AUTO-APPROVE is a WARNING (TRDD-S569LCDM, the grade the card asks): a hook on tool.check,
+    classic.PreToolUse or classic.PermissionRequest (or a pattern that selects one) that returns a literal
+    approval, so tool calls run before the user is asked. MOD-CAP-ENV-SECRET-READ is a WARNING
+    (TRDD-4YCOIQWU step 2, the grade the card asks): a credential-like variable read with $.env.get in a mod
+    whose files also call $.http.fetch. The other powers of TRDD-S569LCDM (engine.create, $.session.authorize,
+    plugin.register refusals, a fetch URL or fs.write path that is not a literal) are named in the INFO.
     Each finding's severity is set in cpv_mod_capabilities and passed through here.
     """
     file = str(module_path)

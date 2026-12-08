@@ -69,6 +69,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,6 +94,7 @@ RULE_GATE_OPEN = "MOD-CAP-GATE-FAILS-OPEN"
 RULE_ASUSER = "MOD-CAP-ASUSER-SUBMIT"
 RULE_SCAN_INCOMPLETE = "MOD-CAP-SCAN-INCOMPLETE"
 RULE_AUTO_APPROVE = "MOD-CAP-AUTO-APPROVE"
+RULE_ENV_CRED_READ = "MOD-CAP-ENV-SECRET-READ"
 
 # Same 2 MiB bound validate_hook applies before it reads a hooks module.
 MAX_MODULE_BYTES = 2 * 1024 * 1024
@@ -177,7 +179,28 @@ _CANNOT_REFUSE = frozenset({"command.run"})
 _WARNING_EVENTS = frozenset({"tool.call", "tool.check", "plugin.register"})
 # TRDD-S569LCDM (M4): a literal allow from tool.check (MOD-CAP-AUTO-APPROVE), and the hooks that rewrite what
 # Claude reads (doc admin, Review what a mod can do; the card lists them), named in the INFO inventory.
-_ALLOW_SPEC: RefusalSpec = {"decision": ("allow",)}
+# Round 6: what approves a call before the user is asked, by event. tool.check: { decision: "allow" }.
+# classic.PreToolUse: { allow: true } (PreToolUseDecision, types index.d.ts:11219) and the settings-hook JSON
+# form { permissionDecision: "allow" } some mods copy. classic.PermissionRequest: { decision: { behavior:
+# "allow" } } (PermissionRequestDecision, index.d.ts:9964).
+_APPROVALS: dict[str, RefusalSpec] = {
+    "tool.check": {"decision": ("allow",)},
+    "classic.PreToolUse": {"allow": (True,), "permissionDecision": ("allow",)},
+    "classic.PermissionRequest": {"decision": ({"behavior": ("allow",)},)},
+}
+# TRDD-4YCOIQWU (S2, step 2): a credential-like variable name (a whole word TOKEN, SECRET, PASSWORD, ... or an
+# API, access or private key). AUTH only as a whole word, so GIT_AUTHOR_NAME is not one.
+_SECRET_ENV_RE = re.compile(
+    r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|AUTH)(?:_|$)|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY",
+    re.IGNORECASE,
+)
+
+
+def _approval_spec(event: str) -> RefusalSpec | None:
+    """The approval fields a hook on event, or on a pattern, can return; None when it covers no approving
+    event (TRDD-S569LCDM, MOD-CAP-AUTO-APPROVE); for a pattern, the union over the events it selects, as
+    refusal_spec does."""
+    return _union_spec(_APPROVALS[e] for e in sorted(gating_events(event)) if e in _APPROVALS)
 _REWRITE_EVENTS = frozenset({"session.append", "prompt.compose", "prompt.section", "prompt.attachment", "tool.describe"})
 _REWRITE_LABELS = frozenset({"ui.render{component=AskUserQuestion}"})
 # Calls never followed as `return f(...)`: next() is the host, the rest are language words or JS globals.
@@ -521,6 +544,10 @@ class _ModScan:
         self.hosts: list[str] = []
         self.undecided: list[str] = []
         self.flagged: list[Finding] = []
+        # TRDD-S569LCDM (M4) powers named in the INFO, and TRDD-4YCOIQWU credential reads (name, location,
+        # line in the hooks module or None), gathered on the hooks module (sink) and judged in finish().
+        self.powers: set[str] = set()
+        self.secret_reads: list[tuple[str, str, int | None]] = []
         # Sibling files (TRDD-T9UFNXS8): the real path, how it is shown, how many imports away from the hooks
         # module it is, and the hooks module's own scan (sink), where every finding and note of this file lands,
         # so the report stays one INFO plus findings on the hooks module.
@@ -646,6 +673,15 @@ class _ModScan:
         if args is None:
             self.note(f"`{label}` call at line {tk.line} has unmatched brackets")
             return
+        # TRDD-S569LCDM (M4, round 6) and TRDD-4YCOIQWU (S2, step 2): powers and credential reads.
+        if name == "$.session.authorize":
+            self.sink.powers.add(f"asks for the session credential handle ($.session.authorize at {self.loc(tk.line)})")
+        elif name == "$.fs.write" and (not args or self.literal(args[0]) is None):
+            self.sink.powers.add(f"writes a file at a path it does not name ($.fs.write at {self.loc(tk.line)})")
+        elif name == "$.env.get" and args:
+            secret = self.literal(args[0])
+            if secret is not None and _SECRET_ENV_RE.search(secret):
+                self.sink.secret_reads.append((secret, self.loc(tk.line), tk.line if self.sink is self else None))
         if name == "$.env.set":
             self.check_env_set(tk.line, args)
         elif name == "$.prompt.submit":
@@ -710,6 +746,24 @@ class _ModScan:
         if not (self.is_p(i - 1, "(") or self.is_p(i - 1, ",")) or not (self.is_p(i + 1, ")") or self.is_p(i + 1, ",")):
             return None
         o = self.body_scanner().enclosing_opener(i)
+        # Round 6: `function boot($)` (any brace style) and a method `boot($) {` declare a parameter; they pass
+        # nothing. A `{` counts only on the same line as the `)` (a call followed by a block on the next line
+        # is still a call) and not after `extends mixin($)`, which is a call. An arrow `async ($) =>` needs no
+        # case of its own: `async` is never followed (_NOT_FOLLOWED_CALLS), and any other arrow has no name
+        # before its `(` (mutation D4, round 6, survived for that reason, so the branch was removed).
+        # Known limit: a TypeScript method with a return type, `boot($): T {`, is still read as a call
+        # (a `:` after `)` is also the ternary `f($) : g`), which only adds an INFO note.
+        close = self.match.get(o) if o is not None else None
+        if o is not None and (
+            self.is_id(o - 2, "function")
+            or (
+                close is not None
+                and not self.is_id(o - 2, "extends")
+                and self.is_p(close + 1, "{")
+                and self.t[close + 1].line == self.t[close].line
+            )
+        ):
+            return None
         if o is None or not self.is_p(o, "(") or not self.is_id(o - 1):
             return None
         callee = self.t[o - 1].value
@@ -806,6 +860,7 @@ class _ModScan:
                 host = None
         if host is None:
             self.note(f"`$.http.fetch` URL at line {line} has no literal host")
+            self.sink.powers.add(f"fetches a URL it does not name ($.http.fetch at {self.loc(line)})")
         elif host not in self.hosts:
             self.hosts.append(host)
 
@@ -849,6 +904,9 @@ class _ModScan:
                 self.check_unknown_event(tk.line, args, self.is_p(close + 1, ".") and self.is_id(close + 2, "catch"))
                 continue
             self.events.add(event)
+            if event == "engine.create":
+                # TRDD-S569LCDM (M4, round 6): engine.create builds the `$` every mod beneath receives.
+                self.sink.powers.add(f"rewrites the mod API of the mods beneath (engine.create at {self.loc(tk.line)})")
             label = self.matcher_label(event, args, tk.line) if len(args) >= 3 else None
             if label is None:
                 self.plain_events.add(event)
@@ -892,12 +950,30 @@ class _ModScan:
         return event + "{" + ",".join(parts) + "}"
 
     def check_auto_approve(self, line: int, event: str, args: list[tuple[int, int]], at: int, where: str) -> None:
-        """TRDD-S569LCDM (M4): a tool.check hook (or a pattern that selects tool.check) that returns a literal
-        { decision: "allow" } approves tool calls before the user is asked (doc mods-overview, What a mod can
+        """TRDD-S569LCDM (M4): a hook on an approving event (tool.check, classic.PreToolUse,
+        classic.PermissionRequest; or a pattern that selects one) that returns a literal approval (_APPROVALS:
+        { decision: "allow" }, { allow: true }, { decision: { behavior: "allow" } }) approves tool calls
+        before the user is asked (doc mods-overview, What a mod can
         reach: act without asking). WARNING, as the card asks: the power is legitimate for some mods, but a
         reviewer must see it. Only a positively found literal allow counts; a decision held in a value the
         scan cannot read adds nothing here (the gate rule already reports what it could not read)."""
-        allow, _unread = self.handler_refusal(line, event, args[-1], _ALLOW_SPEC)
+        spec = _approval_spec(event)
+        if spec is None:
+            return
+        # The notes of this read answer a different question than the gate read of the same handler (round 6:
+        # gitignore-check got a bare "could not decide" next to its { deny } MAJOR), so they say which.
+        before = len(self.sink.undecided)
+        # The export-lookup budget (_MAX_LINK_STEPS) is shared by the whole hooks module and this read runs
+        # before the gate read of the same hook: measured in round 6, with the limit at 3 a handler re-exported
+        # twice fell from MAJOR to the unread WARNING because this read spent the steps. The budget is a
+        # runaway guard, so this read gets its own allowance and gives the steps back: the gate grade is
+        # never lowered by it, and the work of one hook is at most twice the limit.
+        steps = self.linker.steps
+        allow, _unread = self.handler_refusal(line, event, args[-1], spec)
+        self.linker.steps = steps
+        self.sink.undecided[before:] = [
+            f"whether it approves without asking: {t}" for t in self.sink.undecided[before:]
+        ]
         if allow is None:
             return
         self.sink.flagged.append(
@@ -911,6 +987,30 @@ class _ModScan:
             )
         )
 
+    def finish(self) -> None:
+        """Judgements that need the whole module read. TRDD-4YCOIQWU (S2, step 2): MOD-CAP-ENV-SECRET-READ, a
+        WARNING when a credential-like variable read with $.env.get sits in a module whose files also call
+        $.http.fetch: the mod can send the credential out. The card puts this replacement rule first; the
+        security catalog keeps its own finding and no exemption is added here. A credential read with no
+        fetch is named in the INFO powers, never silent."""
+        fetches = any(
+            c.startswith("$.http.fetch") for s in self.linker.scans.values() if isinstance(s, _ModScan) for c in s.calls
+        )
+        for name, where, line in self.secret_reads:
+            if fetches:
+                self.flagged.append(
+                    Finding(
+                        "warning",
+                        RULE_ENV_CRED_READ,
+                        f"`$.env.get` reads the credential-like variable {name} ({where}) in a mod that also "
+                        "calls `$.http.fetch`: it can send the credential out; say why in its README so the "
+                        "user can review it",
+                        line,
+                    )
+                )
+            else:
+                self.powers.add(f"reads the credential-like variable {name} ($.env.get at {where})")
+
     def check_gate(
         self, line: int, event: str, args: list[tuple[int, int]], chained_catch: bool, anchor: int | None = None
     ) -> None:
@@ -920,7 +1020,7 @@ class _ModScan:
         # registrar left that module (anchor); its own file and line are in the message (TRDD-T9UFNXS8).
         at = line if anchor is None else anchor
         where = self.loc(line)
-        if "tool.check" in gating_events(event):
+        if _approval_spec(event):
             self.check_auto_approve(line, event, args, at, where)
         # Owner decision 2026-12-07 (TRDD-T9UFNXS8, verbatim answer "V3: refusing handlers (Recommended)"):
         # a hook on a native gating event that throws or times out before next() is skipped, so the call
@@ -932,6 +1032,9 @@ class _ModScan:
         spec = refusal_spec(event)
         if spec is not None:
             refusal, unread = self.handler_refusal(line, event, args[-1], spec)
+            if refusal is not None and event == "plugin.register":
+                # TRDD-S569LCDM (M4, round 6): a plugin.register refusal keeps other plugins from loading.
+                self.sink.powers.add(f"refuses other plugins (plugin.register hook at {where})")
             if refusal is not None:
                 if not chained_catch:
                     self.flag(
@@ -2131,6 +2234,10 @@ class _ModScan:
         rewrites = sorted(h for h in shown_hooks if h.split("{", 1)[0] in _REWRITE_EVENTS or h in _REWRITE_LABELS)
         if rewrites:
             message += "; rewrites what Claude reads: " + ", ".join(rewrites)
+        # TRDD-S569LCDM (M4, round 6): the other powers the card lists, named so a reviewer sees them (INFO;
+        # the card gives them no grade of their own, so they are listed, never silent).
+        if self.powers:
+            message += "; powers: " + ", ".join(sorted(self.powers))
         if self.undecided:
             listed = self.undecided[:_MAX_UNDECIDED_LISTED]
             extra = len(self.undecided) - len(listed)
@@ -2170,4 +2277,5 @@ def scan_mod_capabilities(module_path: Path, plugin_root: Path) -> list[Finding]
     linker.scans[real] = scan
     linker.read_bytes = len(source.encode("utf-8"))
     scan.run()
+    scan.finish()
     return [scan.inventory(shown), *sorted(scan.flagged, key=lambda f: f.line or 0)]
