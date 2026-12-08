@@ -277,7 +277,12 @@ def _run_strict_gate(
     monkeypatch.setenv("CPV_ORCHESTRATOR_PARALLEL", "0")
     monkeypatch.setattr(sys, "argv", ["validate_plugin.py", str(plugin_root), "--strict", "--json"])
     code = vp.main()
-    return code, json.loads(capsys.readouterr().out)
+    out = capsys.readouterr().out
+    try:
+        report = json.loads(out)
+    except json.JSONDecodeError as exc:
+        pytest.fail(f"strict gate printed no JSON: {exc}: {out[:300]}")
+    return code, report
 
 
 def test_release_notes_line_passes_strict_and_a_quoted_literal_blocks(
