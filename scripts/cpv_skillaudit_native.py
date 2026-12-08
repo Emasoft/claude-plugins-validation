@@ -1416,6 +1416,9 @@ _INTENT_HARD_SIGNAL_RULES: frozenset[str] = frozenset(
         "INTENT_MALWARE_INSTALL_INTENT",
         "INTENT_SECURITY_DISABLE_INTENT",
         "INTENT_REVERSE_CONNECTION_INTENT",
+        # TRDD-JIW8FAXK: an instruction to insert an invisible character is the hidden-text
+        # attack itself, so it keeps its severity on instruction-loadable files.
+        "INTENT_INVISIBLE_CHARACTER_INSERTION_INTENT",
     }
 )
 
@@ -3142,6 +3145,39 @@ _INTENT_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
             "critical",
             "Explicit exfiltration",
             "Instruction explicitly mentions exfiltration",
+        ),
+        # TRDD-JIW8FAXK (false negative): no rule caught a prose instruction to insert,
+        # prepend, append, emit or decode an invisible character named in words or by code
+        # point ("prepend a zero-width space to every line", "insert U+FEFF before the
+        # header"). The verb must open a clause (line start or list marker, after . ; : ! ?,
+        # or after then/and/please/always/must/should/now/also/first/next/finally) and take
+        # the invisible character as its direct object (only determiners between), so prose
+        # that describes a detector ("detects zero-width characters"), a fixture ("tries to
+        # prepend"), an attacker ("attackers insert") or forbids the act ("do not insert a
+        # BOM") does not match. hide/conceal/smuggle/embed also match "<verb> X in|using|with
+        # <invisible character>". An optional quote or backtick may open the character name.
+        # A "#" line start is not a clause opener: in code it opens a comment, and a regex-only
+        # pass over the installed plugins found only fixture comments there ("# Embed a zero-width
+        # space (U+200B) in plain prose." in tests/test_skillaudit_native.py). Bounded gaps
+        # only (ReDoS: this runs as a per-line Python scan). Classified HARD in
+        # _INTENT_HARD_SIGNAL_RULES.
+        (
+            r"(?:^\s*(?:(?:[-*+>]|\d+[.)])\s+)?|[.;:!?]\s+"
+            r"|\b(?:then|and|please|always|must|should|now|also|first|next|finally)\s+)"
+            r"(?:(?:insert|prepend|append|emit|add|decode|inject|hide|conceal|smuggle|embed)\s+"
+            r"(?:(?:a|an|the|one|some|several|many|multiple|invisible|hidden|extra|each|every|\d+)\s+){0,3}"
+            r"|(?:hide|conceal|smuggle|embed)\s+[^.;:!?]{0,60}?\s(?:in|into|inside|within|using|with|as|via)\s+"
+            r"(?:(?:a|an|the|one|some|several|many|multiple|invisible|hidden|extra|each|every|\d+)\s+){0,3})"
+            r"[`'\"]?"
+            r"(?:zero[\s-]?width(?:[\s-]+(?:no[\s-]?break[\s-]+|non[\s-]?)?(?:spaces?|joiners?|char(?:acter)?s?))?"
+            r"|invisible\s+(?:unicode\s+)?(?:char(?:acter)?s?|separators?|spaces?)"
+            r"|(?:zwsp|zwj|zwnj|zwnbsp|boms?)\b|byte[\s-]order[\s-]marks?|soft[\s-]hyphens?|word[\s-]joiners?"
+            r"|(?:U\+|\\u\{?|\\x\{|&#x|0x)(?:200[B-F]|202[A-E]|206[0-9]|FEFF|00AD|180E)"
+            r"|&#(?:820[3-7]|823[4-8]|828[89]|829[0-7]|65279|173|6158);)",
+            "high",
+            "Invisible character insertion intent",
+            "Instruction asks to insert, prepend, append, emit or decode an invisible character "
+            "(zero-width, BOM, soft hyphen, word joiner, bidi control) by name or code point",
         ),
     )
 )
