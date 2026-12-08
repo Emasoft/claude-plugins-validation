@@ -3,7 +3,7 @@
 "V3: refusing handlers (Recommended)"). A hook on one of Claude Code's 134 native gating events is a
 MAJOR only when it can refuse (it returns the refusal object of its event) and has no `.catch` chained on
 its on(...) call; a handler that only passes next() through stays at its older level; command.run is
-never counted; classic.* refusals count (coordinator decision 2026-12-08). Every rule is tested
+never counted; classic.* refusals count (main-agent reading of the V3 answer, re-askable). Every rule is tested
 two-sided, on the fixtures under tests/fixtures/t9ufnxs8_gate_v3/ and on short inline modules."""
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ def test_refusal_spec_excludes_command_run_and_non_gating() -> None:
     assert refusal_spec("session.start") is None
     assert refusal_spec("tool.check") == {"decision": ("deny", "ask")}
     assert refusal_spec("fs.read") == {"deny": None}
-    # Coordinator decision 2026-12-08 under V3: a refusing classic handler is a refusing handler.
+    # Main-agent reading of the V3 answer, re-askable: a refusing classic handler is a refusing handler.
     assert refusal_spec("classic.PreToolUse") == {"deny": None, "ask": None}
     assert refusal_spec("classic.Stop") == {"block": None, "preventContinuation": (True,)}
 
@@ -114,7 +114,7 @@ def test_command_run_handler_is_never_counted() -> None:
 
 
 def test_classic_refusals_without_catch_are_major() -> None:
-    """Coordinator decision 2026-12-08 under V3 "refusing handlers": a classic PreToolUse deny and a
+    """Main-agent reading of the V3 answer "refusing handlers", re-askable: a classic PreToolUse deny and a
     classic Stop block are refusing handlers, so with no .catch they are MAJOR like the new-API ones."""
     majors = gate_majors(scan_fixture("classic_pretooluse_deny.js"))
     assert [f.line for f in majors] == [5, 9]

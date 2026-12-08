@@ -1180,7 +1180,7 @@ def validate_mod_capabilities(module_path: Path, plugin_root: Path, report: Hook
     (it returns its event's refusal object) and has no `.catch` chained on its on(...) call, with the hook
     followed into the plugin's own files (an imported handler, a handler bound inside register, a returned
     call, the registrar handed to another function, re-exports, CommonJS `exports.register`); classic.*
-    refusals count (coordinator decision 2026-12-08) and a pattern event ("*", "tool.*", "!X") is graded
+    refusals count (main-agent reading of the V3 answer, re-askable) and a pattern event ("*", "tool.*", "!X") is graded
     over the events it selects. WARNING when such a hook could not be read to the end, when a hook whose
     event name is not a literal has a refusing or unread handler, or when a handler that cannot refuse
     keeps the older shape (an inline tool.call, tool.check or plugin.register handler that awaits with no

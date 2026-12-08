@@ -284,6 +284,82 @@ def test_local_handler_of_an_inner_scope_does_not_leak(tmp_path: Path) -> None:
     assert majors(findings) == []
 
 
+# -- E3 (a refusal held in a variable), E4 (a refusal in a nested callback), E8 (a method of a call
+# result): never silent. Main-agent order of 2026-12-08: each is at least a WARNING.
+
+TOP = (
+    'function audit(e) {\n  return { deny: "no" }\n}\nfunction calm(e) {\n  return null\n}\n'
+    'function make() {\n  return null\n}\nasync function load() {\n  return null\n}\nconst DENY = { deny: "no" }'
+)
+
+
+def hook_body(body: str) -> str:
+    # fs.read refuses with { deny } like tool.call, but is not one of the three events of the older await
+    # WARNING, so the controls show that these shapes add nothing of their own.
+    return 'on("fs.read", async ($, e, next) => {\n    ' + body + "\n  })"
+
+
+@pytest.mark.parametrize(
+    ("body", "want"),
+    [
+        # E3: a const holding a refusal object, or the awaited result of a refusing plugin function
+        ('const v = { deny: "no" }\n    return v', "major"),
+        ("return DENY", "major"),
+        ("const r = await audit(e)\n    return r", "major"),
+        ('let v = { deny: "no" }\n    return v', "warning"),
+        ('let v = {}\n    if (e.x) v = { deny: "no" }\n    return v', "warning"),
+        ("const r = await mystery(e)\n    return r", "warning"),
+        ("return verdict", "warning"),
+        # E4: a refusal returned by a nested function
+        ('return p.then(() => ({ deny: "no" }))', "warning"),
+        ('return next(e).then((r) => (r.bad ? { deny: "no" } : r))', "warning"),
+        # a refusal built in a callback the hook does not return stays silent (nested_refusals_only.js)
+        ('await work().catch(() => ({ deny: "no" }))\n    return next(e)', "none"),
+        ('const v = await p.then(() => ({ deny: "no" }))\n    return v', "warning"),
+        # E4 inside a statement block: the return still returns from the hook
+        ('if (e.x) {\n      return p.then(() => ({ deny: "no" }))\n    }\n    return next(e)', "warning"),
+        (
+            'try {\n      return await p.then(() => ({ deny: "no" }))\n    } catch (err) {\n      return next(e)\n    }',
+            "warning",
+        ),
+        ('if (e.x) {\n      p.then(() => ({ deny: "no" }))\n    }\n    return next(e)', "none"),
+        # multi-line held values are read to their end
+        ('const v = {\n      deny: "no",\n    }\n    return v', "major"),
+        ('const r = await p\n      .then(() => ({ deny: "no" }))\n    return r', "warning"),
+        # E8: a method called on a call result
+        ("return make().evaluate(e)", "warning"),
+        ("return (await load()).evaluate(e)", "warning"),
+        ("const p = audit(e)\n    return p.then((r) => r)", "warning"),
+        # controls: pass-through values, the hook's own parameters, globals, a non-refusing function
+        ("const r = await next(e)\n    return r", "none"),
+        ("const r = await calm(e)\n    return r", "none"),
+        ("const p = next(e)\n    return p.then((r) => r)", "none"),
+        ("return e", "none"),
+        ("return next(e).then((r) => r)", "none"),
+        ('return $.tool.call("x", {}).then((r) => r)', "none"),
+        ("return Promise.resolve(next(e))", "none"),
+    ],
+)
+def test_variable_nested_and_call_result_refusals_are_never_silent(tmp_path: Path, body: str, want: str) -> None:
+    findings = scan(tmp_path, {"hooks/register.js": entry(TOP, hook_body(body))})
+    assert ("major" if majors(findings) else "warning" if warnings(findings) else "none") == want
+
+
+def test_held_refusal_names_the_variable(tmp_path: Path) -> None:
+    findings = scan(tmp_path, {"hooks/register.js": entry(TOP, hook_body('const v = { deny: "no" }\n    return v'))})
+    assert "held in `v`" in majors(findings)[0].message
+
+
+def test_held_value_stops_at_its_statement(tmp_path: Path) -> None:
+    """agent-firewall 0.5.1 shape: `const verdict = await next(e)` in a hook written without semicolons,
+    then another hook. The initializer ends at its line; reading on into the next hook made a false
+    WARNING ("it returns `on(...)`") on 11 census modules."""
+    first = hook_body("const verdict = await next(e)\n    if (e.x !== undefined) seen.add(e.x)\n    return verdict")
+    second = 'on("fs.write", async ($, e, next) => next(e))'
+    findings = scan(tmp_path, {"hooks/register.js": entry("const seen = new Set()", first, second)})
+    assert gate(findings) == []
+
+
 @pytest.mark.parametrize(
     ("decoy", "refusing"), [("hooks/guard.js", "hooks/guard.ts"), ("hooks/guard.ts", "hooks/guard.js")]
 )
@@ -394,7 +470,7 @@ def test_registrar_forward_and_returned_import_call_are_followed_together(tmp_pa
 
 
 def test_classic_pre_tool_use_through_a_forward_is_graded(tmp_path: Path) -> None:
-    """Item 2 of the run (coordinator decision 2026-12-08 under V3 "refusing handlers"): a refusing
+    """Item 2 of the run (main-agent reading of the V3 answer "refusing handlers", re-askable): a refusing
     classic.PreToolUse hook is a refusing handler, graded like a new-API one; the gitignore-check shape."""
     findings = scan(tmp_path, gitignore_check_shape("classic.PreToolUse"), entry="hooks/register.ts")
     assert [f.line for f in majors(findings)] == [3]
@@ -761,7 +837,7 @@ def test_gating_events_follows_the_native_pattern_grammar() -> None:
         assert gating_events(selects_nothing) == frozenset()
 
 
-# -- classic events (coordinator decision 2026-12-08: under V3 a refusing classic handler is a refusing handler)
+# -- classic events (main-agent reading of the V3 answer, re-askable: a refusing classic handler is a refusing handler)
 # Refusal fields from the 1.0.1 types: PreToolUseResult (deny, ask), ClassicResult block and
 # preventContinuation (every classic event), permissionDecision (PreModelSwitch), decision
 # (PermissionRequest, PermissionRequestDecision behavior "deny").
