@@ -628,7 +628,10 @@ EVAL_PATTERNS = [
 PATH_TRAVERSAL_PATTERNS = [
     # Directory traversal
     (
-        re.compile(r"\.\./"),
+        # Skip only the ellipsis `.../` (a single dot before `../`, as in
+        # `~/.claude/projects/.../x`, `github.com/.../issues/42`). Still fires on
+        # `....//`, `..././` (bypass payloads), `$d../`, `-C../`, `\n../`.
+        re.compile(r"(?:(?<![^.]\.)(?<!^\.)|(?=\.\./\./))\.\./"),
         "[RC-110] Directory traversal sequence `../` — appears in a path that "
         "may be passed to file operations; if any segment is attacker-influenced "
         "the result can read or write outside the intended directory tree. "
