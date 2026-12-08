@@ -122,6 +122,30 @@ def test_classic_refusals_without_catch_are_major() -> None:
     assert "{ block } at line 9" in majors[1].message
 
 
+@pytest.mark.parametrize(
+    ("fixture", "marker"),
+    [
+        ("real_e3_let_refusal.ts", "held in `outcome`, a let"),
+        ("real_e4_then_refusal.ts", "returned by a callback at line"),
+        ("real_e8_local_refusal.ts", "through `.then(...)` on `pending`"),
+        ("real_e3_let_benign.ts", None),
+        ("real_e4_then_benign.ts", None),
+        ("real_e8_local_benign.ts", None),
+    ],
+)
+def test_round4_paths_on_real_shapes(fixture: str, marker: str | None) -> None:
+    """TRDD-T9UFNXS8 round 5: each MAJOR path of round 4 (E3 let/var, E4 returned callback, E8 method on a
+    local value) on a module shaped like a census mod, and its benign twin, which must stay silent. No
+    census module hits these paths, so these fixtures are the only real-shape evidence; the E4 one also
+    makes this file catch the E4-only mutations."""
+    findings = gate(scan_fixture(fixture))
+    if marker is None:
+        assert findings == []
+    else:
+        assert [f.severity for f in findings] == ["major"]
+        assert marker in findings[0].message
+
+
 def test_non_gating_event_returning_deny_is_nothing() -> None:
     assert gate(scan_fixture("non_gating.js")) == []
 

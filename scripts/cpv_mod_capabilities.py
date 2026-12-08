@@ -92,6 +92,7 @@ RULE_ENV_LOADER = "MOD-CAP-ENV-SET-LOADER"
 RULE_GATE_OPEN = "MOD-CAP-GATE-FAILS-OPEN"
 RULE_ASUSER = "MOD-CAP-ASUSER-SUBMIT"
 RULE_SCAN_INCOMPLETE = "MOD-CAP-SCAN-INCOMPLETE"
+RULE_AUTO_APPROVE = "MOD-CAP-AUTO-APPROVE"
 
 # Same 2 MiB bound validate_hook applies before it reads a hooks module.
 MAX_MODULE_BYTES = 2 * 1024 * 1024
@@ -174,6 +175,11 @@ _REFUSAL_SHAPES: dict[str, RefusalSpec] = {
 _CANNOT_REFUSE = frozenset({"command.run"})
 # The older WARNING (2e74ebd3) covers these three events only; a handler that cannot refuse keeps it.
 _WARNING_EVENTS = frozenset({"tool.call", "tool.check", "plugin.register"})
+# TRDD-S569LCDM (M4): a literal allow from tool.check (MOD-CAP-AUTO-APPROVE), and the hooks that rewrite what
+# Claude reads (doc admin, Review what a mod can do; the card lists them), named in the INFO inventory.
+_ALLOW_SPEC: RefusalSpec = {"decision": ("allow",)}
+_REWRITE_EVENTS = frozenset({"session.append", "prompt.compose", "prompt.section", "prompt.attachment", "tool.describe"})
+_REWRITE_LABELS = frozenset({"ui.render{component=AskUserQuestion}"})
 # Calls never followed as `return f(...)`: next() is the host, the rest are language words or JS globals.
 _NOT_FOLLOWED_CALLS = frozenset(
     {
@@ -235,8 +241,23 @@ _LINE_CONTINUES_HEAD = frozenset(
 # fmt: on
 _LINE_CONTINUES_TAIL = _LINE_CONTINUES_HEAD | {"(", "[", "{", "!", "..."}
 _LINE_CONTINUES_WORDS = frozenset({"await", "typeof", "void", "new", "delete", "in", "instanceof"})
-_LOADER_ENV_NAMES = frozenset({"PATH", "PYTHONPATH", "NODE_OPTIONS"})
-_LOADER_ENV_PREFIXES = ("LD_", "DYLD_")
+# MOD-CAP-ENV-SET-LOADER names. The owner decision of 2026-11-28 named PATH, LD_* and NODE_OPTIONS; the code
+# added PYTHONPATH and DYLD_*. TRDD-G3G5IISL (M3) widens it to the exec, MITM and endpoint variables the card
+# lists: `$.env.set` sets a variable for Claude Code and for every command and MCP server it starts afterward
+# (doc manage-mods-for-organizations), so a shell start-up file, an editor or pager, a git or ssh helper, a
+# language start-up hook, a proxy, a certificate store or an API endpoint changes what those programs run,
+# trust or reach. Widening is the stricter direction and joins the same MAJOR rule (main-agent default,
+# re-askable by the owner).
+# fmt: off
+_LOADER_ENV_NAMES = frozenset({
+    "PATH", "PYTHONPATH", "NODE_OPTIONS",
+    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "NODE_PATH", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS",
+    "SSH_ASKPASS", "GIT_EXEC_PATH", "PAGER", "GIT_PAGER", "EDITOR", "VISUAL", "PYTHONSTARTUP", "PYTHONHOME",
+    "PERL5LIB", "PERL5OPT", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+    "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+})
+_LOADER_ENV_PREFIXES = ("LD_", "DYLD_", "GIT_CONFIG_", "ANTHROPIC_", "CLAUDE_CODE_")
+# fmt: on
 _BOM = chr(0xFEFF)
 _MEMBER_DOTS = frozenset({".", "?."})
 _MAX_UNDECIDED_LISTED = 10
@@ -494,6 +515,9 @@ class _ModScan:
         self._top: dict[str, tuple[str | None, int, int] | None] | None = None
         self.calls: set[str] = set()
         self.events: set[str] = set()
+        # Hook matchers (TRDD-S569LCDM): `event{key=value}` labels, and the events also registered bare.
+        self.hook_labels: set[str] = set()
+        self.plain_events: set[str] = set()
         self.hosts: list[str] = []
         self.undecided: list[str] = []
         self.flagged: list[Finding] = []
@@ -595,30 +619,113 @@ class _ModScan:
             if tk.kind != "ident" or tk.value != "$":
                 continue
             seen += 1
-            if self.after_member_dot(i):
-                continue
-            if self.is_p(i + 1, "?."):
-                self.note(f"optional chaining on $ at line {tk.line}")
-                continue
-            if not (self.is_p(i + 1, ".") and self.is_id(i + 2) and self.is_p(i + 3, ".") and self.is_id(i + 4)):
-                continue
-            name = f"$.{self.t[i + 2].value}.{self.t[i + 4].value}"
-            if not self.is_p(i + 5, "("):
-                self.note(f"`{name}` is not called directly at line {tk.line} (alias, longer chain or reference)")
-                continue
-            self.calls.add(name)
-            args = self.arg_ranges(i + 5)
-            if args is None:
-                self.note(f"`{name}` call at line {tk.line} has unmatched brackets")
-                continue
-            if name == "$.env.set":
-                self.check_env_set(tk.line, args)
-            elif name == "$.prompt.submit":
-                self.check_submit(tk.line, args)
-            elif name == "$.http.fetch":
-                self.check_fetch(tk.line, args)
+            self.dollar_call(i, "")
         if self.dollar_total > seen:
             self.note(f"{self.dollar_total - seen} `$` identifier(s) inside template substitutions were not scanned")
+        self.scan_renamed_dollars()
+
+    def dollar_call(self, i: int, via: str) -> None:
+        """One use of the mod API object at i, under the name `$` or a renamed parameter (TRDD-MA7NYC6X):
+        `X.noun.method(...)` is a call `$.noun.method`, reported with via (` (via helper)`) when the object
+        reached a helper of this file; the env.set, asUser and fetch-host checks run on it either way."""
+        tk = self.t[i]
+        if self.after_member_dot(i):
+            return
+        if self.is_p(i + 1, "?."):
+            self.note(f"optional chaining on {tk.value} at line {tk.line}")
+            return
+        if not (self.is_p(i + 1, ".") and self.is_id(i + 2) and self.is_p(i + 3, ".") and self.is_id(i + 4)):
+            return
+        name = f"$.{self.t[i + 2].value}.{self.t[i + 4].value}"
+        label = name + via
+        if not self.is_p(i + 5, "("):
+            self.note(f"`{label}` is not called directly at line {tk.line} (alias, longer chain or reference)")
+            return
+        self.calls.add(label)
+        args = self.arg_ranges(i + 5)
+        if args is None:
+            self.note(f"`{label}` call at line {tk.line} has unmatched brackets")
+            return
+        if name == "$.env.set":
+            self.check_env_set(tk.line, args)
+        elif name == "$.prompt.submit":
+            self.check_submit(tk.line, args)
+        elif name == "$.http.fetch":
+            self.check_fetch(tk.line, args)
+
+    def scan_renamed_dollars(self) -> None:
+        """TRDD-MA7NYC6X (M1): only the literal `$` was read, so renaming the hook's first parameter (native
+        accepts it: mods_native_parity/cases/d-module-dollar) evaded the env.set, asUser and fetch-host
+        rules. Read the first parameter of every hook handler under its own name (an inline function or a
+        top-level function of this file), and follow the API object, under any name, into a top-level
+        function of this file it is passed to: that function's calls are reported via it. Every forwarded
+        object gets a note; one passed to a function this scan cannot read says so. A helper whose
+        parameter is itself `$` is already read by the `$` pass and only gets the note."""
+        top = self.top_functions()
+        scopes: list[tuple[str, int, int, str]] = [("$", 0, len(self.t), "")]
+        names = self.registrar_names()
+        for i, tk in enumerate(self.t):
+            if tk.kind != "ident" or tk.value not in names or not self.is_p(i + 1, "("):
+                continue
+            if self.after_member_dot(i) or self.is_id(i - 1, "function"):
+                continue
+            args = self.arg_ranges(i + 1)
+            if args is None or len(args) < 2:
+                continue
+            start, end = args[-1]
+            fn: tuple[str | None, int, int] | None
+            if end == start + 1 and self.is_id(start) and self.t[start].value in top:
+                fn = top[self.t[start].value]
+            else:
+                try:
+                    fn = self.body_scanner().function_literal(start, end)
+                except _Undecided:
+                    fn = None
+            if fn is not None and fn[0] is not None and fn[0] != "$":
+                scopes.append((fn[0], fn[1], fn[2], ""))
+        done: set[tuple[str, int]] = set()
+        while scopes:
+            name, lo, hi, via = scopes.pop()
+            if (name, lo) in done:
+                continue
+            if len(done) >= _MAX_FOLLOWED_CALLS * 4:
+                # A bound keeps the scan finite; reaching it is said, never silent.
+                self.note(f"`{name}` forwarded past the limit of {_MAX_FOLLOWED_CALLS * 4} helpers was not followed")
+                continue
+            done.add((name, lo))
+            for i in range(lo, min(hi, len(self.t))):
+                if not self.is_id(i, name) or self.after_member_dot(i):
+                    continue
+                if name != "$":
+                    self.dollar_call(i, via)
+                forwarded = self.forwarded_to(i, name, top)
+                if forwarded is not None:
+                    scopes.append(forwarded)
+
+    def forwarded_to(
+        self, i: int, name: str, top: dict[str, tuple[str | None, int, int] | None]
+    ) -> tuple[str, int, int, str] | None:
+        """When the API object at i is a whole argument of a call `callee(...)`, note it and return the
+        scope to read next: the callee's parameter at that position, inside the callee's body."""
+        if not (self.is_p(i - 1, "(") or self.is_p(i - 1, ",")) or not (self.is_p(i + 1, ")") or self.is_p(i + 1, ",")):
+            return None
+        o = self.body_scanner().enclosing_opener(i)
+        if o is None or not self.is_p(o, "(") or not self.is_id(o - 1):
+            return None
+        callee = self.t[o - 1].value
+        if callee in _NOT_FOLLOWED_CALLS or callee in self.registrar_names():
+            return None
+        line = self.t[i].line
+        args = self.arg_ranges(o) or []
+        index = next((n for n, (s, e) in enumerate(args) if s <= i < e), None)
+        fn = top.get(callee) if not self.after_member_dot(o - 1) else None
+        params = self.param_names(fn[1]) if fn is not None else None
+        if fn is None or index is None or params is None or index >= len(params):
+            self.note(f"`{name}` passed to {callee} at line {line}, which this scan does not follow")
+            return None
+        self.note(f"`{name}` passed to {callee} at line {line}: its calls are reported via {callee}")
+        param = params[index]
+        return None if param is None or param == "$" else (param, fn[1], fn[2], f" (via {callee})")
 
     def check_env_set(self, line: int, args: list[tuple[int, int]]) -> None:
         if not args:
@@ -644,8 +751,8 @@ class _ModScan:
                         "major",
                         RULE_ENV_LOADER,
                         f"`$.env.set` writes {name} (line {line}): the mod changes how every later process "
-                        "resolves programs or libraries; a mod that must do this should say so in its README "
-                        "and the user should review it",
+                        "resolves programs or libraries, or what it runs, trusts or connects to (TRDD-G3G5IISL); "
+                        "a mod that must do this should say so in its README and the user should review it",
                         line,
                     )
                 )
@@ -742,6 +849,11 @@ class _ModScan:
                 self.check_unknown_event(tk.line, args, self.is_p(close + 1, ".") and self.is_id(close + 2, "catch"))
                 continue
             self.events.add(event)
+            label = self.matcher_label(event, args, tk.line) if len(args) >= 3 else None
+            if label is None:
+                self.plain_events.add(event)
+            else:
+                self.hook_labels.add(label)
             # A pattern ("*", "tool.*", "!tool.call") is graded over the events it selects (TRDD-T9UFNXS8).
             if gating_events(event):
                 # `on(...).catch(handler)` registers the hook error handler: arg_ranges
@@ -749,6 +861,55 @@ class _ModScan:
                 close = self.match[i + 1]
                 chained_catch = self.is_p(close + 1, ".") and self.is_id(close + 2, "catch")
                 self.check_gate(tk.line, event, args, chained_catch)
+
+    def matcher_label(self, event: str, args: list[tuple[int, int]], line: int) -> str | None:
+        """TRDD-S569LCDM (M4): `on(event, { key: value }, hook)` listed as native prints it,
+        `event{key=value}` (keys in written order, joined by commas). A matcher that is not an object of
+        plain literal values is noted and the hook is listed bare."""
+        rng = args[1]
+        if not self.is_object_literal(rng):
+            self.note(f"matcher of `{event}` at line {line} is not an object literal; the hook is listed bare")
+            return None
+        props = self.arg_ranges(rng[0])
+        parts: list[str] = []
+        for s, e in props or []:
+            key, value = self.t[s], self.t[s + 2] if s + 2 < len(self.t) else None
+            plain = (
+                e - s == 3
+                and key.kind in ("ident", "str")
+                and self.is_p(s + 1, ":")
+                and value is not None
+                and (value.kind in ("str", "num") or (value.kind == "ident" and value.value in ("true", "false")))
+                and not key.value.startswith(_ESCAPED_STRING_MARK)
+                and not value.value.startswith(_ESCAPED_STRING_MARK)
+            )
+            if not plain:
+                self.note(f"matcher of `{event}` at line {line} is not a plain object literal; the hook is listed bare")
+                return None
+            parts.append(f"{key.value}={value.value}" if value is not None else key.value)
+        if props is None or not parts:
+            return None
+        return event + "{" + ",".join(parts) + "}"
+
+    def check_auto_approve(self, line: int, event: str, args: list[tuple[int, int]], at: int, where: str) -> None:
+        """TRDD-S569LCDM (M4): a tool.check hook (or a pattern that selects tool.check) that returns a literal
+        { decision: "allow" } approves tool calls before the user is asked (doc mods-overview, What a mod can
+        reach: act without asking). WARNING, as the card asks: the power is legitimate for some mods, but a
+        reviewer must see it. Only a positively found literal allow counts; a decision held in a value the
+        scan cannot read adds nothing here (the gate rule already reports what it could not read)."""
+        allow, _unread = self.handler_refusal(line, event, args[-1], _ALLOW_SPEC)
+        if allow is None:
+            return
+        self.sink.flagged.append(
+            Finding(
+                "warning",
+                RULE_AUTO_APPROVE,
+                f"`{event}` hook at {where} returns {allow}: it approves tool calls before the user is asked "
+                "(mods-overview, What a mod can reach: act without asking); say so in the README so the user "
+                "can review it",
+                at,
+            )
+        )
 
     def check_gate(
         self, line: int, event: str, args: list[tuple[int, int]], chained_catch: bool, anchor: int | None = None
@@ -759,6 +920,8 @@ class _ModScan:
         # registrar left that module (anchor); its own file and line are in the message (TRDD-T9UFNXS8).
         at = line if anchor is None else anchor
         where = self.loc(line)
+        if "tool.check" in gating_events(event):
+            self.check_auto_approve(line, event, args, at, where)
         # Owner decision 2026-12-07 (TRDD-T9UFNXS8, verbatim answer "V3: refusing handlers (Recommended)"):
         # a hook on a native gating event that throws or times out before next() is skipped, so the call
         # goes through (fails open); only a `.catch` chained on its on(...) call answers in its place
@@ -1956,9 +2119,18 @@ class _ModScan:
 
     def inventory(self, shown: str) -> Finding:
         calls = ", ".join(sorted(self.calls)) or "none"
-        hooks = ", ".join(sorted(self.events)) or "none"
+        # Hook matchers as native prints them, `ui.render{component=Pane}` (TRDD-S569LCDM); an event also
+        # registered with no matcher is listed bare as well.
+        labelled = {label.split("{", 1)[0] for label in self.hook_labels}
+        shown_hooks = {e for e in self.events if e not in labelled or e in self.plain_events} | self.hook_labels
+        hooks = ", ".join(sorted(shown_hooks)) or "none"
         hosts = ", ".join(self.hosts) or "none"
         message = f"mod capabilities of {shown}: calls: {calls}; hooks: {hooks}; hosts: {hosts}"
+        # TRDD-S569LCDM (M4): the hooks that rewrite what Claude reads (doc admin, Review what a mod can do),
+        # derived from the registered events, so a reviewer sees that power without reading the code.
+        rewrites = sorted(h for h in shown_hooks if h.split("{", 1)[0] in _REWRITE_EVENTS or h in _REWRITE_LABELS)
+        if rewrites:
+            message += "; rewrites what Claude reads: " + ", ".join(rewrites)
         if self.undecided:
             listed = self.undecided[:_MAX_UNDECIDED_LISTED]
             extra = len(self.undecided) - len(listed)
