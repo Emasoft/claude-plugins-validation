@@ -261,13 +261,27 @@ class TestRC37Gtfobins:
         assert _messages(report, "RC-37"), f"expected detection for {line!r}"
 
     def test_negation_guard_suppresses(self, tmp_path: Path) -> None:
-        """A line preceded by 'do not' or 'never' is suppressed by RC-83 negation guard."""
+        """Two-sided: 'warning: do not' suppresses RC-37 in Markdown but not in a code file.
+
+        Why (lane-a code-skip fix): the RC-83 negation guard is a documentation
+        allowance; in an executable .sh file the preceding words are
+        attacker-controlled and change nothing about what runs.
+        """
         # Place 'do not' right before the GTFOBin pattern in same line
         line = "warning: do not use perl -e 'system(\"id\")' in untrusted scripts"
-        plugin = _make_plugin(tmp_path, {"scripts/safe.sh": f"#!/bin/sh\n{line}\n"})
-        report = ValidationReport()
-        check_phase1_supply_chain_rules(plugin, report)
-        assert not _messages(report, "RC-37"), "negation guard should have suppressed RC-37"
+        md_plugin = _make_plugin(tmp_path / "md", {"skills/safe/SKILL.md": f"# Safe\n\n{line}\n"})
+        md_report = ValidationReport()
+        check_phase1_supply_chain_rules(md_plugin, md_report)
+        assert not _messages(md_report, "RC-37"), "negation guard should have suppressed RC-37 in Markdown"
+        ctrl_line = line.replace("warning: do not ", "")
+        ctrl_plugin = _make_plugin(tmp_path / "md_ctrl", {"skills/safe/SKILL.md": f"# Safe\n\n{ctrl_line}\n"})
+        ctrl_report = ValidationReport()
+        check_phase1_supply_chain_rules(ctrl_plugin, ctrl_report)
+        assert _messages(ctrl_report, "RC-37"), "RC-37 must fire on the Markdown payload without the negation words"
+        sh_plugin = _make_plugin(tmp_path / "sh", {"scripts/safe.sh": f"#!/bin/sh\n{line}\n"})
+        sh_report = ValidationReport()
+        check_phase1_supply_chain_rules(sh_plugin, sh_report)
+        assert _messages(sh_report, "RC-37"), "negation guard must not suppress RC-37 in a code file"
 
 
 # -----------------------------------------------------------------------------

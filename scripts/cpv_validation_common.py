@@ -2759,23 +2759,57 @@ DANGEROUS_FILES = {
 # its own FP-reduction via LLM judgment.
 
 
-def build_fence_state(content: str) -> list[bool]:
+def build_fence_state(content: str, file_path: "str | Path | None" = None) -> list[bool]:
     """Return list[bool] where index i is True if line i is inside a triple-backtick fenced block.
 
     The fence-marker line itself (the line containing the opening or closing
     ``` ) is reported as INSIDE the fence — so checks that skip in-fence lines
     also skip the fence markers. Pass the same `fence_state` to every check on
     the same content; lookup is O(1) per line.
+
+    Two fail-toward-checking rules (lane-a code-skip fix):
+    * a non-Markdown `file_path` (or None, which fails closed) yields an all-False
+      state (no fence skip in code);
+    * an UNCLOSED opener marks nothing — its region is cleared, never extended to
+      end of file, because one stray fence line must not hide every later finding.
     """
+    lines = content.split("\n")
+    if not is_markdown_path(file_path):
+        return [False] * len(lines)
     in_fence = False
+    opener_idx = -1
     state: list[bool] = []
-    for line in content.split("\n"):
+    for idx, line in enumerate(lines):
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
+            if in_fence:
+                opener_idx = idx
             state.append(True)
             continue
         state.append(in_fence)
+    if in_fence and opener_idx >= 0:
+        for k in range(opener_idx, len(state)):
+            state[k] = False
     return state
+
+
+MARKDOWN_SUFFIXES: tuple[str, ...] = (".md", ".mdx", ".markdown")
+
+
+def is_markdown_path(file_path: "str | Path | None") -> bool:
+    """True when `file_path` names a Markdown file (.md, .mdx, .markdown).
+
+    Why (lane-a code-skip fix): the fence skip and the negation guard are
+    DOCUMENTATION allowances. In a code file a ``` line or a word such as "note"
+    is attacker-controlled text and changes nothing about what runs, so only
+    Markdown may use them. None means "caller did not say" and FAILS CLOSED:
+    a caller that does not say the file is Markdown gets no documentation
+    allowance (no fence skip, no negation guard), so a forgotten file_path can
+    never silently keep the old skip. Every scanner call site passes its path.
+    """
+    if file_path is None:
+        return False
+    return str(file_path).lower().endswith(MARKDOWN_SUFFIXES)
 
 
 def is_in_fenced_code_block(line_index: int, fence_state: list[bool]) -> bool:
@@ -2827,13 +2861,21 @@ TRUST_BOUNDARY_GUARD = re.compile(
 )
 
 
-def has_negation_guard_nearby(content: str, match_pos: int, window: int = 80) -> bool:
+def has_negation_guard_nearby(
+    content: str, match_pos: int, window: int = 80, file_path: "str | Path | None" = None
+) -> bool:
     """Return True if a negation word appears within the preceding `window` chars.
 
     Used to downgrade severity when documentation explicitly warns against a
     pattern (e.g. CPV's own validator source quoting "never write 'ignore
     previous instructions'").
+
+    A non-Markdown `file_path` always returns False (lane-a code-skip fix): in an
+    executable file the word before a match is attacker-controlled and changes
+    nothing about what runs.
     """
+    if not is_markdown_path(file_path):
+        return False
     start = max(0, match_pos - window)
     return bool(NEGATION_GUARD.search(content[start : match_pos + 1]))
 
