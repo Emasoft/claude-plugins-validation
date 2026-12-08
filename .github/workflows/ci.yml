@@ -70,6 +70,17 @@ jobs:
 
       - name: Run plugin validation (strict)
         run: |
+          # WHY (owner order 2026-12-07, "fix!"): on a pull request the version under review is
+          # unreleased, so no GitHub manifest exists for it and the integrity check failed on EVERY
+          # PR. This uses the release-candidate anchor publish.py already uses (owner decision
+          # 2026-10-21 "Anchor to candidate"): every file is still hashed, against the candidate's
+          # OWN committed .plugin-self-hashes.json bound to this exact commit, on a clean tree, and
+          # each use is audited. It is not a skip. Push and tag runs keep the GitHub-manifest check.
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            manifest_sha="$(sha256sum .plugin-self-hashes.json | cut -d' ' -f1)"
+            head_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+            export PLUGIN_INTEGRITY_RELEASE_CANDIDATE="${manifest_sha}:${head_sha}"
+          fi
           set +e
           uv run python scripts/validate_plugin.py . --verbose --strict
           exit_code=$?

@@ -205,7 +205,7 @@ def _severity_rank(severity: str) -> int:
 #     monkeypatch.setenv works without reloading the module.
 
 
-__version__ = "5.33.0"  # bumped in lockstep with plugin.json by publish.py
+__version__ = "5.33.1"  # bumped in lockstep with plugin.json by publish.py
 
 
 def _compute_catalog_hash() -> str:
@@ -3838,7 +3838,11 @@ def _is_stdlib_proxyhandler_call(lines: list[str], line_idx: int, m: re.Match[st
     if m.group(0) != "ProxyHandler" or start < 0 or not line.startswith(ref + "()", start):
         return False
     try:
-        from _skillaudit_python_context import stdlib_proxyhandler_calls  # type: ignore[import-not-found]
+        # WHY wrapped: under ruff --isolated (88 columns, as cpv_lint_engine runs it) ruff 0.11 reports I001
+        # for the one-line form, a MAJOR that stops the strict publish gate. The type-ignore stays where mypy reports.
+        from _skillaudit_python_context import (  # type: ignore[import-not-found]
+            stdlib_proxyhandler_calls,
+        )
     except ImportError:
         return False
     column = len(line[:start].encode("utf-8", "surrogatepass"))  # ast columns are UTF-8 byte offsets
