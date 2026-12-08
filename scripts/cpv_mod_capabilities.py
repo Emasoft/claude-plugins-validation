@@ -36,14 +36,23 @@ decide (a computed env name, a hook handler that is neither a function literal n
 function of the plugin it can read, options held in a variable, a spread, a call inside a
 template substitution, a lexer failure) is reported as "could not decide" inside the INFO,
 never as a MAJOR; for a gating hook with no `.catch` it is also a WARNING of the gate rule
-(TRDD-T9UFNXS8). A refusal held in a name the hook returns, one a callback returns when the hook
-returns that call (`return p.then(() => ({ deny }))`, inside a block too), and a method called on a
-call result or a local value are read, or a WARNING when they cannot be. Silent by design: a refusal
-built in a callback whose value the hook does not return, and a chain rooted at next(), a hook
-parameter or a JS global (none holds a refusal the plugin built). Known limits: E7, a TypeScript
-function-type return annotation between the parameters and `=>` can make param_names bind the wrong
-`)`; E9, the scan is static, so a symbolic link swapped between the containment check and the read is
-not seen.
+(TRDD-T9UFNXS8). A refusal the scan positively finds is a refusal (MAJOR with no .catch) whatever path
+carries it to the hook's result: held in a const, let or var the hook returns (E3), returned by a
+callback the hook returns through (`return p.then(() => ({ deny }))`, inside a block too; E4), or
+reached through a method called on a call result or on a local value (E8). Round 4 raised E3 let/var,
+E4 and E8 from WARNING (main-agent default under the owner security-first rule, re-askable). A WARNING
+that says "a refusal could not be ruled out" is left where the chain cannot be read: an event that is
+not a string literal; a chain the scan does not read to its end (a name it cannot find, an import
+outside the plugin or past a bound, a method of a value that holds no refusal it can see, an
+unreadable or missing file); a refusing callback that reaches the hook's result only as a property of
+an object literal (`return run({ cb: () => ({ deny }) })`); a handler built by a call (a factory); a
+registrar or handler reached through `require(...)`; a handler that is a parameter of a function; E7,
+a TypeScript function-type
+return annotation between the parameters and `=>` can make param_names bind the wrong `)`; E9, the
+scan is static, so a symbolic link swapped between the containment check and the read is not seen
+(E7 and E9 are known limits with no WARNING of their own). Silent by design: a refusal built in a
+callback whose value the hook does not return, a value that holds no refusal, and a chain rooted at
+next(), a hook parameter or a JS global (none holds a refusal the plugin built).
 
 Only the literal shape `$.noun.method(` counts; aliases of `$` are a separate rule.
 
@@ -782,9 +791,9 @@ class _ModScan:
                 self.flag(
                     "warning",
                     f"`{event}` hook at {where} has no `.catch` chained on its on(...) call, and this scan "
-                    f"could not decide whether it can refuse ({listed}): if it can, a throw or a timeout "
-                    "before next() lets the call through; chain .catch(($, e, next) => next.called ? next(e) "
-                    ": <its refusal>) on the registration",
+                    f"could not decide whether it can refuse ({listed}), so a refusal could not be ruled out: "
+                    "if it can, a throw or a timeout before next() lets the call through; chain .catch(($, e, "
+                    "next) => next.called ? next(e) : <its refusal>) on the registration",
                     at,
                 )
                 return
@@ -838,9 +847,10 @@ class _ModScan:
         self.flag(
             "warning",
             f"hook at {self.loc(line)} names its event with a value that is not a string literal, so this "
-            f"scan cannot tell whether it gates; {why}, and no `.catch` is chained on its on(...) call: if "
-            "the event gates, a throw or a timeout before next() lets the call through; name the event "
-            "with a string literal, or chain .catch(($, e, next) => next.called ? next(e) : <its refusal>)",
+            f"scan cannot tell whether it gates; {why}, and no `.catch` is chained on its on(...) call, so a "
+            "refusal could not be ruled out: if the event gates, a throw or a timeout before next() lets the "
+            "call through; name the event with a string literal, or chain .catch(($, e, next) => next.called "
+            "? next(e) : <its refusal>)",
             line if anchor is None else anchor,
         )
 
@@ -954,9 +964,9 @@ class _ModScan:
         name the body returns (returned_name). expr: read [lo, hi) as one expression (an initializer),
         not as a function body. Nested function bodies are not what the hook returns (the census found
         `.catch(() => ({ deny }))` on inner promises of hooks that never refuse), so a refusal one of them
-        returns is never a refusal of the hook. It is kept as a reason (a WARNING with no .catch) only when
-        the hook returns the call that runs the callback (`return p.then(() => ({ deny }))`, flows_to_return);
-        a callback whose value the hook does not return stays silent (nested_refusals_only.js)."""
+        returns is never a refusal of the hook, except when the hook returns the call that runs the callback
+        (`return p.then(() => ({ deny }))`, flows_to_return): then it is a refusal (MAJOR with no .catch,
+        round 4). A callback whose value the hook does not return stays silent (nested_refusals_only.js)."""
         expr_body = self.is_p(lo - 1, "=>") if expr is None else expr
         nested = self.nested_bodies(lo, hi)
         k = lo
@@ -976,6 +986,16 @@ class _ModScan:
                 and self.returned(k, lo, expr_body)
             ):
                 found = self.returned_call(tk, spec, seen, undecided)
+                close = self.match.get(k + 1)
+                if (
+                    found is not None
+                    and close is not None
+                    and (self.is_p(close + 1, ".") or self.is_p(close + 1, "?."))
+                    and self.is_id(close + 2)
+                ):
+                    # E8 on a call result (round 4): the refusal was already a refusal here; the message
+                    # now names the method it goes through, so an author can find it.
+                    found = f"{found} (through `.{self.t[close + 2].value}(...)` on the result of `{tk.value}(...)`)"
             elif tk.kind == "ident" and self.is_p(k + 1, "(") and self.after_member_dot(k):
                 found = self.returned_method(k, lo, expr_body, spec, seen, undecided)
             elif (
@@ -990,42 +1010,52 @@ class _ModScan:
                 return found
             k += 1
         # E4 (TRDD-T9UFNXS8): a refusal returned by a callback whose value the body returns
-        # (`return p.then(() => ({ deny }))`) was silent; it is a reason now. A refusal object merely built
-        # in a nested function the body does not return stays out (the census fixture
-        # nested_refusals_only.js: hooks that never refuse).
+        # (`return p.then(() => ({ deny }))`) was silent. Round 4 (main-agent default under the owner
+        # security-first rule, re-askable): it is a refusal (MAJOR with no .catch), because the hook hands
+        # back what the callback returns. A callback that reaches the result only as a property of an object
+        # literal (`return run({ cb: () => ({ deny }) })`) keeps the reason it had in round 3 (WARNING: a
+        # refusal could not be ruled out). A refusal object merely built in a nested function the body does
+        # not return stays out (the census fixture nested_refusals_only.js: hooks that never refuse).
         for nlo, nhi in self.nested_functions(lo, hi):
-            if not self.flows_to_return(nlo - 1, lo, expr_body):
+            how = self.flows_to_return(nlo - 1, lo, expr_body)
+            if how is None:
                 continue
             inner = self.refusal_in(nlo, nhi, spec, seen, [])
-            if inner is not None:
-                undecided.append(
-                    f"a callback at {self.loc(self.t[nlo].line)} returns {inner}, and the hook returns what "
-                    "the call that runs it gives back, which this scan does not follow"
-                )
-                break
+            if inner is None:
+                continue
+            where = self.loc(self.t[nlo].line)
+            if how == "direct":
+                return f"{inner} (returned by a callback at {where} that the hook returns through)"
+            undecided.append(
+                f"a callback at {where} returns {inner} as a property of an object literal the hook passes on "
+                "or returns, and this scan does not follow whether that callback's value is returned"
+            )
+            break
         return None
 
-    def flows_to_return(self, a: int, lo: int, expr_body: bool) -> bool:
-        """True when the nested function whose body opens at a (its `{`, or the `=>` of an expression body)
-        is an argument of an expression the body [lo, ...) returns: the outermost bracket around it within
-        its statement is a call or a grouping whose expression is returned (returned). The climb stops at a
-        statement block (`if (...) {`, `try {`, `else {`, ...): a return inside a block returns from the hook
-        too, and stopping at the outermost bracket of the whole body made E4 silent there (TRDD-T9UFNXS8).
-        An object literal is climbed through; a callback that is a property of a returned object is not an
-        argument of a call, so it stays out."""
+    def flows_to_return(self, a: int, lo: int, expr_body: bool) -> str | None:
+        """How the nested function whose body opens at a (its `{`, or the `=>` of an expression body) reaches
+        what the body [lo, ...) returns: "direct" when it is an argument of a call, or sits in a grouping,
+        that the body returns (`return p.then(() => ...)`); "object" when it gets there only as a property
+        or method of an object literal (`return run({ cb: () => ... })`, `=> ({ m() {...} })`); None when
+        it does not get there. The climb stops at a statement block (`if (...) {`, `try {`, `else {`, ...):
+        a return inside a block returns from the hook too (TRDD-T9UFNXS8). Round 4 made a "direct" refusal
+        a MAJOR; an "object" one stays the WARNING it was before round 4 (the call may never run the
+        property, and the V3 refusal-shapes control `({ handlers: { m() { return { deny } } } })` never
+        refuses), so no finding of round 3 is lowered."""
         scanner = self.body_scanner()
         top: int | None = None
+        through_object = False
         o = scanner.enclosing_opener(a)
         while o is not None and o >= lo:
-            if self.is_p(o, "{") and (
-                self.is_p(o - 1, ")") or any(self.is_id(o - 1, w) for w in ("try", "else", "finally", "do"))
-            ):
-                break
+            if self.is_p(o, "{"):
+                if self.is_p(o - 1, ")") or any(self.is_id(o - 1, w) for w in ("try", "else", "finally", "do")):
+                    break
+                through_object = True
             top = o
             o = scanner.enclosing_opener(o)
         if top is None or not self.is_p(top, "("):
-            return False
-        start = top
+            return None
         start = top
         j = top - 1
         if not self.grouping_paren(top):
@@ -1045,17 +1075,20 @@ class _ModScan:
                     j = opener - 1
                     continue
                 break
-        return self.returned(start, lo, expr_body)
+        if not self.returned(start, lo, expr_body):
+            return None
+        return "object" if through_object else "direct"
 
     def returned_name(
         self, k: int, lo: int, spec: RefusalSpec, seen: frozenset[str], undecided: list[str]
     ) -> str | None:
         """E3 (TRDD-T9UFNXS8): the body returns the name at k. A refusal held in it was silent. The name's
         binding (a block that encloses k, else the top of this file) is read: its initializer, and for a
-        let or var every assignment in the body too, as an expression. A const that holds a refusal is a
-        refusal (MAJOR with no .catch); a let or var that holds one, a value that could not be read, or
-        a name this scan cannot find is a reason (WARNING). A parameter of the hook is the event, `$` or
-        next, never a refusal object it built."""
+        let or var every assignment in the body too, as an expression. A const, let or var that holds a
+        refusal on any path is a refusal (MAJOR with no .catch; round 4 raised let and var); a value that
+        could not be read or a name this scan cannot find is a reason (WARNING: a refusal could not be
+        ruled out). A value that holds no refusal adds nothing. A parameter of the hook is the event, `$`
+        or next, never a refusal object it built."""
         tk = self.t[k]
         if tk.value in (self.param_names(lo) or []):
             return None
@@ -1077,20 +1110,30 @@ class _ModScan:
         if eq is not None:
             values.append((eq + 1, self.expr_end(eq + 1)))
         if kw != "const":
-            # A let or var is assigned anywhere in the block that declares it.
+            # A let or var is assigned anywhere in the block that declares it. An inner `const|let NAME =`
+            # declares a different, block-scoped variable that shadows it, and so does a `var NAME =` inside
+            # a nested function; counting those made a hook that never refuses a MAJOR once round 4 raised
+            # let and var (`items.forEach(() => { const v = { deny } })`). A `var NAME =` in the same
+            # function (even in an inner block) redeclares the same variable, so it is still read.
             blk = self.body_scanner().enclosing_opener(d)
             end = self.match.get(blk, len(self.t)) if blk is not None else len(self.t)
+            fn_bodies = self.nested_bodies(d + 1, end)
             for i in range(d + 1, end):
-                if self.is_id(i, tk.value) and not self.after_member_dot(i) and self.is_p(i + 1, "="):
-                    values.append((i + 2, self.expr_end(i + 2)))
+                if not (self.is_id(i, tk.value) and not self.after_member_dot(i) and self.is_p(i + 1, "=")):
+                    continue
+                if any(self.is_id(i - 1, w) for w in ("const", "let")):
+                    continue
+                if self.is_id(i - 1, "var") and any(o < i < c for o, c in fn_bodies.items()):
+                    continue
+                values.append((i + 2, self.expr_end(i + 2)))
         for s, e in values:
             held_undecided: list[str] = []
             held = self.refusal_in(s, e, spec, seen | {key}, held_undecided, expr=True)
-            if held is not None and kw == "const":
-                return f"{held} (held in `{tk.value}`)"
             if held is not None:
-                undecided.append(f"it returns `{tk.value}` ({where}), a {kw} that holds {held} and may be reassigned")
-                return None
+                # Round 4 (main-agent default under the owner security-first rule, re-askable): a let or var
+                # that holds a refusal on any path is a refusal like a const (MAJOR with no .catch); being
+                # reassignable does not make the refusal it was seen to hold go away.
+                return f"{held} (held in `{tk.value}`, a {kw})"
             undecided.extend(f"it returns `{tk.value}` ({where}): {reason}" for reason in held_undecided)
         return None
 
@@ -1214,14 +1257,15 @@ class _ModScan:
         bound = self.binding_of(root)
         if bound is not None and bound[0] in ("const", "let", "var") and head not in (self.param_names(lo) or []):
             # A method called on a local value (`const p = audit(e); return p.then(...)`): what the value
-            # holds is read as returned_name reads it; a refusal or an unread value is a reason.
+            # holds is read as returned_name reads it. Round 4 (main-agent default under the owner
+            # security-first rule, re-askable): a refusal positively found in the value is a refusal (MAJOR
+            # with no .catch), since a method like then() hands it on; a value that could not be read is
+            # a reason (WARNING: a refusal could not be ruled out).
             held_undecided: list[str] = []
             held = self.returned_name(root, lo, spec, seen, held_undecided)
             if held is not None:
-                undecided.append(
-                    f"it returns `{label}(...)` ({self.loc(line)}): a method called on `{head}`, which holds {held}"
-                )
-            elif held_undecided:
+                return f"{held} (through `.{self.t[k].value}(...)` on `{head}`)"
+            if held_undecided:
                 undecided.append(
                     f"it returns `{label}(...)` ({self.loc(line)}): a method called on `{head}`, a value this scan does not read"
                 )

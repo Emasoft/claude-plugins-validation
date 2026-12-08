@@ -284,12 +284,15 @@ def test_local_handler_of_an_inner_scope_does_not_leak(tmp_path: Path) -> None:
     assert majors(findings) == []
 
 
-# -- E3 (a refusal held in a variable), E4 (a refusal in a nested callback), E8 (a method of a call
-# result): never silent. Main-agent order of 2026-12-08: each is at least a WARNING.
+# -- E3 (a refusal held in a variable), E4 (a refusal in a callback the hook returns through), E8 (a method
+# of a call result or of a local value). Round 4 (main-agent default under the owner security-first rule,
+# re-askable): a refusal the scan positively finds there is a refusal (MAJOR with no .catch), whatever path
+# carries it; a chain it cannot read stays a WARNING that says a refusal could not be ruled out.
 
 TOP = (
     'function audit(e) {\n  return { deny: "no" }\n}\nfunction calm(e) {\n  return null\n}\n'
-    'function make() {\n  return null\n}\nasync function load() {\n  return null\n}\nconst DENY = { deny: "no" }'
+    "function make() {\n  return null\n}\nasync function load() {\n  return null\n}\nfunction run(o) {\n  return o.cb()\n}\n"
+    'const DENY = { deny: "no" }'
 )
 
 
@@ -302,42 +305,66 @@ def hook_body(body: str) -> str:
 @pytest.mark.parametrize(
     ("body", "want"),
     [
-        # E3: a const holding a refusal object, or the awaited result of a refusing plugin function
+        # E3: a const, let or var holding a refusal object, or the awaited result of a refusing plugin function
         ('const v = { deny: "no" }\n    return v', "major"),
         ("return DENY", "major"),
         ("const r = await audit(e)\n    return r", "major"),
-        ('let v = { deny: "no" }\n    return v', "warning"),
-        ('let v = {}\n    if (e.x) v = { deny: "no" }\n    return v', "warning"),
+        ('let v = { deny: "no" }\n    return v', "major"),
+        ('let v = {}\n    if (e.x) v = { deny: "no" }\n    return v', "major"),
+        ('var v = { deny: "no" }\n    return v', "major"),
+        # E3 that holds no refusal stays silent; one that cannot be read is a WARNING
+        ("let v = null\n    return v", "none"),
         ("const r = await mystery(e)\n    return r", "warning"),
         ("return verdict", "warning"),
-        # E4: a refusal returned by a nested function
-        ('return p.then(() => ({ deny: "no" }))', "warning"),
-        ('return next(e).then((r) => (r.bad ? { deny: "no" } : r))', "warning"),
+        # E4: a refusal returned by a callback the hook returns through
+        ('return p.then(() => ({ deny: "no" }))', "major"),
+        ('return next(e).then((r) => (r.bad ? { deny: "no" } : r))', "major"),
         # a refusal built in a callback the hook does not return stays silent (nested_refusals_only.js)
         ('await work().catch(() => ({ deny: "no" }))\n    return next(e)', "none"),
-        ('const v = await p.then(() => ({ deny: "no" }))\n    return v', "warning"),
+        ('const v = await p.then(() => ({ deny: "no" }))\n    return v', "major"),
         # E4 inside a statement block: the return still returns from the hook
-        ('if (e.x) {\n      return p.then(() => ({ deny: "no" }))\n    }\n    return next(e)', "warning"),
+        ('if (e.x) {\n      return p.then(() => ({ deny: "no" }))\n    }\n    return next(e)', "major"),
         (
             'try {\n      return await p.then(() => ({ deny: "no" }))\n    } catch (err) {\n      return next(e)\n    }',
-            "warning",
+            "major",
         ),
         ('if (e.x) {\n      p.then(() => ({ deny: "no" }))\n    }\n    return next(e)', "none"),
         # multi-line held values are read to their end
         ('const v = {\n      deny: "no",\n    }\n    return v', "major"),
-        ('const r = await p\n      .then(() => ({ deny: "no" }))\n    return r', "warning"),
-        # E8: a method called on a call result
+        ('const r = await p\n      .then(() => ({ deny: "no" }))\n    return r', "major"),
+        # E8: a method called on a call result or a local value that holds a refusal
+        ("const p = audit(e)\n    return p.then((r) => r)", "major"),
+        ("return audit(e).then((r) => r)", "major"),
+        ("return (await audit(e)).evaluate(e)", "major"),
+        # E8 on a value that holds no refusal: the method is not read, so a WARNING
         ("return make().evaluate(e)", "warning"),
         ("return (await load()).evaluate(e)", "warning"),
-        ("const p = audit(e)\n    return p.then((r) => r)", "warning"),
         # controls: pass-through values, the hook's own parameters, globals, a non-refusing function
         ("const r = await next(e)\n    return r", "none"),
         ("const r = await calm(e)\n    return r", "none"),
+        ("const p = calm(e)\n    return p.then((r) => r)", "none"),
         ("const p = next(e)\n    return p.then((r) => r)", "none"),
         ("return e", "none"),
         ("return next(e).then((r) => r)", "none"),
         ('return $.tool.call("x", {}).then((r) => r)', "none"),
         ("return Promise.resolve(next(e))", "none"),
+        # a callback that is a property or method of a returned object literal is not what the hook returns
+        ('return { handlers: { m() { return { deny: "no" } } } }', "none"),
+        ('return { cb: () => ({ deny: "no" }) }', "none"),
+        # inside a grouping paren or a call the hook returns, a refusing property callback keeps the round-3
+        # WARNING (a refusal could not be ruled out): never lowered, never raised to MAJOR (V3 control shape)
+        ('return ({ cb: () => ({ deny: "no" }) })', "warning"),
+        ('return ({ handlers: { m() { return { deny: "no" } } } })', "warning"),
+        ('return run({ cb: () => ({ deny: "no" }) })', "warning"),
+        # an inner declaration shadows a let; its refusal is not the let's value
+        (
+            'let v = await next(e)\n    items.forEach(() => {\n      const v = { deny: "no" }\n    })\n    return v',
+            "none",
+        ),
+        # a var redeclared in an inner block of the same function is the same variable; in a nested
+        # function it is a different one
+        ('var v = null\n    if (e.x) {\n      var v = { deny: "no" }\n    }\n    return v', "major"),
+        ('var v = null\n    items.forEach(function () {\n      var v = { deny: "no" }\n    })\n    return v', "none"),
     ],
 )
 def test_variable_nested_and_call_result_refusals_are_never_silent(tmp_path: Path, body: str, want: str) -> None:
@@ -348,6 +375,31 @@ def test_variable_nested_and_call_result_refusals_are_never_silent(tmp_path: Pat
 def test_held_refusal_names_the_variable(tmp_path: Path) -> None:
     findings = scan(tmp_path, {"hooks/register.js": entry(TOP, hook_body('const v = { deny: "no" }\n    return v'))})
     assert "held in `v`" in majors(findings)[0].message
+
+
+@pytest.mark.parametrize(
+    ("body", "path"),
+    [
+        ('let v = { deny: "no" }\n    return v', "held in `v`, a let"),
+        ('return p.then(() => ({ deny: "no" }))', "returned by a callback at line"),
+        ("const p = audit(e)\n    return p.then((r) => r)", "through `.then(...)` on `p`"),
+        ("return audit(e).then((r) => r)", "through `.then(...)` on the result of `audit(...)`"),
+    ],
+)
+def test_indirect_refusal_names_its_path(tmp_path: Path, body: str, path: str) -> None:
+    """Round 4: the MAJOR names how the refusal reaches the hook's result, so an author can find it."""
+    findings = scan(tmp_path, {"hooks/register.js": entry(TOP, hook_body(body))})
+    assert path in majors(findings)[0].message
+
+
+def test_unread_chain_warning_says_a_refusal_could_not_be_ruled_out(tmp_path: Path) -> None:
+    """Round 4 (b): a WARNING of the gate rule says plainly that a refusal could not be ruled out, for a
+    literal event whose chain is unread and for a non-literal event."""
+    literal = scan(tmp_path / "a", {"hooks/register.js": entry(TOP, hook_body("return verdict"))})
+    assert "a refusal could not be ruled out" in warnings(literal)[0].message
+    dynamic = "on(EV, async ($, e, next) => {\n    return verdict\n  })"
+    other = scan(tmp_path / "b", {"hooks/register.js": entry(TOP + '\nconst EV = "fs." + "read"', dynamic)})
+    assert "a refusal could not be ruled out" in warnings(other)[0].message
 
 
 def test_held_value_stops_at_its_statement(tmp_path: Path) -> None:
