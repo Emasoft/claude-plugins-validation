@@ -1228,6 +1228,7 @@ def lint_javascript(
                 ts_files,
                 report,
                 timeout=_LINTER_TIMEOUT_DEFAULT,
+                extra_args=("--format=json",),
                 own_repo=own_repo,
             )
             if not ran:
@@ -1235,9 +1236,7 @@ def lint_javascript(
             if result is not None and result.returncode == 0:
                 report.passed(f"oxlint passed for {len(ts_files)} TS file(s)")
             elif result is not None and result.returncode is not None:
-                for line in (result.stdout or "").splitlines()[:20]:
-                    if line.strip():
-                        report.minor(f"oxlint: {line.strip()}")
+                ok = _parse_oxlint_json(repo_root, result, report) and ok
         else:
             msg = f"TypeScript not linted: oxlint is not on PATH ({len(ts_files)} file(s)) - CPV ships no TypeScript parser (TRDD-Y633WUHQ R5)"
             if strict_missing_tools:
@@ -1296,6 +1295,68 @@ def _parse_eslint_json(repo_root: Path, result: subprocess.CompletedProcess[str]
             else:
                 report.minor(f"{label}: {text}", rel, line)
     return ok
+
+
+def _parse_oxlint_json(repo_root: Path, result: subprocess.CompletedProcess[str] | lint_sandbox.ToolResult, report: ValidationReport) -> bool:
+    """Turn oxlint --format=json output into ONE row per diagnostic; False on a MAJOR (a broken run).
+
+    Issue #317: the old path turned every printed line of the pretty output into a MINOR row and kept only the
+    first 20 lines, so 3 findings became 17 rows (code frames, help, summary) and findings past line 20 were
+    silently dropped. Each diagnostic is now one MINOR row (the severity the old rows had) with its file and line,
+    with no cap. oxlint only reaches here on a non-zero exit, so output that is not the documented
+    ``{"diagnostics": [...]}`` object, or that holds no diagnostic at all, is a MAJOR: a failed run must never read
+    as a pass.
+    """
+    stdout = (result.stdout or "").strip()
+    if not stdout:
+        err = (result.stderr or "").strip()
+        report.major(
+            f"oxlint exited non-zero (rc={result.returncode}) with no JSON output - "
+            f"likely a config/runtime error: {err[:200] or 'see logs'}"
+        )
+        return False
+    # run_tool splits a long file list into argv batches and joins each batch's stdout, so the text can hold
+    # SEVERAL JSON documents back to back. Decode them all; every one must be a {"diagnostics": [...]} object.
+    decoder = json.JSONDecoder()
+    diagnostics: list[object] = []
+    pos = 0
+    while pos < len(stdout):
+        try:
+            data, end = decoder.raw_decode(stdout, pos)
+        except json.JSONDecodeError:
+            report.major(f"oxlint: output unparseable (rc={result.returncode}, expected --format=json) - see logs")
+            return False
+        batch_diags = data.get("diagnostics") if isinstance(data, dict) else None
+        if not isinstance(batch_diags, list):
+            report.major(f"oxlint: output unparseable (rc={result.returncode}, no diagnostics list) - see logs")
+            return False
+        diagnostics.extend(batch_diags)
+        pos = end
+        while pos < len(stdout) and stdout[pos].isspace():
+            pos += 1
+    rows = 0
+    for diag in diagnostics:
+        if not isinstance(diag, dict):
+            continue
+        filename = str(diag.get("filename") or "")
+        # The cwd of the spawn is the mirror root, so a relative filename is already plugin-relative; an absolute
+        # one was rewritten to the target path by the sandbox map_back and is made relative here.
+        rel = _relpath(repo_root, filename) if filename and Path(filename).is_absolute() else (filename or None)
+        line = None
+        labels = diag.get("labels")
+        if isinstance(labels, list) and labels and isinstance(labels[0], dict):
+            span = labels[0].get("span")
+            if isinstance(span, dict) and isinstance(span.get("line"), int) and span["line"] > 0:
+                line = span["line"]
+        code = str(diag.get("code") or "")
+        text = str(diag.get("message") or "Unknown issue")
+        label = f"oxlint {code}" if code else "oxlint"
+        report.minor(f"{label}: {text}", rel, line)
+        rows += 1
+    if rows == 0:
+        report.major(f"oxlint exited non-zero (rc={result.returncode}) but reported no diagnostic - see logs")
+        return False
+    return True
 
 
 def lint_shell(
