@@ -244,3 +244,11 @@ def test_readme_prose_entity_blocks_strict_gate_and_inline_code_does_not(
     # The exit code is the one --strict gives for the most severe of those rows.
     highest = next(level for level in blocking_levels if any(r["level"] == level for r in rows))
     assert code == _STRICT_EXIT[highest], (code, highest)
+
+
+def test_invisible_text_remediation_names_the_text_fence_fix() -> None:
+    """TRDD-VCJKOD2Q box 4: the INVISIBLE_TEXT remediation the scanner loads names the fix for a code example, a fenced block tagged text."""
+    rule = next(r for r in native._get_rules() if r["id"] == RULE)
+    remediation = rule["remediation"]
+    assert "fenced code block tagged text" in remediation, remediation
+    assert "```text" in remediation, remediation

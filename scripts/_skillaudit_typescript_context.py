@@ -1879,7 +1879,184 @@ def _regex_open_groups_close_unrepeated(line: str, start: int, depth: int) -> bo
     return depth == 0
 
 
-def _is_anchored_repeat_in_unrepeated_groups(line: str) -> bool:
+# Issue #264 part (a), comment 4 (FN in the #291 clear): judging each repeat
+# group alone misses two attack shapes. (1) ADJACENT repeat groups that can
+# split the same input in several ways: ``(-[a-z]+)*(-[a-z]+)*`` is linear per
+# group but polynomial (n^k for k groups), and a ``*`` group can be empty, so
+# ``(-a+)*(\.\d+)*(-a+)*`` is ambiguous across its middle group too. (2) A
+# group on one LINE of a multi-line regex (``"(" +`` / ``"(-[a-z]+)*" +`` /
+# ``")*$"``): the enclosing repeat sits on another line the line-scoped parse
+# cannot see. Both now keep the finding firing; any doubt fires too.
+_REGEX_QUANTIFIED_SIMPLE_GROUP_RE: Final[re.Pattern[str]] = re.compile(
+    r"\((?:\?:)?(?P<body>[^()]*)\)(?:[?*+]|\{\d+(?:,\d*)?\})\??"
+)
+_REGEX_LITERAL_BOUNDARY_CHARS: Final[str] = '/\x27"`'
+_JS_STRING_CONCAT_RE: Final[re.Pattern[str]] = re.compile(r"[\x27\"`]\s*\+")
+
+
+def _regex_gap_kind(gap: str, delim: str | None) -> tuple[str, list[tuple[str, bool]]]:
+    """Classify the text between two quantified groups on one line, ``delim``
+    being the literal delimiter that encloses the group left of the gap:
+    ``transparent`` (it can match the empty string, so the groups are adjacent),
+    ``guarded`` (a mandatory token inside enclosing groups: not adjacent here,
+    but a later group may still follow the left one), ``separating`` (a
+    mandatory token, an alternation, or the end of that literal and the start of
+    another), or ``doubt``. Also returns the gap tokens left after group parens
+    are stripped (the only part that can consume input)."""
+    if not gap:
+        return "transparent", []
+    if delim is None or _JS_STRING_CONCAT_RE.search(gap):
+        # A string concatenation (``"..." + "..."``) assembles ONE regex.
+        return "doubt", []
+    delims = 0
+    has_bar = has_paren = False
+    kept: list[str] = []
+    i = 0
+    while i < len(gap):
+        ch = gap[i]
+        if ch == "\\":
+            kept.append(gap[i : i + 2])
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(gap, i)
+            if end is None:
+                return "doubt", []
+            kept.append(gap[i:end])
+            i = end
+            continue
+        if ch == "(":
+            # An opener of a group the right-hand group sits in: strip it.
+            if gap.startswith("(?", i) and not gap.startswith("(?:", i):
+                return "doubt", []
+            has_paren = True
+            i += 3 if gap.startswith("(?:", i) else 1
+            continue
+        if ch == ")":
+            # A closer of a group the left-hand group sits in: strip it with an
+            # optional ``?``; a REPEATED enclosing group is never adjacency.
+            if gap[i + 1 : i + 2] in ("*", "+", "{"):
+                return "doubt", []
+            has_paren = True
+            i += 2 if gap[i + 1 : i + 2] == "?" else 1
+            continue
+        # Only the enclosing delimiter ends the literal; any other quote or
+        # slash is an ordinary regex character (``/(-a+)*\x27?\x27?(-a+)*/``).
+        delims += ch == delim
+        has_bar = has_bar or ch == "|"
+        kept.append(ch)
+        i += 1
+    if delims:
+        # Two literals need a closing AND an opening delimiter.
+        return ("separating" if delims >= 2 else "doubt"), []
+    if has_bar:
+        return ("doubt" if has_paren else "separating"), []
+    rest = "".join(kept)
+    tokens = _regex_body_tokens(rest) if rest else []
+    if tokens is None:
+        return "doubt", []
+    # Zero-width ``\b`` / ``\B`` never separate two groups; a mangled escape
+    # left by the removal fails to compile and lands in doubt. Scanned text is
+    # compiled here, so every compile failure (``x{99999999999}`` raises
+    # OverflowError, not re.error) is doubt, never an exception.
+    core = rest.replace("\\b", "").replace("\\B", "")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            empty = re.fullmatch(core, "") is not None
+    except (re.error, OverflowError, ValueError, RecursionError):
+        return "doubt", []
+    if empty:
+        return "transparent", tokens
+    return ("guarded" if has_paren else "separating"), []
+
+
+def _regex_enclosing_delimiter(line: str, pos: int) -> str | None:
+    """The last literal delimiter character (``/``, quote, backtick) before
+    ``line[pos]``, skipping escapes and character classes; ``None`` if none."""
+    last: str | None = None
+    i = 0
+    while i < pos:
+        ch = line[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(line, i)
+            if end is not None and end <= pos:
+                i = end
+                continue
+        if ch in _REGEX_LITERAL_BOUNDARY_CHARS:
+            last = ch
+        i += 1
+    return last
+
+
+def _regex_group_lead_char(body: str) -> str | None:
+    """The mandatory single literal character a group body starts with, or
+    ``None`` (a class, a wildcard, a quantified or unparsable first token)."""
+    tokens = _regex_body_tokens(body)
+    if not tokens or tokens[0][1]:
+        return None
+    first = tokens[0][0]
+    if first.startswith("\\"):
+        return None if first[1].isalnum() else first[1]
+    if first.startswith("[") or first == ".":
+        return None
+    return first
+
+
+def _regex_repeat_groups_are_ambiguous(line: str) -> bool:
+    """True iff two quantified groups on ``line`` are adjacent (only optional
+    tokens or stripped group parens between them) and the later one can start
+    inside an earlier one of the same run: its lead character is matchable by an
+    earlier group body or gap token, or it has no single literal lead. A
+    ``guarded`` gap keeps the run (an optional enclosing group can be skipped,
+    so a later group may follow an earlier one). Doubt returns True."""
+    run: list[list[tuple[str, bool]] | None] = []
+    prev_start = prev_end = -1
+    for g in _REGEX_QUANTIFIED_SIMPLE_GROUP_RE.finditer(line):
+        if line[g.start() - 1 : g.start()] == "\\":
+            return True
+        if prev_end >= 0:
+            gap = line[prev_end : g.start()]
+            delim = _regex_enclosing_delimiter(line, prev_start) if gap else None
+            kind, gap_tokens = _regex_gap_kind(gap, delim)
+            if kind == "doubt":
+                return True
+            if kind == "separating":
+                run = []
+            elif kind == "transparent":
+                if gap_tokens:
+                    run.append(gap_tokens)
+                lead = _regex_group_lead_char(g.group("body"))
+                for earlier in run:
+                    if earlier is None or lead is None:
+                        return True
+                    if any(_regex_token_can_match(tok, lead) for tok, _ in earlier):
+                        return True
+        run.append(_regex_body_tokens(g.group("body")))
+        prev_start, prev_end = g.start(), g.end()
+    return False
+
+
+def _regex_line_is_fragment(line: str, prev_line: str, next_line: str, start: int, end: int) -> bool:
+    """True iff the regex text around ``line[start:end]`` may continue on another
+    line: a ``+`` concatenation at the end/start of this or a neighbour line, or
+    no literal delimiter before or after the match on this line (the group sits
+    inside a multi-line template literal)."""
+    if line.rstrip().endswith("+") or line.lstrip().startswith("+"):
+        return True
+    if prev_line.rstrip().endswith("+") or next_line.lstrip().startswith("+"):
+        return True
+    if _is_js_comment_line(line):
+        return False
+    before = any(c in line[:start] for c in _REGEX_LITERAL_BOUNDARY_CHARS)
+    after = any(c in line[end:] for c in _REGEX_LITERAL_BOUNDARY_CHARS)
+    return not (before and after)
+
+
+def _is_anchored_repeat_in_unrepeated_groups(line: str, prev_line: str = "", next_line: str = "") -> bool:
     """True iff EVERY catalog REGEX_DOS pattern-2 match on ``line`` is either the
     #264 version idiom or a delimiter-anchored repeat group (``(?:-[a-z]+)*``)
     whose enclosing groups are all closed on the line and never repeated
@@ -1887,11 +2064,16 @@ def _is_anchored_repeat_in_unrepeated_groups(line: str) -> bool:
     match the classifier is handed: the scanner reports only the leftmost
     pattern-2 match per line, so judging it alone would let a safe regex hide a
     catastrophic one later on the same line (``/macos(?:-a+)*/, /^(a+)+$/``).
+    Issue #264(a): also False when the line is a fragment of a multi-line regex
+    (``prev_line`` / ``next_line`` are its neighbours) or holds adjacent repeat
+    groups that can split the same input in several ways.
     Any doubt returns False, which keeps the finding firing."""
     found = list(_REGEX_DOS_REPEAT_GROUP_RE.finditer(line))
     if not found:
         return False
     for m in found:
+        if _regex_line_is_fragment(line, prev_line, next_line, m.start(), m.end()):
+            return False
         text = m.group(0)
         if _is_versionish_regex_quantifier(text):
             continue
@@ -1906,7 +2088,7 @@ def _is_anchored_repeat_in_unrepeated_groups(line: str) -> bool:
         opened = _regex_open_groups(line[: m.start() + last])
         if opened is None or not _regex_open_groups_close_unrepeated(line, m.end(), len(opened)):
             return False
-    return True
+    return not _regex_repeat_groups_are_ambiguous(line)
 
 
 def _regex_has_catastrophic_shape(pattern: str, *, delimiter_anchored_ok: bool = False) -> bool:
@@ -2530,12 +2712,13 @@ def classify(
     # The ``fullmatch`` guard keeps findings of the OTHER REGEX_DOS patterns
     # (``new RegExp(req...)``, ``RegExp(...+``) firing: only a pattern-2 finding
     # may be cleared here.
-    if (
-        rule_id == "REGEX_DOS"
-        and _REGEX_DOS_REPEAT_GROUP_RE.fullmatch(match)
-        and _is_anchored_repeat_in_unrepeated_groups(line)
-    ):
-        return "safe_literal"
+    if rule_id == "REGEX_DOS" and _REGEX_DOS_REPEAT_GROUP_RE.fullmatch(match):
+        # Issue #264(a): neighbour lines expose a multi-line regex fragment.
+        lines = source.split("\n")
+        prev_line = lines[line_idx - 1] if line_idx > 0 else ""
+        next_line = lines[line_idx + 1] if line_idx + 1 < len(lines) else ""
+        if _is_anchored_repeat_in_unrepeated_groups(line, prev_line, next_line):
+            return "safe_literal"
 
     # issue #91 FP — REGEX_DOS on a dynamically-built ``new RegExp(...)`` whose
     # first argument is constant string literals + ``+``-joined non-user

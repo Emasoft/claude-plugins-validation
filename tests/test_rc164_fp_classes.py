@@ -375,3 +375,125 @@ class TestOsChmodUnplaceableIsT3:
         vsec.check_phase2e_extras(root, report)
         rows = [r for r in report.results if r.message.startswith("RC-164")]
         assert rows and {r.level for r in rows} == {"INFO"}
+
+
+# ════════════════════════════════════════════════════════════════════════
+# G — issue 317: a whole-line `//` comment in a JS / TS source
+# ════════════════════════════════════════════════════════════════════════
+
+# A redirect into an in-plugin script (fires critical wherever it is code).
+_WR = "echo x " + _GT + " $CLAUDE_PLUGIN_ROOT/hooks/x.sh"
+_HD = "cat " + _GT + " hooks/a.sh <<EOF"
+_BT = chr(96)  # a backtick, built so the source holds no literal one
+_HTML_OPEN = "<" + "!--"  # JS Annex B `<!--` line-comment opener
+_HTML_CLOSE = "--" + ">"  # JS Annex B `-->` line-leading closer
+
+
+def _crit_lines(content: str, plugin_root: Path, rel: str) -> list[int]:
+    found = guard.inplugin_script_write_findings(content, rel, plugin_root)
+    return sorted(f.line_no for f in found if f.tier == "critical")
+
+
+class TestJsLineCommentIsNotAWrite:
+    """A line that is lexically a `//` comment is not a program; every `//`
+    that is NOT a line comment (string, URL, template text, block comment,
+    shell file) keeps firing. The code rows use `_HD` (a heredoc opener in a
+    string): a redirect whose destination token runs into the closing `");`
+    is silent on HEAD 5a2dbf51 already, a separate false negative."""
+
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            # the issue 317 shape: a comment describing what the parser handles
+            ("hooks/x.ts", "// " + _HD + " is parsed by handleHeredoc\n"),
+            ("hooks/x.ts", "    // " + _WR + "\n"),
+            ("hooks/x.js", "//\t" + _WR + "\n"),
+            ("hooks/x.mjs", "// " + _WR + "\n"),
+            ("hooks/x.cjs", "// " + _WR + "\n"),
+            # a closed block comment and a closed template before the comment
+            ("hooks/x.ts", "/* header */\nconst t = `a ${b} c`;\n// " + _WR + "\n"),
+            ("hooks/x.ts", "#!/usr/bin/env node\n// " + _WR + "\n"),
+        ],
+    )
+    def test_line_comment_is_silent(self, root: Path, rel: str, src: str) -> None:
+        assert tiers(src, root, rel) == []
+
+    def test_real_write_in_the_same_file_still_fires(self, root: Path) -> None:
+        src = "// note: " + _WR + '\nrun("' + _HD + '");\n'
+        assert _crit_lines(src, root, "hooks/x.ts") == [2]
+
+    @pytest.mark.parametrize(
+        ("rel", "src"),
+        [
+            # the same text as CODE
+            ("hooks/x.ts", 'run("' + _HD + '");\n'),
+            # a path in a string after code on the same line
+            ("hooks/x.ts", 'const a = 1; run("' + _HD + '"); // note\n'),
+            # `//` inside a string literal / URL before the write
+            ("hooks/x.ts", 'fetch("https://x/.claude/y"); run("' + _HD + '");\n'),
+            # a line that starts with a string holding `//`
+            ("hooks/x.ts", 'const a = [\n  "// ' + _HD + '",\n];\n'),
+            # template literal text spanning lines
+            ("hooks/x.ts", "const s = `\n// " + _WR + "\n`;\nrun(s);\n"),
+            ("hooks/x.ts", "const s = `${f(`x`)} {\n// " + _WR + "\n`;\n"),
+            # a string continued by a trailing backslash
+            ("hooks/x.ts", 'const s = "start \\\n// ' + _HD + '";\n'),
+            # a block comment that hides code after it
+            ("hooks/x.ts", '/* note */ run("' + _HD + '");\n'),
+            ("hooks/x.ts", '/*\n// still inside */ run("' + _HD + '");\n'),
+            # fail closed: after a lone `/` followed by a backtick the lexer
+            # cannot tell regex from division, so no later line is skipped
+            ("hooks/x.ts", "const r = a / b + `\n// " + _WR + "\n`;\n"),
+            ("hooks/x.ts", "const r = /`/;\n// " + _WR + "\n"),
+            # not a comment in a shell file, nor in a shell-shebang JS file
+            ("hooks/x.sh", "#!/bin/sh\n// " + _HD + "\n"),
+            ("hooks/x.js", "#!/bin/sh\n// ; " + _WR + "\n"),
+            # `//bin/echo` is a command path, never `// ` comment text
+            ("hooks/x.js", "//bin/" + _WR + "\n"),
+            # a shebang whose interpreter is a shell, though it names node
+            ("hooks/x.js", "#!/usr/bin/env -S node=1 sh\n// ; " + _WR + "\n"),
+            # JS line terminators other than LF end a `//` comment: the code
+            # after them runs, so the lexer fails closed on them
+            ("hooks/x.ts", "// x\N{LINE SEPARATOR}run(\x22" + _HD + "\x22);\n"),
+            ("hooks/x.ts", "// x\N{PARAGRAPH SEPARATOR}run(\x22" + _HD + "\x22);\n"),
+            ("hooks/x.ts", "// x\rrun(\x22" + _HD + "\x22);\n"),
+            # a quoted backtick inside `${ }` does not close the template
+            ("hooks/x.ts", "const s = `${\x22`\x22} {\n// " + _WR + "\n`;\n"),
+            # JSX children are text, not comments: .tsx / .jsx are not skipped
+            ("hooks/x.tsx", "// " + _WR + "\n"),
+            ("hooks/x.jsx", "// " + _WR + "\n"),
+        ],
+    )
+    def test_non_comment_slashes_still_fire(self, root: Path, rel: str, src: str) -> None:
+        assert "critical" in tiers(src, root, rel)
+
+    @pytest.mark.parametrize(
+        ("rel", "src", "target"),
+        [
+            # Annex B HTML-like comments (sloppy-mode .js / .cjs): `<!--` and a
+            # line-leading `-->` open a line comment, so the lexer misreads a
+            # later quote or backtick and would skip a `//` line that node runs
+            # inside a real template or string. Probes C01-C04 of the G5 verify.
+            ("hooks/x.cjs", _HTML_OPEN + " " + _BT + "\nconst s = " + _BT + "\n// ; " + _WR + "\n" + _BT + ";\n", 3),
+            ("hooks/x.js", _HTML_OPEN + " " + _BT + "\nconst s = " + _BT + "\n// ; " + _WR + "\n" + _BT + ";\n", 3),
+            ("hooks/x.cjs", _HTML_OPEN + ' " \\\nconst s = "a \\\n// ; ' + _WR + '";\n', 3),
+            ("hooks/x.cjs", "x = 1\n" + _HTML_CLOSE + " " + _BT + "\nconst s = " + _BT + "\n// ; " + _WR + "\n" + _BT + ";\n", 4),
+            # `-->` right after a block comment that closes on its own line
+            ("hooks/x.cjs", "/*\n x */ " + _HTML_CLOSE + " " + _BT + "\nconst s = " + _BT + "\n// ; " + _WR + "\n" + _BT + ";\n", 4),
+            # `<!--` after a lone `/` (division or regex): the file has a marker
+            ("hooks/x.cjs", "a = b / c " + _HTML_OPEN + " x\n// ; " + _WR + "\n", 2),
+        ],
+    )
+    def test_html_comment_marker_fails_closed(self, root: Path, rel: str, src: str, target: int) -> None:
+        assert target in _crit_lines(src, root, rel)
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            # near misses: `-->` not at the line start, `<!` without the dashes
+            "while (n --> 0) {}\n// " + _WR + "\n",
+            "const a = 1; // <! not a marker\n// " + _WR + "\n",
+        ],
+    )
+    def test_ordinary_comment_without_a_marker_is_still_skipped(self, root: Path, src: str) -> None:
+        assert tiers(src, root, "hooks/x.cjs") == []

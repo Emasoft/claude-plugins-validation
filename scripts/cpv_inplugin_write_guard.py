@@ -721,6 +721,131 @@ def _line_contexts(lines: list[str], rel_path: str, shell_file: bool) -> list[_L
     return out
 
 
+# Issue #317: JavaScript / TypeScript sources, where `//` opens a line comment.
+# A comment is not a program, so a path it mentions is never a write. `.tsx` /
+# `.jsx` are deliberately absent: inside JSX children a line starting `//` is
+# element TEXT, and this lexer does not parse JSX.
+_JS_LINE_COMMENT_SUFFIXES: Final[frozenset[str]] = frozenset({".ts", ".js", ".mjs", ".cjs"})
+# A shebang whose interpreter token (the program itself, or the one `env` /
+# `env -S` runs) is a JS runtime. Any OTHER shebang (a shell) makes the file
+# something the `//` lexer does not describe, so no line of it is skipped.
+_JS_SHEBANG_RE: Final[re.Pattern[str]] = re.compile(
+    r"^#!\s*(?:\S*/)?(?:env\s+(?:-S\s+)?)?(?:node|nodejs|deno|bun|ts-node|tsx)(?:\s|$)"
+)
+# JS line terminators besides LF: each ends a `//` comment, so text after one on
+# the same split line is code. The lexer does not split on them; it stops.
+_JS_EXTRA_LINE_TERMINATORS: Final[tuple[str, ...]] = ("\r", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}")
+
+
+def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
+    """0-based indices of the lines that are lexically a whole-line ``//`` comment.
+
+    Narrow by design (issue #317, owner: security first). A line qualifies only
+    when ALL hold:
+
+    * the file suffix is in ``_JS_LINE_COMMENT_SUFFIXES`` and line 1 is not a
+      non-JS shebang (a shell would run the same line as a command);
+    * after indentation the line is ``//`` followed by whitespace or the end of
+      the line (``//bin/x`` is a command path to a shell);
+    * the lexer is in plain code where the line starts: NOT inside a block
+      comment, a template literal (``${ }`` nesting tracked) or a quoted string
+      continued by a trailing backslash. There the same text is content (a
+      template literal can carry a command the file runs) or it can close the
+      block and run code after the close.
+
+    A regex literal and a division both start with a lone ``/``. When the text
+    after one could change the state carried to the next line (a backtick, a
+    block-comment opener, a trailing backslash, a brace inside ``${ }``), the
+    lexer cannot tell which it is and stops: no later line qualifies, so those
+    findings stay (fail closed). Otherwise the rest of that line cannot change
+    the carried state under either reading and is passed over. A CR, LINE
+    SEPARATOR or PARAGRAPH SEPARATOR inside a line (JS line terminators the
+    caller does not split on) stops the lexer the same way.
+    """
+    if Path(rel_path).suffix.lower() not in _JS_LINE_COMMENT_SUFFIXES:
+        return frozenset()
+    start = 0
+    if lines and lines[0].startswith("#!"):
+        if _JS_SHEBANG_RE.match(lines[0]) is None:
+            return frozenset()
+        start = 1
+    out: set[int] = set()
+    modes: list[int] = []  # -1: template text; n >= 0: inside `${ }` at brace depth n
+    block = False
+    quote = ""  # a quoted string carried over by a trailing backslash
+    for idx in range(start, len(lines)):
+        line = lines[idx].rstrip("\r")
+        if any(t in line for t in _JS_EXTRA_LINE_TERMINATORS):
+            return frozenset(out)  # a second JS line hides here: fail closed
+        body = line.lstrip()
+        if not block and body.startswith("-->"):
+            return frozenset()  # line-leading HTML-like comment closer: fail closed
+        if not modes and not block and not quote and body.startswith("//"):
+            if len(body) == 2 or body[2].isspace():
+                out.add(idx)
+            continue  # either way the rest of the line is comment text
+        i, n = 0, len(line)
+        while i < n:
+            if not block and line.startswith("<!--", i):
+                # Annex B HTML-like comment (sloppy .js / .cjs): node reads the rest
+                # of the line as a comment, so the lexer misreads later quotes and
+                # skips a real `//` line. Fail closed for the whole file.
+                return frozenset()
+            ch = line[i]
+            if block:
+                end = line.find("*/", i)
+                if end < 0:
+                    break
+                block, i = False, end + 2
+                if line[i:].lstrip().startswith("-->"):
+                    return frozenset()  # HTML-like comment closer after a block: fail closed
+            elif quote:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+                i += 1
+            elif modes and modes[-1] == -1:  # template text
+                if ch == "\\":
+                    i += 2
+                elif ch == "`":
+                    modes.pop()
+                    i += 1
+                elif line.startswith("${", i):
+                    modes.append(0)
+                    i += 2
+                else:
+                    i += 1
+            elif line.startswith("//", i):
+                break
+            elif line.startswith("/*", i):
+                block, i = True, i + 2
+            elif ch == "/":
+                rest = line[i + 1 :]
+                if "<!--" in rest:
+                    return frozenset()  # HTML-like comment opener: fail closed
+                if "`" in rest or "/*" in rest or rest.endswith("\\") or (modes and ("{" in rest or "}" in rest)):
+                    return frozenset(out)
+                break
+            else:
+                if ch in '\x27"':
+                    quote = ch
+                elif ch == "`":
+                    modes.append(-1)
+                elif ch == "{" and modes:
+                    modes[-1] += 1
+                elif ch == "}" and modes:
+                    if modes[-1] == 0:
+                        modes.pop()  # back to the template text
+                    else:
+                        modes[-1] -= 1
+                i += 1
+        if quote and i <= n:
+            quote = ""  # unterminated, no trailing backslash: it ends at the line
+    return frozenset(out)
+
+
 def _heredoc_delimiters(line: str) -> list[str]:
     """Delimiters of the heredocs a shell line opens (``<<<`` herestrings excluded)."""
     delims: list[str] = []
@@ -1206,6 +1331,8 @@ def _regex_path_findings(
     self_path = rel_path if _is_shell_script(rel_path, lines) else None
     doc_only = is_documentation_only_path(rel_path)
     contexts = _line_contexts(lines, rel_path, self_path is not None)
+    # Issue #317: whole-line `//` comments of a JS / TS source (lexer-gated).
+    js_comments = _js_line_comment_lines(lines, rel_path)
     # Issue #248: one linear pre-pass, never a per-chmod rescan (O(n), not O(n²)).
     md_scan = _md_chmod_prepass(lines, contexts) if rel_path.lower().endswith((".md", ".markdown")) else None
     md_top: dict[str, frozenset[str] | None] = {}
@@ -1254,7 +1381,7 @@ def _regex_path_findings(
             cwd_before, cwd_events = root_n, []
 
         stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped or stripped.startswith("#") or idx in js_comments:
             continue
         # Copy carve-out FIRST — a verbatim copy is always ALLOWED, even when
         # its destination is in-plugin (that is the rule's whole point).

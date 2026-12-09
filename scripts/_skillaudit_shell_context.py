@@ -31,7 +31,6 @@ this minimal start without changing the dispatcher contract.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Final
@@ -1637,39 +1636,14 @@ def _is_bounded_promise_double_raf(line: str) -> bool:
     return arg == pm.group("res") or arg in {"resolve", "res", "r", "done"}
 
 
-def _plugin_root_for(file_path: str) -> Path:
-    """Resolve the plugin root for the file being scanned (issue #63).
-
-    Walks up from ``file_path`` to the nearest ancestor containing a
-    ``.claude-plugin/`` directory; failing that, honours the worker env var
-    ``CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT`` already used by the native scanner;
-    failing that, falls back to ``Path(file_path).parent`` — which makes the
-    C1 "inside plugin root" gate LIKELIER to FAIL, the fail-safe direction
-    (an under-resolved root keeps the finding CRITICAL rather than clearing
-    it on a too-wide tree)."""
-    try:
-        here = Path(file_path).resolve()
-    except (OSError, RuntimeError, ValueError):
-        env = os.environ.get("CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT")
-        return Path(env) if env else Path(file_path).parent
-    for ancestor in (here, *here.parents):
-        try:
-            if (ancestor / ".claude-plugin").is_dir():
-                return ancestor
-        except OSError:
-            break
-    env = os.environ.get("CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT")
-    if env:
-        return Path(env)
-    return here.parent
-
-
 def classify(
     file_path: str,
     content: str,
     line_idx: int,
     match: str,
     rule_id: str,
+    *,
+    plugin_root: Path | None = None,
 ) -> str:
     """Return ``"safe_doc"`` iff ``line_idx`` is inside an OPEN print
     heredoc (opener has been seen on a previous line, closer has not yet
@@ -1762,7 +1736,14 @@ def classify(
     # external / dirty / exploitable target → stays CRITICAL. The import is
     # lazy because cpv_persistence_target → scan_content → this classifier,
     # so a module-top import would be circular.
-    if rule_id == "PERSISTENCE":
+    #
+    # TRDD-S6NRURC3: the root is ONLY the scanned plugin root the scanner passes
+    # in. It used to come from a walk-up for ``.claude-plugin`` starting at the
+    # cwd-resolved (root-RELATIVE) path, then from the
+    # CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT env var, so the plugin the user stood in
+    # (or an env var) decided which daemon was judged: a clean decoy outside the
+    # scanned plugin cleared a dirty install. No root known → no clear.
+    if rule_id == "PERSISTENCE" and plugin_root is not None:
         try:
             from cpv_persistence_target import (  # type: ignore[import-not-found]
                 persistence_launches_clean_inert_target,
@@ -1770,7 +1751,7 @@ def classify(
         except ImportError:
             persistence_launches_clean_inert_target = None  # type: ignore[assignment]
         if persistence_launches_clean_inert_target is not None and persistence_launches_clean_inert_target(
-            line_text, file_path, _plugin_root_for(file_path), full_content=content
+            line_text, file_path, plugin_root, full_content=content
         ):
             return "safe_literal"
 
