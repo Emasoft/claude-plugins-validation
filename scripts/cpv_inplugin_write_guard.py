@@ -204,7 +204,10 @@ _SHEBANG_BODY_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 # explicit signal the written file is a runnable script even with no suffix.
 # Group 1 is the target path token. re2-safe.
 _CHMOD_EXEC_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
-    re.compile(r"\bchmod\s+(?:-[A-Za-z]+\s+)*(?:\+x|a\+x|u\+x|[0-7]*[1357][0-7]*)\s+(\S+)"),
+    # `[0246]*[1357][0-7]*` is the same language as `[0-7]*[1357][0-7]*` (a mode
+    # with at least one x-granting digit) but unambiguous: the first 1/3/5/7 is
+    # fixed by the prefix, so a long run of digits cannot backtrack quadratically.
+    re.compile(r"\bchmod\s+(?:-[A-Za-z]+\s+)*(?:\+x|a\+x|u\+x|[0246]*[1357][0-7]*)\s+(\S+)"),
     re.compile(r"\bos\.chmod\s*\(\s*([^,]+),"),  # os.chmod(path, 0o755)
 )
 
@@ -284,9 +287,7 @@ def _line_is_copy(line: str) -> bool:
 # ⇒ PASS (lenient). re2-safe throughout.
 _PY_WRITE_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     # open(DST, "w"|"a"|"x"|"w+"|"wb"|…) — a write/append/create mode.
-    re.compile(
-        r"(?:^|[^.\w])open\s*\(\s*([^,)]+?)\s*,\s*['\"][rwax+bt]*[wax][rwax+bt]*['\"]"
-    ),
+    re.compile(r"(?:^|[^.\w])open\s*\(\s*([^,)]+?)\s*,\s*['\"][rwax+bt]*[wax][rwax+bt]*['\"]"),
     # Path(DST).write_text(...) / .write_bytes(...)
     re.compile(r"(?:^|[^.\w])Path\s*\(\s*([^)]+?)\s*\)\s*\.\s*write_(?:text|bytes)\s*\("),
     # DST_VAR.write_text(...) / .write_bytes(...) — a Path object in a variable;
@@ -377,6 +378,7 @@ def _dest_token(line: str, match: re.Match[str], group: int = 1) -> str:
         i += 1
     return line[start:]
 
+
 # A heredoc opener whose redirect targets a file: ``cat > DST <<EOF`` /
 # ``cat >> DST <<'EOF'`` / ``tee DST <<EOF``. Group 1 is the destination. Used
 # to recover the heredoc body (to script-gate it by a written shebang) AND the
@@ -394,9 +396,7 @@ _HEREDOC_REDIRECT_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 # The heredoc-body delimiter opener (to walk to the body's first line for the
 # shebang script-gate). re2-safe — the delimiter may be unquoted, single-, or
 # double-quoted (enumerated alternation, NO backreference).
-_HEREDOC_OPEN_RE: Final[re.Pattern[str]] = re.compile(
-    r"<<-?\s*(?:'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\"|([A-Za-z_]\w*))"
-)
+_HEREDOC_OPEN_RE: Final[re.Pattern[str]] = re.compile(r"<<-?\s*(?:'([A-Za-z_]\w*)'|\"([A-Za-z_]\w*)\"|([A-Za-z_]\w*))")
 
 
 def _heredoc_body_after(lines: list[str], opener_idx: int) -> str | None:
@@ -468,9 +468,7 @@ def _tail_has_script_suffix(tail: str) -> bool:
     return _is_script_destination("_" + frag)
 
 
-def _destination_in_tree(
-    dst_expr: str, plugin_root: Path, self_path: str | None = None
-) -> bool:
+def _destination_in_tree(dst_expr: str, plugin_root: Path, self_path: str | None = None) -> bool:
     """True iff ``dst_expr`` PROVABLY resolves inside the plugin tree.
 
     Two-stage, both reusing ``cpv_persistence_target`` so the in-tree decision
@@ -550,9 +548,7 @@ def _fence_bounds(lines: list[str], idx: int, rel_path: str) -> tuple[int, int]:
     return (lo, len(lines)) if open_fence and lo <= idx else (0, len(lines))
 
 
-def _resolve_name_destination(
-    lines: list[str], lo: int, hi: int, before_idx: int, name: str
-) -> str | None:
+def _resolve_name_destination(lines: list[str], lo: int, hi: int, before_idx: int, name: str) -> str | None:
     """Reduce ``NAME``'s last assignment before ``before_idx`` to a path candidate.
 
     This is the fix for the DEAD script-gate: pattern 3 (`VAR.write_text(...)`)
@@ -669,14 +665,10 @@ def _chmod_target(
 
 def _unresolved(text: str, plugin_root: Path, self_path: str | None) -> bool:
     """True iff the fold cannot turn ``text`` into a concrete path."""
-    return _has_unplaceable_param(text, self_path) or (
-        _fold_to_plugin_root(text, plugin_root, self_path) is None
-    )
+    return _has_unplaceable_param(text, self_path) or (_fold_to_plugin_root(text, plugin_root, self_path) is None)
 
 
-def _regex_tier(
-    dst: str, plugin_root: Path, self_path: str | None
-) -> str | None:
+def _regex_tier(dst: str, plugin_root: Path, self_path: str | None) -> str | None:
     """Tier a REGEX-path destination, or ``None`` for no finding.
 
     ``critical`` — the whole destination folds in-tree AND is a script.
@@ -710,9 +702,7 @@ def _regex_tier(
         return None
     parts = raw.split("/")
     last = parts[-1]
-    if not last or (
-        not _unresolved(last, plugin_root, self_path) and not _tail_has_script_suffix(last)
-    ):
+    if not last or (not _unresolved(last, plugin_root, self_path) and not _tail_has_script_suffix(last)):
         return None
     head = ""
     for k in range(1, len(parts)):
@@ -731,7 +721,13 @@ def _regex_tier(
 
 _DATA_ONLY_SUFFIXES: Final[frozenset[str]] = frozenset({".jsonl", ".ndjson"})
 _BLOCKQUOTE_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:>[ \t]?)+")
-_FENCE_OPEN_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:```|~~~)\s*([^\s`{]*)")
+# A fence line: a run of 3+ backticks or tildes (group 1) and the rest of the line
+# (group 2). The run length and character are compared in Python, not here.
+_FENCE_RUN_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_FENCE_INFO_RE: Final[re.Pattern[str]] = re.compile(r"\s*([^\s`{]*)")
+# Leading whitespace of 4+ columns (a tab counts as up to 4): CommonMark reads such
+# a line as an indented code block, not a fence — the tracker reports it as doubt.
+_FENCE_DEEP_INDENT_RE: Final[re.Pattern[str]] = re.compile(r"^(?: {4}|[ ]{0,3}\t)")
 # Fence info strings whose body is SHELL — the only fences where a `cd` moves
 # the working directory the next line writes into.
 _SHELL_FENCE_LANGS: Final[frozenset[str]] = frozenset(
@@ -744,25 +740,52 @@ class _LineCtx(NamedTuple):
     marker: bool  # the fence line itself
     prose: bool  # markdown text OUTSIDE any fence
     shell: bool  # shell semantics apply (a shell script / a shell-tagged fence)
+    doubt: bool = False  # fence structure the renderer and a reader may read differently
 
 
 def _line_contexts(lines: list[str], rel_path: str, shell_file: bool) -> list[_LineCtx]:
-    """Classify every line; a non-markdown file is one code scope."""
+    """Classify every line; a non-markdown file is one code scope.
+
+    Fences follow CommonMark (H1 item 3): a fence closes only on a fence of the
+    SAME character, at least as long as the opener, with no info string, so
+    `~~~` never closes a backtick fence and a 3-backtick line inside a
+    4-backtick fence is content. Any fence-looking line that therefore stays
+    inside a fence, a backtick opener whose info string holds a backtick (which
+    CommonMark reads as inline code), and any opener or closer indented 4+ columns
+    (CommonMark: an indented code block, not a fence) is reported as ``doubt`` —
+    the renderer and a naive reader may disagree there, so the #248 narrowing
+    gives up. The tracker itself still accepts any indentation, as before."""
     if not rel_path.lower().endswith((".md", ".markdown")):
         return [_LineCtx(0, False, False, shell_file)] * len(lines)
     out: list[_LineCtx] = []
     scope = 0
     lang: str | None = None  # None = outside a fence; "" = an untagged fence
+    fence_char = ""
+    fence_len = 0
     for line in lines:
-        mo = _FENCE_OPEN_RE.match(line)
-        if mo is not None:
+        mo = _FENCE_RUN_RE.match(line)
+        deep = mo is not None and _FENCE_DEEP_INDENT_RE.match(line) is not None
+        if lang is None:
+            if mo is None:
+                out.append(_LineCtx(scope, False, True, False))
+                continue
+            run, rest = mo.group(1), mo.group(2)
             scope += 1
-            lang = mo.group(1).lower() if lang is None else None
-            out.append(_LineCtx(scope, True, False, False))
-        elif lang is None:
-            out.append(_LineCtx(scope, False, True, False))
+            info = _FENCE_INFO_RE.match(rest)
+            lang = info.group(1).lower() if info is not None else ""
+            fence_char, fence_len = run[0], len(run)
+            out.append(_LineCtx(scope, True, False, False, deep or (fence_char == "`" and "`" in rest)))
+        elif (
+            mo is not None
+            and mo.group(1)[0] == fence_char
+            and len(mo.group(1)) >= fence_len
+            and not mo.group(2).strip()
+        ):
+            scope += 1
+            lang = None
+            out.append(_LineCtx(scope, True, False, False, deep))
         else:
-            out.append(_LineCtx(scope, False, False, lang in _SHELL_FENCE_LANGS))
+            out.append(_LineCtx(scope, False, False, lang in _SHELL_FENCE_LANGS, mo is not None))
     return out
 
 
@@ -1010,12 +1033,8 @@ _ASSIGN_RE: Final[re.Pattern[str]] = re.compile(
     r"^\s*(?:(?:export|local|readonly|declare(?:\s+-\w+)*)\s+)?([A-Za-z_]\w*)=([^\s;&|]+)"
 )
 _VAR_REF_RE: Final[re.Pattern[str]] = re.compile(r"\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)")
-_ENV_DEFAULT_RE: Final[re.Pattern[str]] = re.compile(
-    r"\$\{(CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA):?[-=][^}]*\}"
-)
-_CD_PWD_RE: Final[re.Pattern[str]] = re.compile(
-    r"^\$\(\s*cd\s+(.+?)\s*(?:&&|;)\s*pwd(?:\s+-P)?\s*\)$"
-)
+_ENV_DEFAULT_RE: Final[re.Pattern[str]] = re.compile(r"\$\{(CLAUDE_PLUGIN_ROOT|CLAUDE_PLUGIN_DATA):?[-=][^}]*\}")
+_CD_PWD_RE: Final[re.Pattern[str]] = re.compile(r"^\$\(\s*cd\s+(.+?)\s*(?:&&|;)\s*pwd(?:\s+-P)?\s*\)$")
 
 
 def _quoted_at(line: str, pos: int) -> bool:
@@ -1078,9 +1097,7 @@ class _ShellCwd:
         # under Claude Code — fold it like the bare variable.
         return _ENV_DEFAULT_RE.sub(r"${\1}", raw)
 
-    def _target(
-        self, target: str | None, cur: Path | None, plugin_root: Path, self_path: str | None
-    ) -> Path | None:
+    def _target(self, target: str | None, cur: Path | None, plugin_root: Path, self_path: str | None) -> Path | None:
         raw = self._expand(_bare(target or ""))
         if not raw or raw == "-":
             return None  # bare `cd` → $HOME; `cd -` → the previous dir
@@ -1135,9 +1152,7 @@ class _ShellCwd:
         return before, events
 
 
-def _cwd_at(
-    before: Path | None, events: list[tuple[int, Path | None]], pos: int
-) -> Path | None:
+def _cwd_at(before: Path | None, events: list[tuple[int, Path | None]], pos: int) -> Path | None:
     """The shell's cwd at column ``pos``: the last `cd` left of it, else ``before``."""
     here = before
     for cd_pos, after in events:
@@ -1194,10 +1209,32 @@ _MD_DIR_CHANGE_WORD_RE: Final[re.Pattern[str]] = re.compile(
 # `env -C dir` / `env --chdir` / `sudo -D dir` / `sudo --chdir` (combined short
 # flags such as `env -iC` included) — the wrappers that move chmod's directory
 # without a cd word. Case-insensitive, so `-c` / `-d` count too (stricter).
-_MD_WRAPPER_CHDIR_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?:^|[^A-Za-z0-9_])(?:env|sudo)(?:\s.*)?(?:\s-[A-Za-z]*[CD]|--chdir)",
-    re.IGNORECASE,
-)
+# Two linear searches, never one pattern with `.*` between the wrapper word and
+# the flag: that shape backtracked quadratically on `env env env …` (H1 item 1).
+_MD_WRAPPER_HEAD_RE: Final[re.Pattern[str]] = re.compile(r"(?:^|[^A-Za-z0-9_])(?:env|sudo)", re.IGNORECASE)
+_MD_WRAPPER_FLAG_RE: Final[re.Pattern[str]] = re.compile(r"\s-[A-Za-z]*[CD]|--chdir", re.IGNORECASE)
+_MD_LONG_CHDIR_RE: Final[re.Pattern[str]] = re.compile(r"--chdir", re.IGNORECASE)
+_MD_WS_RE: Final[re.Pattern[str]] = re.compile(r"\s")
+
+
+def _md_wrapper_chdir(line: str) -> bool:
+    """True iff an `env` / `sudo` word is followed, later on the line, by a
+    directory-changing flag. Linear: one scan for the right-most flag, one scan
+    over the wrapper words, each judged in O(1) against that position."""
+    last_flag = -1
+    for fm in _MD_WRAPPER_FLAG_RE.finditer(line):
+        last_flag = fm.start()
+    if last_flag < 0:
+        return False
+    for hm in _MD_WRAPPER_HEAD_RE.finditer(line):
+        end = hm.end()
+        # The flag either starts exactly at the word end (`--chdir`), or the word
+        # is followed by whitespace and the flag sits anywhere after it.
+        if _MD_LONG_CHDIR_RE.match(line, end) or (_MD_WS_RE.match(line, end) and last_flag >= end):
+            return True
+    return False
+
+
 # Any mention of the plugin's own root, anywhere in the file, means the page may
 # send the reader into the plugin tree: no narrowing for that file (#248 review B1).
 _MD_PLUGIN_ROOT_MENTION_RE: Final[re.Pattern[str]] = re.compile(
@@ -1207,13 +1244,22 @@ _MD_PLUGIN_ROOT_MENTION_RE: Final[re.Pattern[str]] = re.compile(
 # A line that may CREATE or WRITE a path (prose or fence). Every path component
 # on such a line counts as created at runtime, so a chmod of it keeps the finding.
 _MD_CREATE_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r">|(?:^|[^A-Za-z0-9_])(?:mkdir|cp|mv|install|tee|touch|ln|git|clone|curl|wget|unzip"
+    r">|symlink|symboliclink|hardlink|mklink|junction"
+    r"|(?:^|[^A-Za-z0-9_])(?:mkdir|cp|mv|install|tee|touch|ln|link|new-item|git|clone|curl|wget|unzip"
     r"|tar|rsync|ditto|scp|sftp|dd|cpio|7z|7za|unar|bsdtar|gunzip|bunzip2|xz|sed|cat"
     r"|printf|echo|mktemp|npm|npx|pnpm|yarn|bun|uv|pip|makedirs|write_text|write_bytes"
     r"|copy|copyfile|copytree|rename|move)(?:[^A-Za-z0-9_]|$)",
     re.IGNORECASE,
 )
 _MD_COMPONENT_SPLIT_RE: Final[re.Pattern[str]] = re.compile(r"[\s/\\'\"`$(){}\[\];&|<>=:,*?~!]+")
+# Any link-making word anywhere in the file sets the FILE-WIDE flag (H1 item 4):
+# a link can be named on one line and chmod-ed through on another, so the
+# per-line component set of `_MD_CREATE_LINE_RE` is not enough. `symlink` and
+# friends are substrings on purpose (`symlink_to(`, `symlinkSync(`, `SymbolicLink`).
+_MD_LINK_WORD_RE: Final[re.Pattern[str]] = re.compile(
+    r"symlink|symboliclink|hardlink|mklink|junction|(?:^|[^A-Za-z0-9_])ln(?:[^A-Za-z0-9_]|$)",
+    re.IGNORECASE,
+)
 # A chmod target the narrowing may judge: plain ASCII relative segments only
 # (no `$`, `~`, glob, quote residue, backslash, absolute path, drive letter).
 _MD_LITERAL_REL_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$")
@@ -1221,9 +1267,13 @@ _MD_CHMOD_LINE_RE: Final[re.Pattern[str]] = re.compile(r"^chmod\s")
 
 
 def _norm_segment(seg: str) -> str:
-    """NFC + casefold: macOS/Windows resolve `Scripts/` (or a decomposed accent)
-    to the shipped `scripts/`, so the comparison must too."""
-    return unicodedata.normalize("NFC", seg).casefold()
+    """NFC + casefold, trailing dots and spaces stripped.
+
+    macOS/Windows resolve `Scripts/` (or a decomposed accent) to the shipped
+    `scripts/`, and Windows drops trailing dots and spaces from a path segment
+    (`bin./x` is `bin/x`), so the comparison must too. A segment of only dots or
+    spaces becomes the empty string; callers treat that as not judgeable."""
+    return unicodedata.normalize("NFC", seg).casefold().rstrip(". ")
 
 
 class _MdChmodScan(NamedTuple):
@@ -1245,20 +1295,32 @@ def _md_fence_line_risky(line: str) -> bool:
 
 
 def _md_chmod_prepass(lines: list[str], contexts: list[_LineCtx]) -> _MdChmodScan:
-    """ONE linear pass over a markdown file (issue #248)."""
+    """ONE linear pass over a markdown file (issue #248).
+
+    H1 (red-team 5): the FILE-WIDE directory-change flag is also set by (a) ANY
+    fence line, whatever the info string, that is not a plain safe command line
+    (an obfuscated `c""d` / `eval` / `source` in another fence moves the reader
+    just as a literal `cd` does), (b) any fence-structure doubt reported by the
+    tracker, and (c) any link-making word (a link can aim a later chmod into the
+    plugin tree under a name this pass never sees on the chmod line).
+    """
     risky: set[int] = set()
     dir_change = False
     created: set[str] = set()
     for line, ctx in zip(lines, contexts):
+        fence_risky = not ctx.prose and not ctx.marker and _md_fence_line_risky(line)
         if not dir_change and (
-            _MD_DIR_CHANGE_WORD_RE.search(line)
+            ctx.doubt
+            or fence_risky
+            or _MD_DIR_CHANGE_WORD_RE.search(line)
             or _MD_PLUGIN_ROOT_MENTION_RE.search(line)
-            or (not ctx.prose and _MD_WRAPPER_CHDIR_RE.search(line))
+            or _MD_LINK_WORD_RE.search(line)
+            or (not ctx.prose and _md_wrapper_chdir(line))
         ):
             dir_change = True
         if ctx.marker:
             continue
-        if not ctx.prose and ctx.scope not in risky and _md_fence_line_risky(line):
+        if fence_risky:
             risky.add(ctx.scope)
         if _MD_CREATE_LINE_RE.search(line):
             created.update(_norm_segment(c) for c in _MD_COMPONENT_SPLIT_RE.split(line) if c)
@@ -1368,7 +1430,10 @@ def _md_reader_project_chmod(
     if any(s in (".", "..") for s in segments):
         return False
     first = segments[0]
-    if first.startswith("-") or _norm_segment(first) in scan.created:
+    norm_first = _norm_segment(first)
+    # A segment made only of dots/spaces normalizes to "" (Windows strips them):
+    # it names no judgeable directory, so the finding stays (H1 item 5).
+    if first.startswith("-") or not norm_first or norm_first in scan.created:
         return False
     # One top-level lookup per scanned FILE (``top_cache``), never per chmod: the
     # index stamp costs a git process, and 2000 chmods must stay linear.
@@ -1378,7 +1443,6 @@ def _md_reader_project_chmod(
         top_cache["v"] = _plugin_top_level(plugin_root)
     top_level = top_cache["v"]
     return top_level is not None and not _md_segment_shipped(first, top_level)
-
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -1418,10 +1482,14 @@ _DATA_DEST_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
 # `--location-trusted` all slipped through a deny list). Short flags may be
 # clustered; the output flag may end a cluster (`-fsSLo FILE`).
 _DL_CURL_SHORT: Final[str] = "fsSL"
-_DL_CURL_LONG: Final[frozenset[str]] = frozenset({"--fail", "--silent", "--show-error", "--location", "--fail-with-body"})
+_DL_CURL_LONG: Final[frozenset[str]] = frozenset(
+    {"--fail", "--silent", "--show-error", "--location", "--fail-with-body"}
+)
 _DL_WGET_SHORT: Final[str] = "q"
 _DL_WGET_LONG: Final[frozenset[str]] = frozenset({"--quiet", "--no-verbose"})
-_DL_SHA_FLAGS: Final[frozenset[str]] = frozenset({"-c", "--check", "--status", "--quiet", "--strict", "-w", "--warn", "-"})
+_DL_SHA_FLAGS: Final[frozenset[str]] = frozenset(
+    {"-c", "--check", "--status", "--quiet", "--strict", "-w", "--warn", "-"}
+)
 # `set` options a straight-line install scope may use.
 _DEP_SET_OPTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (re.compile(r"^[-+][euxo]+$"),)
 _DEP_SET_LONG: Final[frozenset[str]] = frozenset({"pipefail", "errexit", "nounset", "xtrace"})
@@ -1724,9 +1792,10 @@ def _dep_install_cleared_lines(lines: list[str], contexts: list["_LineCtx"]) -> 
         runs = [k for k in code if kinds[k] == "run"]
         others = [k for k in code if kinds[k] != "run"]
         downloaded = {rest for _, (rest, _) in cands}
-        if runs and (min(runs) < max(others, default=-1) or any(
-            _data_dest_rest((_sh_tokens(lines[k].strip()) or [""])[0]) not in downloaded for k in runs
-        )):
+        if runs and (
+            min(runs) < max(others, default=-1)
+            or any(_data_dest_rest((_sh_tokens(lines[k].strip()) or [""])[0]) not in downloaded for k in runs)
+        ):
             continue
         errexit: dict[int, bool] = {}
         on = False
@@ -1809,9 +1878,7 @@ def inplugin_script_write_findings(
             seen = {f.line_no for f in findings}
             findings.extend(
                 f
-                for f in _regex_path_findings(
-                    content, rel_path, plugin_root, include_py_patterns=False
-                )
+                for f in _regex_path_findings(content, rel_path, plugin_root, include_py_patterns=False)
                 if f.line_no not in seen
             )
             return findings
@@ -1923,9 +1990,7 @@ def _regex_path_findings(
             if judged is None or not _destination_in_tree(judged, plugin_root, self_path):
                 continue  # lenient — unresolvable / out-of-tree destination
             body = _heredoc_body_after(lines, idx)
-            is_script = _is_script_destination(dst) or (
-                body is not None and _body_starts_with_shebang(body)
-            )
+            is_script = _is_script_destination(dst) or (body is not None and _body_starts_with_shebang(body))
             if is_script:
                 findings.append(
                     WriteFinding(
@@ -2101,9 +2166,7 @@ def _regex_path_findings(
             )
         )
     ):
-        unskipped = _regex_path_findings(
-            content, rel_path, plugin_root, include_py_patterns, skip_js_comments=False
-        )
+        unskipped = _regex_path_findings(content, rel_path, plugin_root, include_py_patterns, skip_js_comments=False)
         hidden = [f.line_no for f in unskipped if f.tier == "critical" and f.line_no - 1 in js_comments]
         if hidden:
             findings.append(_js_comment_skip_info(hidden, rel_path))
@@ -2155,9 +2218,7 @@ def _js_comment_skip_info(sites: list[int], rel_path: str) -> WriteFinding:
 # ────────────────────────────────────────────────────────────────────────
 
 
-def _ast_path_findings(
-    sinks: list["AstWriteSink"], rel_path: str, plugin_root: Path
-) -> list[WriteFinding]:
+def _ast_path_findings(sinks: list["AstWriteSink"], rel_path: str, plugin_root: Path) -> list[WriteFinding]:
     """Tier every AST write sink; aggregate the T3 sites into ONE info."""
     findings: list[WriteFinding] = []
     seen_lines: set[int] = set()
@@ -2168,8 +2229,7 @@ def _ast_path_findings(
             continue
         rendered = sink.rendered
         is_script = sink.script_evidence is not None or (
-            rendered.literal_tail is not None
-            and _tail_has_script_suffix(rendered.literal_tail)
+            rendered.literal_tail is not None and _tail_has_script_suffix(rendered.literal_tail)
         )
         if rendered.has_unknown_prefix:
             # No placeable root — the destination can be neither proven in-tree
@@ -2178,16 +2238,16 @@ def _ast_path_findings(
                 unresolved_sites.append(sink.line_no)
             continue
         foldable = rendered.foldable
-        in_tree = bool(foldable.strip()) and _destination_in_tree(
-            foldable, plugin_root, rel_path
-        )
+        in_tree = bool(foldable.strip()) and _destination_in_tree(foldable, plugin_root, rel_path)
         if in_tree:
             if is_script:
                 tier = "critical"
                 why = (
                     "shebang body"
                     if sink.script_evidence == "shebang"
-                    else "chmod +x" if sink.script_evidence == "chmod" else "script suffix"
+                    else "chmod +x"
+                    if sink.script_evidence == "chmod"
+                    else "script suffix"
                 )
                 message = (
                     f"in-plugin script written via {sink.sink} to "
