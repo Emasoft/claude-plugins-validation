@@ -497,3 +497,65 @@ class TestJsLineCommentIsNotAWrite:
     )
     def test_ordinary_comment_without_a_marker_is_still_skipped(self, root: Path, src: str) -> None:
         assert tiers(src, root, "hooks/x.cjs") == []
+
+# ════════════════════════════════════════════════════════════════════════
+# G5 holds A27, A28, A04 (lane-b holds section 5): STRICTER only. Each one
+# removes `//` skips and never adds one, so no attack can start to pass.
+# ════════════════════════════════════════════════════════════════════════
+
+_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"  # U+FEFF, named so the source holds no raw BOM
+_LT = "<"  # JSX tags are built from _LT / _GT like every other needle here
+
+class TestJsLexerStricterHolds:
+    """A27: a BOM before `#!` defeats every shebang (kernel, node, shell), so
+    the file can only run through a shell fallback or an explicit interpreter:
+    no line of it is skipped. A28: `//` is a separate shell word only before an
+    ASCII space or tab. A04: Bun parses JSX in `.js`, where a `//` line inside
+    an element is TEXT, so a JSX-tag shape in code fails the whole file closed."""
+
+    def test_bom_before_shell_shebang_fails_closed(self, root: Path) -> None:
+        src = _BOM + "#!/bin/sh\n// ; " + _WR + "\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    def test_bom_before_node_shebang_fails_closed(self, root: Path) -> None:
+        src = _BOM + "#!/usr/bin/env node\n// ; " + _WR + "\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        "space",
+        [
+            "\N{NO-BREAK SPACE}",
+            "\N{EM SPACE}",
+            "\N{IDEOGRAPHIC SPACE}",
+            "\N{INFORMATION SEPARATOR FOUR}",
+        ],
+        ids=["U+00A0", "U+2003", "U+3000", "U+001C"],
+    )
+    def test_unicode_space_after_slashes_is_not_a_comment_skip(self, root: Path, space: str) -> None:
+        src = "//" + space + _WR + "\n"
+        assert 1 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        ("src", "target"),
+        [
+            # element text: `<x>` opens an element, the `//` line is text in it
+            ("const e = " + _LT + "x" + _GT + "\n// ; " + _WR + "\n" + _LT + "/x" + _GT + ";\n", 2),
+            # a fragment `<>` alone
+            ("const e = " + _LT + _GT + "\n// ; " + _WR + "\n", 2),
+            # a closing `</` alone, AFTER the `//` line: the whole file fails closed
+            ("// ; " + _WR + "\nconst e = " + _LT + "/x" + _GT + ";\n", 1),
+            # a tag after a lone `/` (division or regex) on the same line
+            ("x = a / 2; e = " + _LT + "x" + _GT + "\n// ; " + _WR + "\n", 2),
+            # JSX names may start with `_` or `$` as well as a letter
+            ("const e = " + _LT + "_x" + _GT + "\n// ; " + _WR + "\n", 2),
+            ("const e = " + _LT + "$x" + _GT + "\n// ; " + _WR + "\n", 2),
+        ],
+    )
+    def test_jsx_tag_shape_in_js_fails_closed(self, root: Path, src: str, target: int) -> None:
+        assert target in _crit_lines(src, root, "hooks/x.js")
+
+    def test_plain_js_comment_without_a_jsx_shape_is_still_skipped(self, root: Path) -> None:
+        """Control: the issue 317 FP fix survives in a .js file with no JSX shape
+        (a `<` followed by a space is a comparison, not a tag)."""
+        src = "const a = 1;\n// benign comment: " + _WR + "\nif (a " + _LT + " 2) {}\n"
+        assert tiers(src, root, "hooks/x.js") == []
