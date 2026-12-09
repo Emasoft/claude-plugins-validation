@@ -38,6 +38,50 @@ unresolvable destination PASSES (so a legitimate code-generation plugin
 computing project paths is not over-flagged). The residual gap (a computed
 in-plugin path slips) is accepted for now and tracked by TRDD-ETDWX70R.
 
+**THE DEPENDENCY-INSTALL CARVE-OUT (issue #324, owner ruling):** installing a
+runtime dependency into the DATA tree is what the Claude Code docs recommend
+(a SessionStart hook running ``npm install`` into ``${CLAUDE_PLUGIN_DATA}``), so
+RC-164 does not forbid it, from a declared and verifiable source only:
+
+* a PACKAGE-MANAGER install (npm / pnpm / yarn / bun / pip / uv / cargo) into
+  DATA. It is not one of the write primitives this guard detects, so it never
+  produces a row. The guard does NOT check that a lockfile or a pinned version
+  exists; a script written on the same line by a redirect, a heredoc or a
+  Python primitive is still judged and still fires;
+* a DOWNLOAD of a GitHub release asset whose bytes are checked against a
+  SHA-256 digest in the same flow. Only a shell scope (a shell script, or one
+  shell-tagged Markdown fence) that is a STRAIGHT-LINE script qualifies: every
+  code line is a release download, a SHA-256 check, a `set` of e/u/x/o /
+  pipefail, a `mkdir`, a three-word chmod, an echo / printf, or (last) a run of
+  a downloaded path. A function, alias, source / `.`, eval, exec, trap, export,
+  command / builtin prefix, any assignment (PATH, IFS, BASH_ENV, ENV ...), any
+  if / for / while / case, subshell, group, `;` / `&` / `&&` / `||` chain,
+  pipe or redirect outside those shapes, any heredoc and any command
+  substitution makes the whole scope ineligible. Then every condition of
+  ``_dep_install_cleared_lines`` must hold: a curl / wget line with only the
+  allowed options and exactly ONE operand, an exact
+  ``https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>`` URL (no
+  userinfo, port, query, fragment or percent-escape; tag not ``latest``); one
+  literal output under ``${CLAUDE_PLUGIN_DATA}`` (no ``..``, no ``$`` in the
+  rest, not single-quoted); a LATER line ``echo "<64-hex literal>  <output>"``
+  piped to ``sha256sum -c`` or ``shasum -a 256 -c``, ending in ``|| exit`` /
+  ``|| exit N`` (N not 0) or run while ``set -e`` is in effect; and no other line
+  of the scope naming the output, except, after the check, a chmod of it or a
+  run of it. Then the download redirect and that chmod are cleared, nothing else.
+  The digest proves INTEGRITY (the bytes cannot change after the source was
+  scanned), not TRUST: any github.com owner qualifies, the plugin author
+  included, and the downloaded bytes are never scanned by CPV, exactly like a
+  package-manager install.
+
+Everything else still fires as before: an unpinned or non-release URL, plain
+http, a digest that is not a literal, a checksum file, a check whose failure
+does not stop the flow, a destination in the ROOT tree or outside DATA, any
+rewrite of the output, and any generated script (heredoc, echo, printf). Not
+carved out at all: Python and JS writes (the AST path and the regex Python
+primitives), and the ``~/.claude/plugins/data/<slug>/`` literal. A
+``curl -o`` / ``wget -O`` write is not a detected primitive today, so an
+unverified one produces no row of its own; its chmod still fires.
+
 Self-scan-clean: this analyzer's own write-primitive needles live in
 ALL-CAPS ``*_PATTERNS`` ``Final`` collections (the pattern-source shape) so
 CPV's own self-scan reads them as rule DATA and does not self-flag — the same
@@ -58,6 +102,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import shlex
 import subprocess
 import unicodedata
 from pathlib import Path
@@ -1335,6 +1380,403 @@ def _md_reader_project_chmod(
     return top_level is not None and not _md_segment_shipped(first, top_level)
 
 
+
+# ────────────────────────────────────────────────────────────────────────
+# Dependency-install carve-out (issue #324)
+# ────────────────────────────────────────────────────────────────────────
+
+# Owner ruling on issue #324: RC-164 must not forbid a runtime dependency
+# installed into ${CLAUDE_PLUGIN_DATA}, the pattern the Claude Code docs
+# recommend. A package-manager install never reaches a finding (it is not one of
+# the write primitives above). A DOWNLOAD written through a redirect, then marked
+# executable, does, so it is carved out here, and only when every condition of
+# ``_dep_install_cleared_lines`` holds. All patterns are re2-safe (no lookaround).
+#
+# An EXACT GitHub release asset URL, one literal argument: https only, host
+# github.com, no userinfo (`@`), no port (`:`), no query (`?`), no fragment
+# (`#`), no percent-escape, and no path segment starting with a dot. Group 1 is
+# the tag; the moving `latest` alias is rejected by the caller.
+_RELEASE_URL_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(
+        r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}"
+        r"/releases/download/([A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,127})/[A-Za-z0-9_+-][A-Za-z0-9_.+-]{0,254}$"
+    ),
+)
+# A SHA-256 digest literal written in the scanned source itself.
+_SHA256_HEX_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (re.compile(r"^[0-9a-fA-F]{64}$"),)
+# A destination anchored on ${CLAUDE_PLUGIN_DATA} with a literal rest. No segment
+# may start with a dot, so `.` and `..` (an escape from the DATA tree) never match.
+# Group 1 is the canonical rest (`/bin/tool`).
+_DATA_DEST_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(
+        r"^(?:\$\{CLAUDE_PLUGIN_DATA\}|\$CLAUDE_PLUGIN_DATA)"
+        r"((?:/[A-Za-z0-9_+@-][A-Za-z0-9_.+@-]*)+)$"
+    ),
+)
+# The ONLY options a download line may carry (red-team A9: `--url`, a second
+# schemeless URL operand, `--resolve`, `--connect-to`, `--proxy`, `-k`,
+# `--location-trusted` all slipped through a deny list). Short flags may be
+# clustered; the output flag may end a cluster (`-fsSLo FILE`).
+_DL_CURL_SHORT: Final[str] = "fsSL"
+_DL_CURL_LONG: Final[frozenset[str]] = frozenset({"--fail", "--silent", "--show-error", "--location", "--fail-with-body"})
+_DL_WGET_SHORT: Final[str] = "q"
+_DL_WGET_LONG: Final[frozenset[str]] = frozenset({"--quiet", "--no-verbose"})
+_DL_SHA_FLAGS: Final[frozenset[str]] = frozenset({"-c", "--check", "--status", "--quiet", "--strict", "-w", "--warn", "-"})
+# `set` options a straight-line install scope may use.
+_DEP_SET_OPTION_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (re.compile(r"^[-+][euxo]+$"),)
+_DEP_SET_LONG: Final[frozenset[str]] = frozenset({"pipefail", "errexit", "nounset", "xtrace"})
+# Scopes with more download candidates than this get no carve-out (the findings
+# stay), so the integrity scan below is bounded by 64 x lines, never quadratic.
+_DL_MAX_CANDIDATES: Final[int] = 64
+
+
+def _sh_tokens(line: str) -> list[str] | None:
+    """Shell words of ``line`` (quotes removed, `;&|<>()` runs split off), or None.
+
+    No expansion happens; an unbalanced quote returns None (the caller fails closed).
+    """
+    lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        return list(lex)
+    except ValueError:
+        return None
+
+
+def _is_sh_punct(tok: str) -> bool:
+    return bool(tok) and all(c in "();<>|&" for c in tok)
+
+
+def _data_dest_rest(tok: str) -> str | None:
+    """The canonical rest of a ${CLAUDE_PLUGIN_DATA}-anchored literal path, or None."""
+    mo = _DATA_DEST_PATTERNS[0].match(tok)
+    return mo.group(1) if mo else None
+
+
+def _dl_parse_args(body: list[str], curl: bool) -> tuple[list[str], list[str]] | None:
+    """``(operands, outputs)`` of a curl / wget argument list, or None on any option not allowed."""
+    letter, long_flag = ("o", "--output") if curl else ("O", "--output-document")
+    short_ok = _DL_CURL_SHORT if curl else _DL_WGET_SHORT
+    long_ok = _DL_CURL_LONG if curl else _DL_WGET_LONG
+    operands: list[str] = []
+    outs: list[str] = []
+    i = 0
+    while i < len(body):
+        tok = body[i]
+        if tok == long_flag:
+            if i + 1 >= len(body):
+                return None
+            outs.append(body[i + 1])
+            i += 2
+            continue
+        if tok.startswith(long_flag + "="):
+            outs.append(tok[len(long_flag) + 1 :])
+        elif tok.startswith("--"):
+            if tok not in long_ok:
+                return None
+        elif tok.startswith("-") and len(tok) > 1:
+            letters = tok[1:]
+            if letters.endswith(letter):
+                letters = letters[:-1]
+                if any(c not in short_ok for c in letters) or i + 1 >= len(body):
+                    return None
+                outs.append(body[i + 1])
+                i += 2
+                continue
+            if any(c not in short_ok for c in letters):
+                return None
+        else:
+            operands.append(tok)
+        i += 1
+    return operands, outs
+
+
+def _release_download(line: str) -> tuple[str, bool] | None:
+    """``(rest, via_redirect)`` of a pinned release download into DATA, or None.
+
+    Eligible: one curl / wget command alone on the line, carrying only the allowed
+    options, exactly ONE operand that is an exact GitHub release asset URL
+    (``_RELEASE_URL_PATTERNS``, tag not `latest`), and exactly one output file:
+    curl `-o` / `--output`, wget `-O` / `--output-document`, or (curl only) a
+    single plain `>` redirect as the last two words. The output must be a literal
+    ${CLAUDE_PLUGIN_DATA}/<rest> path that is not single-quoted.
+    """
+    if "`" in line or "$(" in line or "\x27$CLAUDE_PLUGIN_DATA" in line or "\x27${CLAUDE_PLUGIN_DATA" in line:
+        return None
+    toks = _sh_tokens(line.strip())
+    if not toks or toks[0] not in ("curl", "wget"):
+        return None
+    curl = toks[0] == "curl"
+    punct = [i for i, t in enumerate(toks) if _is_sh_punct(t)]
+    via_redirect = bool(punct)
+    if via_redirect:
+        p = punct[0]
+        if not curl or len(punct) != 1 or toks[p] != ">" or p != len(toks) - 2 or toks[p - 1].isdigit():
+            return None
+        body, dest = toks[1:p], toks[-1]
+    else:
+        body, dest = toks[1:], ""
+    parsed = _dl_parse_args(body, curl)
+    if parsed is None:
+        return None
+    operands, outs = parsed
+    if len(operands) != 1:
+        return None
+    mo = _RELEASE_URL_PATTERNS[0].match(operands[0])
+    if mo is None or mo.group(1).lower() == "latest":
+        return None
+    if via_redirect:
+        if outs:
+            return None
+    elif len(outs) != 1:
+        return None
+    else:
+        dest = outs[0]
+    rest = _data_dest_rest(dest)
+    return None if rest is None else (rest, via_redirect)
+
+
+def _sha256_check_parse(line: str) -> tuple[str, str] | None:
+    """``(rest, mode)`` of a SHA-256 check line, or None.
+
+    The ONLY accepted shape: ``echo "<64-hex>  <dest>" | sha256sum -c`` (or
+    ``shasum -a 256 -c``), the digest a literal in the source, the dest a literal
+    ${CLAUDE_PLUGIN_DATA} path, optionally followed by ``|| exit`` or ``|| exit N``
+    with N not 0. ``mode`` is ``"exit"`` with that tail, ``"plain"`` without it
+    (the caller then requires an active ``set -e``).
+    """
+    if "`" in line or "$(" in line:
+        return None
+    toks = _sh_tokens(line.strip())
+    if not toks or toks[0] != "echo":
+        return None
+    punct = [i for i, t in enumerate(toks) if _is_sh_punct(t)]
+    if not punct or toks[punct[0]] != "|":
+        return None
+    p = punct[0]
+    tail: list[str] = []
+    if len(punct) == 2 and toks[punct[1]] == "||":
+        tail = toks[punct[1] + 1 :]
+        if not tail or tail[0] != "exit" or len(tail) > 2:
+            return None
+        if len(tail) == 2 and (not tail[1].isdigit() or int(tail[1]) == 0):
+            return None
+        right = toks[p + 1 : punct[1]]
+    elif len(punct) == 1:
+        right = toks[p + 1 :]
+    else:
+        return None
+    words = " ".join(toks[1:p]).split()
+    if len(words) != 2 or not _SHA256_HEX_PATTERNS[0].match(words[0]):
+        return None
+    rest = _data_dest_rest(words[1].removeprefix("*"))
+    if rest is None or not right:
+        return None
+    flags = right[1:]
+    if right[0] == "shasum":
+        if "-a256" in flags:
+            flags = [f for f in flags if f != "-a256"]
+        elif "--algorithm=256" in flags:
+            flags = [f for f in flags if f != "--algorithm=256"]
+        else:
+            for opt in ("-a", "--algorithm"):
+                if opt in flags:
+                    k = flags.index(opt)
+                    if flags[k + 1 : k + 2] != ["256"]:
+                        return None
+                    flags = flags[:k] + flags[k + 2 :]
+                    break
+            else:
+                return None
+    elif right[0] != "sha256sum":
+        return None
+    if not ({"-c", "--check"} & set(flags)) or not set(flags) <= _DL_SHA_FLAGS:
+        return None
+    return rest, ("exit" if tail else "plain")
+
+
+def _sha256_check(line: str, rest: str) -> str | None:
+    """The mode of a SHA-256 check of ``${CLAUDE_PLUGIN_DATA}<rest>`` on ``line``, or None."""
+    parsed = _sha256_check_parse(line)
+    return parsed[1] if parsed is not None and parsed[0] == rest else None
+
+
+def _errexit_change(line: str) -> bool | None:
+    """True for a `set -e` / `set -o errexit`, False for its `+` undo, None otherwise."""
+    toks = _sh_tokens(line.strip())
+    if not toks or toks[0] != "set":
+        return None
+    state: bool | None = None
+    for k, tok in enumerate(toks[1:], start=1):
+        if tok in ("-o", "+o") and toks[k + 1 : k + 2] == ["errexit"]:
+            state = tok == "-o"
+        elif len(tok) > 1 and tok[0] in "-+" and tok[1] != "-" and "e" in tok[1:]:
+            state = tok[0] == "-"
+    return state
+
+
+def _dep_line_kind(line: str) -> str | None:
+    """The kind of one code line of an install scope, or None when it is not allowed.
+
+    Red-team rt1: the carve-out applies ONLY to a straight-line script, so a scope
+    is eligible only when EVERY code line is one of: a release download, a SHA-256
+    check, a `set` of e/u/x/o / pipefail options, a `mkdir`, a three-word `chmod`,
+    an `echo` / `printf`, or a run of a literal ${CLAUDE_PLUGIN_DATA} path. Any
+    shell operator outside those shapes (`;`, `&`, `&&`, `||`, a pipe, a redirect,
+    a subshell or group, a heredoc), any command substitution, and any other
+    command (if / for / while / case, a function definition, alias, source or `.`,
+    eval, exec, trap, export, command, builtin, an assignment such as PATH, IFS,
+    BASH_ENV or ENV) returns None, and the whole scope keeps its findings.
+    """
+    if "`" in line or "$(" in line or "<(" in line or ">(" in line:
+        return None
+    if _release_download(line) is not None:
+        return "download"
+    if _sha256_check_parse(line) is not None:
+        return "check"
+    toks = _sh_tokens(line.strip())
+    if not toks or any(_is_sh_punct(t) for t in toks):
+        return None
+    head = toks[0]
+    if head == "set":
+        ok = len(toks) > 1 and all(_DEP_SET_OPTION_PATTERNS[0].match(t) or t in _DEP_SET_LONG for t in toks[1:])
+        return "set" if ok else None
+    if head == "mkdir":
+        return "mkdir"
+    if head == "chmod" and len(toks) == 3:
+        return "chmod"
+    if head in ("echo", "printf"):
+        return "echo"
+    if _data_dest_rest(head) is not None:
+        return "run"
+    return None
+
+
+def _mentions_dest(line: str, rest: str) -> bool:
+    """True iff ``line`` may name ``${CLAUDE_PLUGIN_DATA}<rest>`` (fails closed).
+
+    Every line is tokenized (no substring fast path, red-team rt1 A6-A8): the file
+    name as a whole word or a path tail, or the canonical path, counts; an
+    unparseable line counts too.
+    """
+    base = rest.rsplit("/", 1)[-1]
+    toks = _sh_tokens(line.strip())
+    if toks is None:
+        return True
+    return any(t == base or t.endswith("/" + base) or _data_dest_rest(t) == rest for t in toks)
+
+
+def _dep_install_cleared_lines(lines: list[str], contexts: list["_LineCtx"]) -> dict[int, str]:
+    """Lines whose RC-164 finding a verified dependency download clears (issue #324).
+
+    Maps a line index to the DATA rest it may write (the download redirect) or mark
+    executable (a chmod of it). A shell scope (a shell script, or one shell-tagged
+    Markdown fence) is ELIGIBLE only when it is a straight-line script: every code
+    line has a ``_dep_line_kind`` (no function, alias, source, eval, exec, trap,
+    export, assignment, conditional, loop, subshell, operator chain, heredoc or
+    command substitution anywhere in it), and every run line comes after every
+    other line and runs a downloaded path. In an eligible scope a download at
+    line i is VERIFIED only when:
+
+    1. ``_release_download`` accepts line i (exact GitHub release asset URL, the
+       allowed options only, one literal ${CLAUDE_PLUGIN_DATA} output);
+    2. a later line j is ``_sha256_check`` of that same output, ending in
+       ``|| exit`` / ``|| exit N`` (N not 0), or plain while `set -e` is in effect
+       at j (line order is exact: the scope has no branch);
+    3. no other line of the scope names the output (``_mentions_dest``) except,
+       after j, a chmod of it or a run of it.
+
+    Cleared: the redirect of line i, and each such chmod line after j. Nothing
+    else: Python and JS writes, `~/.claude/plugins/data` literals, computed URLs
+    and computed digests all keep their findings. The SHA-256 proves the integrity
+    of the download, not trust in its publisher: any github.com owner qualifies.
+    Residual (disclosed): the inherited environment (PATH, exported functions,
+    BASH_ENV of the caller) is trusted, as for any hook command.
+    """
+    by_scope: dict[int, list[int]] = {}
+    delims: list[str] = []
+    scope = -1
+    for idx, line in enumerate(lines):
+        ctx = contexts[idx]
+        if ctx.scope != scope:
+            scope, delims = ctx.scope, []
+        if delims:
+            # A heredoc body is content, not code. Its opener line is never an
+            # allowed kind, so a scope holding one is not eligible anyway.
+            if line.strip() == delims[0]:
+                delims.pop(0)
+            continue
+        if not ctx.shell or ctx.marker:
+            continue
+        delims.extend(_heredoc_delimiters(line))
+        by_scope.setdefault(scope, []).append(idx)
+
+    cleared: dict[int, str] = {}
+    for idxs in by_scope.values():
+        code = [k for k in idxs if lines[k].strip() and not lines[k].strip().startswith("#")]
+        kinds = {k: _dep_line_kind(lines[k]) for k in code}
+        if any(v is None for v in kinds.values()):
+            continue
+        cands = [(k, dl) for k in code if kinds[k] == "download" for dl in [_release_download(lines[k])] if dl]
+        if not cands or len(cands) > _DL_MAX_CANDIDATES:
+            continue
+        runs = [k for k in code if kinds[k] == "run"]
+        others = [k for k in code if kinds[k] != "run"]
+        downloaded = {rest for _, (rest, _) in cands}
+        if runs and (min(runs) < max(others, default=-1) or any(
+            _data_dest_rest((_sh_tokens(lines[k].strip()) or [""])[0]) not in downloaded for k in runs
+        )):
+            continue
+        errexit: dict[int, bool] = {}
+        on = False
+        for k in code:
+            errexit[k] = on
+            change = _errexit_change(lines[k])
+            if change is not None:
+                on = change
+        for i, (rest, via_redirect) in cands:
+            verify = next(
+                (
+                    j
+                    for j in code
+                    if j > i
+                    and kinds[j] == "check"
+                    and (mode := _sha256_check(lines[j], rest)) is not None
+                    and (mode == "exit" or errexit[j])
+                ),
+                None,
+            )
+            if verify is None:
+                continue
+            chmods: list[int] = []
+            clean = True
+            for k in code:
+                if k in (i, verify) or not _mentions_dest(lines[k], rest):
+                    continue
+                toks = _sh_tokens(lines[k].strip()) or []
+                if k > verify and kinds[k] == "chmod" and _data_dest_rest(toks[2]) == rest:
+                    chmods.append(k)
+                elif k > verify and kinds[k] == "run" and _data_dest_rest(toks[0]) == rest:
+                    continue
+                else:
+                    clean = False
+                    break
+            if not clean:
+                continue
+            if via_redirect:
+                cleared[i] = rest
+            for k in chmods:
+                cleared[k] = rest
+    return cleared
+
+
+def _dep_cleared(cleared: dict[int, str], idx: int, dst: str) -> bool:
+    """True iff line ``idx`` is a cleared dependency-install line for ``dst``."""
+    rest = cleared.get(idx)
+    return rest is not None and _data_dest_rest(_bare(dst)) == rest
+
+
 def inplugin_script_write_findings(
     content: str,
     rel_path: str,
@@ -1415,6 +1857,8 @@ def _regex_path_findings(
     md_scan = _md_chmod_prepass(lines, contexts) if rel_path.lower().endswith((".md", ".markdown")) else None
     md_top: dict[str, frozenset[str] | None] = {}
     root_n = Path(os.path.normpath(plugin_root))
+    # Issue #324: one pre-pass, only when the file names a release download at all.
+    dep_cleared = _dep_install_cleared_lines(lines, contexts) if "releases/download/" in content else {}
     unresolved_chmod: list[int] = []
     scope = -1
     cwd = _ShellCwd(root_n)
@@ -1547,6 +1991,8 @@ def _regex_path_findings(
                 not reader_path
                 and target_judged is not None
                 and _destination_in_tree(target_judged, plugin_root, self_path)
+                # Issue #324: chmod of a VERIFIED release download into DATA.
+                and not _dep_cleared(dep_cleared, idx, target)
             ):
                 findings.append(
                     WriteFinding(
@@ -1606,6 +2052,10 @@ def _regex_path_findings(
                 continue
             dst = _dest_token(line, mo)
             written.add(_bare(dst))
+            # Issue #324: the redirect of a VERIFIED release download into DATA
+            # (see ``_dep_install_cleared_lines``) is a dependency install.
+            if _dep_cleared(dep_cleared, idx, dst):
+                break
             judged = _rebase(dst, _cwd_at(cwd_before, cwd_events, mo.start(1)), root_n)
             tier = None if judged is None else _regex_tier(judged, plugin_root, self_path)
             if tier is None:

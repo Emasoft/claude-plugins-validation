@@ -15,7 +15,7 @@ if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
 from cpv_validation_common import ValidationReport  # noqa: E402
-from validate_plugin import _gitignore_covers_category, validate_gitignore  # noqa: E402
+from validate_plugin import _DIRECTORY_GITIGNORE_PROBES, _gitignore_covers_category, validate_gitignore  # noqa: E402
 
 _PYTHON_CACHE_FINDING = ".gitignore missing coverage for: Python cache files (__pycache__ or *.pyc)"
 
@@ -53,6 +53,32 @@ def test_absent_directory_without_matching_rule_is_not_covered(tmp_path: Path, m
     _init_repo(repo, monkeypatch, "node_modules/\n")
 
     assert not _coverage(repo, ["__pycache__"])
+
+
+
+@pytest.mark.parametrize("directory", sorted(_DIRECTORY_GITIGNORE_PROBES))
+def test_every_probed_directory_rule_covers_its_absent_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    """A clean clone has none of these directories; a directory-only rule must still count as coverage."""
+    repo = tmp_path / "plugin"
+    repo.mkdir()
+    _init_repo(repo, monkeypatch, f"{directory}/\n")
+
+    assert not (repo / directory).exists()
+    assert _coverage(repo, [directory])
+
+
+@pytest.mark.parametrize("directory", sorted(_DIRECTORY_GITIGNORE_PROBES))
+def test_every_probed_directory_without_a_rule_is_not_covered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    """Control: the directory probe never invents coverage when no rule names the directory."""
+    repo = tmp_path / "plugin"
+    repo.mkdir()
+    _init_repo(repo, monkeypatch, "unrelated.txt\n")
+
+    assert not _coverage(repo, [directory])
 
 
 @pytest.mark.parametrize("patterns", [[".env"], ["*.env"]])

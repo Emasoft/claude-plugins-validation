@@ -5253,6 +5253,337 @@ def _hooks_module_installs_into_data(plugin_root: Path, hooks_json: Path, instal
     )
 
 
+
+# Issue #303: node built-in modules (Node 22 `module.builtinModules`, without the `node:`
+# prefix; any `node:` specifier is a built-in too). A bundle may require these freely.
+_NODE_BUILTIN_MODULES: frozenset[str] = frozenset(
+    {
+        "assert", "assert/strict", "async_hooks", "buffer", "child_process", "cluster",
+        "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns",
+        "dns/promises", "domain", "events", "fs", "fs/promises", "http", "http2", "https",
+        "inspector", "inspector/promises", "module", "net", "os", "path", "path/posix",
+        "path/win32", "perf_hooks", "process", "punycode", "querystring", "readline",
+        "readline/promises", "repl", "stream", "stream/consumers", "stream/promises",
+        "stream/web", "string_decoder", "sys", "timers", "timers/promises", "tls",
+        "trace_events", "tty", "url", "util", "util/types", "v8", "vm", "wasi",
+        "worker_threads", "zlib",
+    }
+)
+_BUNDLE_ENTRY_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs")
+_BUNDLE_SURFACE_CODE_SUFFIXES: tuple[str, ...] = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx")
+_BUNDLE_MAX_BYTES = 32_000_000
+_BUNDLE_MAX_FILES = 50
+_BUNDLE_SURFACE_MAX_FILES = 2000
+_BUNDLE_SURFACE_MAX_FILE_BYTES = 2_000_000
+# Every `require(` / `require.resolve(` call, prefix not matched (`__require(`, `x.require(`
+# count too; a `[\w$]*` prefix would backtrack quadratically on a base64 run). A literal
+# argument followed by `)` fills one group; anything else (a variable, a concatenation,
+# a template with `${`) fills none: a DYNAMIC load, which fails the proof.
+_BUNDLE_REQUIRE_CALL_RE = re.compile(
+    r"""require(?:\.resolve)?\s*\(\s*(?:"([^"\n]{0,300})"\s*\)|\x27([^\x27\n]{0,300})\x27\s*\)|`([^`$\n]{0,300})`\s*\)|)"""
+)
+_BUNDLE_DYNAMIC_IMPORT_RE = re.compile(
+    r"""\bimport(?:\.meta\.resolve)?\s*\(\s*(?:"([^"\n]{0,300})"\s*\)|\x27([^\x27\n]{0,300})\x27\s*\)|`([^`$\n]{0,300})`\s*\)|)"""
+)
+_BUNDLE_STATIC_IMPORT_RE = re.compile(r"""(?:\bfrom|\bimport)\s*["\x27]([^"\x27\n]{1,300})["\x27]""")
+# A JS runtime invoked from a skill / command / agent / output-style file. Group 1 is the
+# runtime word, group 2 its first operand.
+_SURFACE_JS_RUNNER_RE = re.compile(r"\b(node|npx|tsx|bunx|bun|deno|ts-node)\s+(\S+)")
+_PLUGIN_ROOT_JS_RE = re.compile(r"^\$\{CLAUDE_PLUGIN_ROOT\}/((?:[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*/)*[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*)$")
+
+
+def _bundle_entry_path(token: str, root_resolved: Path) -> Path | None:
+    """The in-root JS file a `${CLAUDE_PLUGIN_ROOT}/<rel>` token names, or None (issue #303)."""
+    mo = _PLUGIN_ROOT_JS_RE.match(token.strip().strip("\x27\""))
+    if mo is None or not mo.group(1).endswith(_BUNDLE_ENTRY_SUFFIXES):
+        return None
+    try:
+        resolved = (root_resolved / mo.group(1)).resolve()
+        resolved.relative_to(root_resolved)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return resolved if resolved.is_file() else None
+
+
+
+def _bundle_match_is_text(text: str, start: int) -> bool:
+    """True iff a specifier-shaped match at ``start`` is string or comment TEXT, not code (issue #303).
+
+    Three shapes only. (1) The keyword sits right after a quote or backtick: a real call or
+    import is never written that way, but generated code held in a string is (ajv keeps
+    `\x27require("ajv/dist/runtime/equal").default\x27` as text). (2) Its line starts with
+    `//`, or with `/*` and no `*/` before the match. (3) A JSDoc line: it starts with `*`
+    (no `*/` before the match) and every line above it up to a line starting with `/*`
+    also starts with `*` and holds no `*/`. A `*` continuation of real code (a line
+    above that does not start with `*`) is NOT text. Every other match counts, so an
+    unrecognised shape keeps the WARNING. Look-backs are bounded (a minified one-line
+    bundle would make an unbounded rfind quadratic); a bound hit means "code".
+    """
+    if start and text[start - 1] in "\"\x27`":
+        return True
+    floor = max(0, start - 4096)
+    nl = text.rfind("\n", floor, start)
+    if nl < 0 and floor > 0:
+        return False
+    prefix = text[nl + 1 : start].lstrip()
+    if prefix.startswith("//"):
+        return True
+    if "*/" in prefix:
+        return False
+    if prefix.startswith("/*"):
+        return True
+    if not prefix.startswith("*"):
+        return False
+    end = nl
+    for _ in range(200):
+        if end <= 0:
+            return False
+        prev_nl = text.rfind("\n", max(0, end - 4096), end)
+        if prev_nl < 0 and end > 4096:
+            return False
+        line = text[prev_nl + 1 : end].strip()
+        if "*/" in line:
+            return False
+        if line.startswith("/*"):
+            return True
+        if not line.startswith("*"):
+            return False
+        end = prev_nl
+    return False
+
+
+# Issue #303: loaders the proof does not model fail it outright. A native addon, the
+# internal loader, `eval` (sees module scope), the Function constructor (its body runs
+# in global scope, where `process.getBuiltinModule("module").createRequire(...)` loads
+# any package), `module.require`, `process.mainModule`, `process.getBuiltinModule`,
+# `process.binding`, and computed global access (`globalThis["require"]`). Red-team rt6.
+_BUNDLE_OPAQUE_LOADER_RE = re.compile(
+    r"\bprocess\s*\.\s*(?:dlopen|mainModule|getBuiltinModule|binding|_linkedBinding)\b|\._load\s*\("
+    r"|\beval\s*\(|\bFunction\s*\(|\bmodule\s*\.\s*require\b"
+    r"|\b(?:globalThis|global|self|window)\s*\["
+)
+_BUNDLE_CREATE_REQUIRE_RE = re.compile(r"\bcreateRequire\b")
+# The only accepted createRequire CALL: its result bound to a name ending in `require`
+# (`const require = createRequire(import.meta.url)`, `var __require = module.createRequire(`),
+# so every later load through it is a `require(` call the scan above judges.
+_BUNDLE_CREATE_REQUIRE_BIND_RE = re.compile(
+    r"\b(?:const|let|var)\s+(?:[A-Za-z_$][\w$]{0,100})?require\s*=\s*(?:[A-Za-z_$][\w$]{0,100}\.)?$"
+)
+# Any identifier ending in `require` (`require`, `__require`, `x.require`). No left
+# anchor, so a prefix never backtracks.
+_BUNDLE_REQUIRE_WORD_RE = re.compile(r"require\b")
+_BUNDLE_REQUIRE_CALL_AFTER_RE = re.compile(r"\s*(?:\(|\.\s*resolve\s*\()")
+_BUNDLE_REQUIRE_BIND_AFTER_RE = re.compile(r"\s*=\s*(?:[A-Za-z_$][\w$]{0,100}\.)?createRequire\s*\(")
+_BUNDLE_TYPEOF_BEFORE_RE = re.compile(r"\btypeof\s+[\w$]{0,100}$")
+
+
+def _bundle_loaders_are_modeled(text: str) -> bool:
+    """False iff ``text`` loads modules through a path the specifier scan cannot see (issue #303).
+
+    Fails on ``_BUNDLE_OPAQUE_LOADER_RE``. Each `createRequire` must be either a call bound
+    to a `*require` name (``_BUNDLE_CREATE_REQUIRE_BIND_RE``) or a bare name in an import
+    or destructuring list (followed by `}` or `,`, so no `as` alias). Each identifier
+    ending in `require`, outside string / comment text (``_bundle_match_is_text``), must
+    be called directly (`require(`, `require.resolve(`, then the call scan judges it),
+    be the bound name of such a createRequire, or follow `typeof`. Any other use (an
+    alias `const r = require`, `require.call`, `require.apply`, `require["call"]`,
+    `require.main`, `require.cache`) fails: what it loads cannot be proven.
+    """
+    if _BUNDLE_OPAQUE_LOADER_RE.search(text):
+        return False
+    for mo in _BUNDLE_CREATE_REQUIRE_RE.finditer(text):
+        after = text[mo.end() : mo.end() + 40].lstrip()
+        if after.startswith("("):
+            if not _BUNDLE_CREATE_REQUIRE_BIND_RE.search(text[max(0, mo.start() - 200) : mo.start()]):
+                return False
+        elif not after.startswith(("}", ",")):
+            return False
+    for mo in _BUNDLE_REQUIRE_WORD_RE.finditer(text):
+        if _bundle_match_is_text(text, mo.start()):
+            continue
+        after = text[mo.end() : mo.end() + 200]
+        if _BUNDLE_REQUIRE_CALL_AFTER_RE.match(after) or _BUNDLE_REQUIRE_BIND_AFTER_RE.match(after):
+            continue
+        if _BUNDLE_TYPEOF_BEFORE_RE.search(text[max(0, mo.start() - 120) : mo.start()]):
+            continue
+        return False
+    return True
+
+def _bundle_is_self_contained(entry: Path, root_resolved: Path) -> bool:
+    """True iff every module ``entry`` loads is a node built-in or an in-root file (issue #303).
+
+    Static text scan of the entry and its relative imports, bounded. Fails closed: a bare
+    package specifier (anything not a built-in, so it would come from node_modules), a
+    dynamic require / import, an unresolved relative path or a bound hit returns False.
+    Over-matching (a specifier-shaped string or comment) only keeps the WARNING.
+    """
+    queue: list[Path] = [entry]
+    seen: set[Path] = set()
+    total = 0
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if len(seen) > _BUNDLE_MAX_FILES:
+            return False
+        remaining = _BUNDLE_MAX_BYTES - total
+        try:
+            if current.stat().st_size > remaining:
+                return False
+            with current.open("rb") as fh:
+                raw = fh.read(remaining + 1)
+        except OSError:
+            return False
+        if len(raw) > remaining:
+            return False
+        total += len(raw)
+        text = raw.decode("utf-8", errors="replace")
+        if not _bundle_loaders_are_modeled(text):
+            return False
+        specs: list[str] = []
+        for call_re in (_BUNDLE_REQUIRE_CALL_RE, _BUNDLE_DYNAMIC_IMPORT_RE):
+            for mo in call_re.finditer(text):
+                if _bundle_match_is_text(text, mo.start()):
+                    continue
+                if mo.lastindex is None:
+                    if text.startswith(")", mo.end()):
+                        continue  # `require()` / `function __require()`: loads nothing
+                    return False  # dynamic load: what it loads cannot be proven
+                specs.append(mo.group(mo.lastindex))
+        specs.extend(
+            mo.group(1) for mo in _BUNDLE_STATIC_IMPORT_RE.finditer(text) if not _bundle_match_is_text(text, mo.start())
+        )
+        for spec in specs:
+            if spec.startswith(("./", "../")):
+                nxt = _resolve_js_relative_specifier(current.parent, spec, root_resolved)
+                if nxt is None:
+                    return False
+                queue.append(nxt)
+            elif not (spec.startswith("node:") or spec in _NODE_BUILTIN_MODULES):
+                return False
+    return True
+
+
+def _mcp_server_configs(plugin_root: Path, manifest: dict[str, Any]) -> list[object] | None:
+    """Every stdio / remote MCP server config of the plugin, or None when one source is unreadable."""
+    sources: list[object] = []
+    mcp_file = plugin_root / ".mcp.json"
+    if mcp_file.exists():
+        sources.append(mcp_file)
+    declared = manifest.get("mcpServers")
+    if isinstance(declared, dict):
+        sources.append(declared)
+    elif isinstance(declared, str):
+        sources.append(plugin_root / declared)
+    elif isinstance(declared, list):
+        sources.extend(plugin_root / d if isinstance(d, str) else d for d in declared)
+    elif declared is not None:
+        return None
+    servers: list[object] = []
+    for src in sources:
+        data: object = src
+        if isinstance(src, Path):
+            try:
+                data = json.loads(src.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                return None
+        if not isinstance(data, dict):
+            return None
+        block = data.get("mcpServers", data)
+        if not isinstance(block, dict):
+            return None
+        servers.extend(block.values())
+    return servers
+
+
+def _node_runtime_is_self_contained_bundles(plugin_root: Path) -> bool:
+    """True iff every Node runtime entry of the plugin is a self-contained bundle (issue #303).
+
+    The plugin then needs no node_modules at run time, so RC-DATA-INSTALLER-001 has nothing
+    to ask for even when package.json still lists the bundled packages as `dependencies`.
+    ALL of these must hold, else False (the WARNING stays):
+
+    1. At least one stdio MCP server (``.mcp.json`` or plugin.json ``mcpServers``), and
+       every one runs ``node ${CLAUDE_PLUGIN_ROOT}/<file>.js|mjs|cjs`` (the script as the
+       first argument, an in-root regular file), with no NODE_OPTIONS / NODE_PATH in its
+       env. A remote (url-only) server loads no local code and is skipped.
+    2. Each such script passes ``_bundle_is_self_contained``.
+    3. No surface this proof does not model: no hooks config (hooks/hooks.json,
+       .claude-plugin/hooks/hooks.json, plugin.json ``hooks``), no ``lspServers`` /
+       ``monitors`` in plugin.json, no ``.lsp.json``, ``monitors/``, ``bin/`` or
+       root ``settings.json``.
+    4. Under skills/, commands/, agents/ and output-styles/: no JS / TS file other than a
+       proven entry, and no text naming a JS runtime (node, npx, tsx, bun, bunx, deno,
+       ts-node) except `node` on a proven entry.
+    """
+    root_resolved = plugin_root.resolve()
+    manifest: dict[str, Any] = {}
+    manifest_file = plugin_root / ".claude-plugin" / "plugin.json"
+    if manifest_file.exists():
+        try:
+            loaded = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return False
+        if not isinstance(loaded, dict):
+            return False
+        manifest = loaded
+    if any(k in manifest for k in ("hooks", "lspServers", "monitors")):
+        return False
+    for unmodeled in ("hooks/hooks.json", ".claude-plugin/hooks/hooks.json", ".lsp.json", "monitors", "bin", "settings.json"):
+        if (plugin_root / unmodeled).exists():
+            return False
+    servers = _mcp_server_configs(plugin_root, manifest)
+    if not servers:
+        return False
+    entries: set[Path] = set()
+    for server in servers:
+        if not isinstance(server, dict):
+            return False
+        if "command" not in server and isinstance(server.get("url"), str):
+            continue
+        args = server.get("args")
+        env = server.get("env", {})
+        if server.get("command") != "node" or not isinstance(args, list) or not args or not isinstance(args[0], str):
+            return False
+        if not isinstance(env, dict) or "NODE_OPTIONS" in env or "NODE_PATH" in env:
+            return False
+        entry = _bundle_entry_path(args[0], root_resolved)
+        if entry is None:
+            return False
+        entries.add(entry)
+    if not entries or not all(_bundle_is_self_contained(e, root_resolved) for e in entries):
+        return False
+    scanned = 0
+    for surface in ("skills", "commands", "agents", "output-styles"):
+        base = plugin_root / surface
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
+                continue
+            scanned += 1
+            if scanned > _BUNDLE_SURFACE_MAX_FILES:
+                return False
+            if path.suffix.lower() in _BUNDLE_SURFACE_CODE_SUFFIXES:
+                try:
+                    if path.resolve() not in entries:
+                        return False
+                except (OSError, RuntimeError):
+                    return False
+                continue
+            try:
+                if path.stat().st_size > _BUNDLE_SURFACE_MAX_FILE_BYTES:
+                    return False
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return False
+            for mo in _SURFACE_JS_RUNNER_RE.finditer(text):
+                if mo.group(1) != "node" or _bundle_entry_path(mo.group(2).strip("`"), root_resolved) not in entries:
+                    return False
+    return True
+
+
 # Lane C review C6: real Claude Code cache paths under .claude/ (the local settings file and
 # the worktrees directory). The .claude category counts as covered by child rules only when
 # git ignores EVERY one of them; never a probe-only name a rule could target alone.
@@ -5448,7 +5779,10 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
                 installer_found = True
                 break
 
-        if not installer_found:
+        # Issue #303: every Node runtime entry point is a self-contained bundle (its
+        # runtime deps inlined by a bundler), so nothing needs installing. Static text
+        # proof only; any surface it does not model keeps the WARNING.
+        if not installer_found and not _node_runtime_is_self_contained_bundles(plugin_root):
             manifests_str = ", ".join(matched_manifests)
             report.warning(
                 f"[RC-DATA-INSTALLER-001] Plugin declares runtime dependencies in "
@@ -7633,8 +7967,8 @@ def _coverage_joined_segment_paths(text: str) -> str:
     """Extra lines, one per run of 2+ consecutive quoted path segments in ``text``, joined by "/".
 
     Issue #310 E. Appended to a test file text before matching, so the boundary-checked
-    path needles see `commands/x.md`. An f-string over a tuple (needs evaluation) is
-    not handled.
+    path needles see `commands/x.md`. An f-string over a literal tuple is rendered by
+    ``_coverage_fstring_loop_paths`` instead.
     """
     joined: list[str] = []
     for call in _COVERAGE_JOIN_CALL_RE.finditer(text):
@@ -7652,6 +7986,144 @@ def _coverage_joined_segment_paths(text: str) -> str:
     for chain in _COVERAGE_SLASH_CHAIN_RE.finditer(text):
         joined.append("/".join(_COVERAGE_QUOTED_SEGMENT_RE.findall(chain.group(0))))
     return "\n".join(joined)
+
+
+# Issue #310 E (second shape): `for skill in ("a", "b"): p = ROOT / f"skills/{skill}/SKILL.md"` names
+# skills/a and skills/b without ever spelling them. Only a Python f-string whose EVERY placeholder is the bare
+# loop variable is rendered, and only with the literal string values that variable provably takes: a literal
+# tuple/list/set, a module-level constant holding one, or a single-name pytest.mark.parametrize value list. Any
+# other placeholder, a conversion or a format spec leaves the f-string unrendered, so nothing is guessed and a
+# value absent from the literal never credits a component.
+_COVERAGE_FSTRING_RENDER_CAP = 5000
+
+
+def _coverage_str_values(node: object) -> list[str] | None:
+    """The string constants of a literal tuple/list/set, or None when any element is not a string constant."""
+    import ast as _ast
+
+    if not isinstance(node, (_ast.Tuple, _ast.List, _ast.Set)) or not node.elts:
+        return None
+    values: list[str] = []
+    for elt in node.elts:
+        if not (isinstance(elt, _ast.Constant) and isinstance(elt.value, str)):
+            return None
+        values.append(elt.value)
+    return values
+
+
+# Cheap gate before any parse: a single-line f-string literal holding both a placeholder and a "/" (every path
+# needle holds a "/"). The caller lowercases the text, so the prefix letters are lowercase.
+_COVERAGE_PATH_FSTRING_RE = re.compile(r"""(?<![a-z0-9_])(?:r?f|fr)(["\x27])[^"\x27\n]*?(?:\{[^"\x27\n]*/|/[^"\x27\n]*\{)""")
+
+
+def _coverage_fstring_loop_paths(text: str) -> str:
+    """Extra lines: each f-string inside a loop rendered over the literal values of its loop variable (#310 E).
+
+    A name bound more than once anywhere in the module (a constant rebound later, a local or parameter of the
+    same name, two names that collide after the caller lowercased the text) is not a provable constant and is
+    dropped; a loop whose body assigns its own loop variable is not rendered. Not handled: tuple-unpacking loop
+    targets, an f-string with two loop variables (nested loops) and triple-quoted f-strings.
+    """
+    if _COVERAGE_PATH_FSTRING_RE.search(text) is None:
+        return ""
+    import ast as _ast
+
+    try:
+        tree = _ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return ""
+    binds: dict[str, int] = {}
+    for node in _ast.walk(tree):
+        if isinstance(node, _ast.Name) and isinstance(node.ctx, (_ast.Store, _ast.Del)):
+            binds[node.id] = binds.get(node.id, 0) + 1
+        elif isinstance(node, _ast.arg):
+            binds[node.arg] = binds.get(node.arg, 0) + 1
+        elif isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)):
+            binds[node.name] = binds.get(node.name, 0) + 1
+        elif isinstance(node, _ast.alias):
+            bound = node.asname or node.name.split(".")[0]
+            binds[bound] = binds.get(bound, 0) + 1
+        elif isinstance(node, (_ast.Global, _ast.Nonlocal)):
+            for bound in node.names:
+                binds[bound] = binds.get(bound, 0) + 1
+    constants: dict[str, list[str]] = {}
+    for stmt in tree.body:
+        targets = stmt.targets if isinstance(stmt, _ast.Assign) else [stmt.target] if isinstance(stmt, _ast.AnnAssign) else []
+        values = _coverage_str_values(getattr(stmt, "value", None)) if targets else None
+        if values is not None:
+            for target in targets:
+                if isinstance(target, _ast.Name) and binds.get(target.id) == 1:
+                    constants[target.id] = values
+
+    def literal_values(node: object) -> list[str] | None:
+        values = _coverage_str_values(node)
+        if values is None and isinstance(node, _ast.Name):
+            values = constants.get(node.id)
+        return values
+
+    def rebinds(scope: list[object], name: str) -> bool:
+        return any(
+            isinstance(node, _ast.Name) and node.id == name and isinstance(node.ctx, (_ast.Store, _ast.Del))
+            for sub in scope
+            for node in _ast.walk(sub)  # type: ignore[arg-type]
+        )
+
+    rendered: list[str] = []
+
+    def render(scope: list[object], name: str, values: list[str]) -> None:
+        if rebinds(scope, name):
+            return
+        for sub in scope:
+            for node in _ast.walk(sub):  # type: ignore[arg-type]
+                if not isinstance(node, _ast.JoinedStr):
+                    continue
+                parts: list[str | None] = []
+                for piece in node.values:
+                    if isinstance(piece, _ast.Constant) and isinstance(piece.value, str):
+                        parts.append(piece.value)
+                    elif (
+                        isinstance(piece, _ast.FormattedValue)
+                        and isinstance(piece.value, _ast.Name)
+                        and piece.value.id == name
+                        and piece.conversion == -1
+                        and piece.format_spec is None
+                    ):
+                        parts.append(None)
+                    else:
+                        break
+                else:
+                    if None in parts:
+                        for value in values:
+                            if len(rendered) >= _COVERAGE_FSTRING_RENDER_CAP:
+                                return
+                            rendered.append("".join(value if part is None else part for part in parts))
+
+    for node in _ast.walk(tree):
+        if isinstance(node, (_ast.For, _ast.AsyncFor)) and isinstance(node.target, _ast.Name):
+            values = literal_values(node.iter)
+            if values:
+                render(list(node.body), node.target.id, values)
+        elif isinstance(node, (_ast.ListComp, _ast.SetComp, _ast.GeneratorExp)) and len(node.generators) == 1:
+            gen = node.generators[0]
+            if isinstance(gen.target, _ast.Name):
+                values = literal_values(gen.iter)
+                if values:
+                    render([node.elt], gen.target.id, values)
+        elif isinstance(node, (_ast.FunctionDef, _ast.AsyncFunctionDef)):
+            for deco in node.decorator_list:
+                if (
+                    isinstance(deco, _ast.Call)
+                    and isinstance(deco.func, _ast.Attribute)
+                    and deco.func.attr == "parametrize"
+                    and len(deco.args) >= 2
+                    and isinstance(deco.args[0], _ast.Constant)
+                    and isinstance(deco.args[0].value, str)
+                    and deco.args[0].value.strip().isidentifier()
+                ):
+                    values = literal_values(deco.args[1])
+                    if values:
+                        render(list(node.body), deco.args[0].value.strip(), values)
+    return "\n".join(rendered)
 
 
 def _coverage_relative_import_tokens(plugin_root: Path, test_files: list[Path], wanted: set[str]) -> set[str]:
@@ -8061,6 +8533,12 @@ def _coverage_match_tokens(
         # Issue #310 E: also match paths spelled as joined quoted segments. Appended
         # after the budget count, so the cap still measures the bytes actually read.
         joined = _coverage_joined_segment_paths(text)
+        if str(tf).lower().endswith(".py"):
+            # Issue #310 E: an f-string over a literal tuple (parsed from the lowercased text, which is
+            # still valid Python for this purpose and matches the lowercased needles).
+            rendered = _coverage_fstring_loop_paths(text)
+            if rendered:
+                joined = f"{joined}\n{rendered}" if joined else rendered
         if joined:
             text = text + "\n" + joined
         hit = {
