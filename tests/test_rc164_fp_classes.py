@@ -416,7 +416,9 @@ class TestJsLineCommentIsNotAWrite:
         ],
     )
     def test_line_comment_is_silent(self, root: Path, rel: str, src: str) -> None:
-        assert tiers(src, root, rel) == []
+        # Tranche 2 (A01-A03 option (b)): the skip stays non-blocking but is
+        # stated by ONE info row per file, never silent.
+        assert tiers(src, root, rel) == ["info"]
 
     def test_real_write_in_the_same_file_still_fires(self, root: Path) -> None:
         src = "// note: " + _WR + '\nrun("' + _HD + '");\n'
@@ -496,7 +498,9 @@ class TestJsLineCommentIsNotAWrite:
         ],
     )
     def test_ordinary_comment_without_a_marker_is_still_skipped(self, root: Path, src: str) -> None:
-        assert tiers(src, root, "hooks/x.cjs") == []
+        # Tranche 2 (A01-A03 option (b)): the skip stays non-blocking but is
+        # stated by ONE info row per file, never silent.
+        assert tiers(src, root, "hooks/x.cjs") == ["info"]
 
 
 # ════════════════════════════════════════════════════════════════════════
@@ -581,6 +585,34 @@ class TestJsLexerStricterHolds:
     def test_jsx_tag_with_whitespace_after_lt_fails_closed(self, root: Path, src: str, target: int) -> None:
         assert target in _crit_lines(src, root, "hooks/x.js")
 
+    @pytest.mark.parametrize(
+        ("src", "target"),
+        [
+            # Tranche 2 (Part 1): U+FEFF is ECMAScript WhiteSpace, so JSX allows
+            # it between `<` and the name, `/` or `>` just like a space; Python
+            # `\s` and `str.rstrip()` do not treat it as whitespace, so each of
+            # these escaped the A04 checks before the fix.
+            ("const e = " + _LT + _BOM + "x" + _GT + "\n// ; " + _WR + "\n" + _LT + _BOM + "/x" + _GT + ";\n", 2),
+            # BOM then a space, a space then BOM, before the name
+            ("const e = " + _LT + _BOM + " x" + _GT + "\n// ; " + _WR + "\n", 2),
+            ("const e = " + _LT + " " + _BOM + "x" + _GT + "\n// ; " + _WR + "\n", 2),
+            # a closing tag with a BOM after `<`, AFTER the `//` line
+            ("// ; " + _WR + "\nconst e = " + _LT + _BOM + "/x" + _GT + ";\n", 1),
+            # a fragment `<` BOM `>`
+            ("const e = " + _LT + _BOM + _GT + "\n// ; " + _WR + "\n", 2),
+            # `<` then a BOM at the line end: the name sits on the next line
+            ("const e = " + _LT + _BOM + "\nx" + _GT + "\n// ; " + _WR + "\n", 3),
+            # the same with a mixed space / BOM tail
+            ("const e = " + _LT + " " + _BOM + " \nx" + _GT + "\n// ; " + _WR + "\n", 3),
+            # the same in the rest after a lone `/` (division or regex)
+            ("a = b / 2 " + _LT + _BOM + "\nx" + _GT + "\n// ; " + _WR + "\n", 3),
+            ("a = b / 2 " + _LT + _BOM + " " + _BOM + "\nx" + _GT + "\n// ; " + _WR + "\n", 3),
+        ],
+        ids=["bom-tag", "bom-space", "space-bom", "bom-close-after", "bom-fragment", "bom-eol", "mixed-eol", "slash-bom-eol", "slash-mixed-eol"],
+    )
+    def test_bom_after_lt_fails_closed_in_js(self, root: Path, src: str, target: int) -> None:
+        assert target in _crit_lines(src, root, "hooks/x.js")
+
     def test_comparison_with_an_identifier_fails_closed_in_js(self, root: Path) -> None:
         """Cost accepted (security first): `a < b` has the shape of a JSX tag
         with whitespace after `<`, so a .js file holding it skips no line."""
@@ -641,7 +673,9 @@ class TestJsLexerStricterHolds:
         ids=["plain-comment", "bom-without-shebang"],
     )
     def test_first_line_without_shebang_keeps_skips(self, root: Path, src: str) -> None:
-        assert tiers(src, root, "hooks/x.js") == []
+        # Tranche 2 (A01-A03 option (b)): the skip stays non-blocking but is
+        # stated by ONE info row per file, never silent.
+        assert tiers(src, root, "hooks/x.js") == ["info"]
 
     @pytest.mark.parametrize(
         "space",
@@ -656,10 +690,75 @@ class TestJsLexerStricterHolds:
 
     @pytest.mark.parametrize("indent", ["  ", "\t"], ids=["spaces", "tab"])
     def test_ascii_indentation_before_slashes_still_skips(self, root: Path, indent: str) -> None:
-        assert tiers(indent + "// " + _WR + "\n", root, "hooks/x.js") == []
+        # Tranche 2 (A01-A03 option (b)): the skip stays non-blocking but is
+        # stated by ONE info row per file, never silent.
+        assert tiers(indent + "// " + _WR + "\n", root, "hooks/x.js") == ["info"]
 
     def test_plain_js_comment_without_a_jsx_shape_is_still_skipped(self, root: Path) -> None:
         """Control: the issue 317 FP fix survives in a .js file with no JSX shape
         (a `<` followed by optional whitespace then a digit is a comparison)."""
         src = "const a = 1;\n// benign comment: " + _WR + "\nif (a " + _LT + " 2) {}\n"
+        # Tranche 2 (A01-A03 option (b)): the skip stays non-blocking but is
+        # stated by ONE info row per file, never silent.
+        assert tiers(src, root, "hooks/x.js") == ["info"]
+
+
+# ════════════════════════════════════════════════════════════════════════
+# Tranche 2 — lane-b holds A01-A03, option (b): a skipped `//` line that would
+# otherwise be critical is STATED by ONE non-blocking info row per file.
+# ════════════════════════════════════════════════════════════════════════
+
+
+class TestJsCommentSkipIsStated:
+    def test_one_info_row_per_file_for_write_shaped_skips(self, root: Path) -> None:
+        src = "// " + _WR + "\nconst a = 1;\n    // ; " + _WR + "\n"
+        found = guard.inplugin_script_write_findings(src, "hooks/x.ts", root)
+        assert [f.tier for f in found] == ["info"]
+        assert found[0].line_no == 1
+        assert "2 whole-line // comment line(s)" in found[0].message
+        assert "line(s) 1, 3." in found[0].message
+        assert "run through sh" in found[0].message
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            "// just a note\nconst a = 1;\n",
+            # a write, but not into the plugin tree: never critical, so no row
+            "// echo x " + _GT + " /tmp/out.txt\n",
+        ],
+        ids=["no-write", "out-of-tree-write"],
+    )
+    def test_no_info_row_when_no_skipped_line_would_be_critical(self, root: Path, src: str) -> None:
         assert tiers(src, root, "hooks/x.js") == []
+
+    def test_attack_side_findings_are_unchanged(self, root: Path) -> None:
+        """The real write keeps its critical row; the info row is added beside it
+        and lists ONLY the skipped line (the code line 2 is not in it)."""
+        src = "// note: " + _WR + "\nrun(\x22" + _HD + "\x22);\n"
+        assert _crit_lines(src, root, "hooks/x.ts") == [2]
+        assert sorted(tiers(src, root, "hooks/x.ts")) == ["critical", "info"]
+        found = guard.inplugin_script_write_findings(src, "hooks/x.ts", root)
+        info = [f for f in found if f.tier == "info"]
+        assert "1 whole-line // comment line(s)" in info[0].message
+        assert "line(s) 1." in info[0].message
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            "#!/bin/sh\n// ; " + _WR + "\n",
+            "const e = " + _LT + _BOM + "x" + _GT + "\n// ; " + _WR + "\n",
+        ],
+        ids=["shell-shebang", "bom-jsx"],
+    )
+    def test_fail_closed_file_has_no_info_row(self, root: Path, src: str) -> None:
+        """Nothing was skipped, so the line is a critical finding and no info row is added."""
+        assert tiers(src, root, "hooks/x.js") == ["critical"]
+
+    def test_info_row_is_non_blocking_at_the_emitter(self, root: Path) -> None:
+        (root / "hooks").mkdir()
+        (root / "hooks" / "x.ts").write_text("// " + _WR + "\n// ; " + _WR + "\n")
+        report = ValidationReport()
+        vsec.check_phase2e_extras(root, report)
+        rows = [r for r in report.results if r.message.startswith("RC-164")]
+        assert len(rows) == 1
+        assert rows[0].level == "INFO"
