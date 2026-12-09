@@ -36,6 +36,8 @@ from pathlib import Path
 from typing import Final
 
 from _skillaudit_typescript_context import (  # type: ignore[import-not-found]
+    _REGEX_DOS_REPEAT_GROUP_RE,
+    _is_anchored_repeat_in_unrepeated_groups,
     _is_benign_env_read,
     _window_has_exfil_sink,
 )
@@ -1636,6 +1638,88 @@ def _is_bounded_promise_double_raf(line: str) -> bool:
     return arg == pm.group("res") or arg in {"resolve", "res", "r", "done"}
 
 
+# Issue #264 — REGEX_DOS on a bash ``[[ "$1" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]]``
+# test. The repeated group starts with a literal ``-`` no other token can match,
+# so the input splits one way only: linear on any engine, backtracking or not
+# (the proof is structural; no claim about the libc regex engine is relied on).
+# Cleared ONLY when the ``=~`` operand is one literal word the TS proof can read
+# with the same meaning in POSIX ERE: anchored ``^...$``; no quote, variable,
+# expansion, interval brace, alternation, lookaround or stacked quantifier; no
+# backslash before a letter or digit (``\d`` is not a digit class in ERE); no
+# backslash, POSIX ``[:class:]`` or ambiguous ``-`` inside a bracket expression
+# (``[a-z-_]``); one ``=~`` on a line with no continuation; and every catalog
+# pattern-2 match of the line inside that operand. Anything else keeps firing:
+# a pattern built in a variable (``re+=...; [[ $x =~ $re ]]``) is never cleared.
+_BASH_ERE_TEST_RE: Final[re.Pattern[str]] = re.compile(r"\[\[\s.*?\s=~\s+(?P<op>\S+)\s+\]\]")
+_BASH_ERE_FORBIDDEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"[\"\x27`;&<>{}|]|\$(?!$)|\\[A-Za-z0-9]|\[[:=.]|\(\?|[*+?][*+?]"
+)
+
+
+def _bash_ere_brackets_are_plain(op: str) -> bool:
+    """True iff every bracket expression in ``op`` holds only plain characters
+    and same-kind ``a-z`` / ``A-Z`` / ``0-9`` ranges, with a literal ``-`` only
+    first or last: the forms ERE and the JS-style token proof read alike."""
+    i = 0
+    while i < len(op):
+        if op[i] == "\\":
+            i += 2
+            continue
+        if op[i] != "[":
+            i += 1
+            continue
+        j = i + 1
+        if j < len(op) and op[j] == "^":
+            j += 1
+        k = j
+        while k < len(op) and op[k] != "]":
+            if op[k] in "\\[":
+                return False
+            k += 1
+        inner = op[j:k]
+        if k >= len(op) or not inner:
+            return False
+        p = 0
+        while p < len(inner):
+            if p + 2 < len(inner) and inner[p + 1] == "-":
+                lo, hi = inner[p], inner[p + 2]
+                same_kind = (
+                    (lo.islower() and hi.islower())
+                    or (lo.isupper() and hi.isupper())
+                    or (lo.isdigit() and hi.isdigit())
+                )
+                if not (lo.isascii() and hi.isascii() and same_kind and lo <= hi):
+                    return False
+                p += 3
+                continue
+            if inner[p] == "-" and p not in (0, len(inner) - 1):
+                return False
+            p += 1
+        i = k + 1
+    return True
+
+
+def _bash_ere_operand_is_linear(line: str) -> bool:
+    """True iff ``line`` is a one-line ``[[ ... =~ OPERAND ]]`` test whose literal
+    ERE operand holds every catalog REGEX_DOS pattern-2 match of the line and is
+    proven linear by the TS delimiter-anchored repeat proof. Doubt is False."""
+    if line.rstrip().endswith("\\") or line.count("=~") != 1:
+        return False
+    m = _BASH_ERE_TEST_RE.search(line)
+    if m is None:
+        return False
+    op = m.group("op")
+    if not (op.startswith("^") and op.endswith("$")):
+        return False
+    if _BASH_ERE_FORBIDDEN_RE.search(op) or not _bash_ere_brackets_are_plain(op):
+        return False
+    op_start, op_end = m.span("op")
+    found = list(_REGEX_DOS_REPEAT_GROUP_RE.finditer(line))
+    if not found or any(g.start() < op_start or g.end() > op_end for g in found):
+        return False
+    return _is_anchored_repeat_in_unrepeated_groups("/" + op + "/")
+
+
 def classify(
     file_path: str,
     content: str,
@@ -1670,6 +1754,9 @@ def classify(
 
     # CROSS_TOOL_ACCESS field-name pre-check (cheap, no per-line scan).
     line_text = lines[line_idx]
+    # Issue #264: a provably linear literal ``[[ ... =~ ^...$ ]]`` operand.
+    if rule_id == "REGEX_DOS" and _bash_ere_operand_is_linear(line_text):
+        return "safe_literal"
     if rule_id == "CROSS_TOOL_ACCESS" and _is_api_field_name_match_shell(line_text, match):
         return "safe_literal"
 

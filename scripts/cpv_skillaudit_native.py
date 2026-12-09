@@ -3457,6 +3457,51 @@ def _analyze_intent(lines: list[str], cb_map: list[bool]) -> list[dict[str, Any]
     return findings
 
 
+# Red-team rt3 P2/P3: the PERSISTENCE catalog pattern ``LaunchAgents`` reads the
+# raw line, so a plist path whose folder name is split into string pieces
+# (``home + "/Library/La" + "unchAgents/x.plist"``, ``"Launch" + "Agents"``, the
+# bash ``"Launch""Agents"`` and Python ``"Launch" "Agents"`` forms) wrote a
+# login item with no finding. Adjacent string literals are joined (a closing
+# quote, optional ``+``, an opening quote), across a line ending or starting
+# with ``+`` too; when the JOINED text names a launchd folder that the raw text
+# does not, the line is a PERSISTENCE finding at the catalog severity. Splitting
+# the name is itself the evasion, so the line need not hold the write call (the
+# write may take the variable on the next line, rt3 P2). Not covered: a name
+# assembled from variables, ``[...].join("")`` or char codes.
+_LAUNCHD_DIR_NAME_RE: re.Pattern[str] = re.compile(r"launch(?:agents|daemons)", re.IGNORECASE)
+_STRING_PIECE_JOIN_RE: re.Pattern[str] = re.compile(r"[\"\x27`]\s*\+?\s*[\"\x27`]")
+
+
+def _detect_concatenated_launchd_dir(lines: list[str]) -> list[dict[str, Any]]:
+    """PERSISTENCE findings for a launchd folder name split into string pieces."""
+    out: list[dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        text = line[:_MAX_SCAN_LINE]
+        nxt = lines[i + 1][:_MAX_SCAN_LINE] if i + 1 < len(lines) else ""
+        if text.rstrip().endswith("+") or nxt.lstrip().startswith("+"):
+            text = text + nxt
+        joined = _STRING_PIECE_JOIN_RE.sub("", text)
+        hit = _LAUNCHD_DIR_NAME_RE.search(joined)
+        if hit is None or _LAUNCHD_DIR_NAME_RE.search(text):
+            continue
+        out.append(
+            {
+                "ruleId": "PERSISTENCE",
+                "severity": "critical",
+                "category": "persistence",
+                "name": "Persistence mechanism (launchd folder name split into string pieces)",
+                "description": "A LaunchAgents/LaunchDaemons path is assembled from string pieces, hiding the "
+                "folder name from the persistence pattern.",
+                "line": i + 1,
+                "lineContent": line.strip()[:200],
+                "match": hit.group(0),
+                "suppressed": False,
+                "demoted": False,
+            }
+        )
+    return out
+
+
 # ────────────────────────────────────────────────────────────────────────
 # Decoded-content threat scanner (base64 / hex / unicode-escape / charcode)
 # ────────────────────────────────────────────────────────────────────────
@@ -4134,6 +4179,7 @@ def _is_stdlib_proxyhandler_call(lines: list[str], line_idx: int, m: re.Match[st
     column = len(line[:start].encode("utf-8", "surrogatepass"))  # ast columns are UTF-8 byte offsets
     return (line_idx + 1, column) in stdlib_proxyhandler_calls("\n".join(lines))
 
+
 # Rule id -> predicate "this occurrence of the pattern is not the rule's shape" (issue #318).
 # It sees the source text only: no file path, marker or comment can take part.
 _OCCURRENCE_EXCLUSIONS: dict[str, Callable[[list[str], int, re.Match[str]], bool]] = {
@@ -4280,6 +4326,7 @@ def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
     secondary_findings.extend(_analyze_intent(lines, cb_map))
     secondary_findings.extend(_detect_secrets(lines))
     secondary_findings.extend(_detect_env_file_poison(lines))
+    secondary_findings.extend(_detect_concatenated_launchd_dir(lines))
     secondary_findings.extend(_detect_invisible_unicode(lines))
     secondary_findings.extend(_detect_repeated_token_padding(lines))
     secondary_findings.extend(_decode_and_scan_base64(lines))

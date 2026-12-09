@@ -1238,11 +1238,13 @@ _MD_NEVER_BENIGN_HOST_RE: Final[re.Pattern[str]] = re.compile(
 
 
 def _is_versionish_regex_quantifier(match: str) -> bool:
-    r"""True iff a REGEX_DOS match is the anchored-iteration version-number
-    idiom ``(\.\d+)+`` / ``(?:\.\d+)+`` — each iteration begins with a
-    literal ``.`` so there is no overlapping-quantifier backtracking
-    (linear time, the classic semver-parsing regex)."""
-    return "(\\.\\d+)+" in match or "(?:\\.\\d+)+" in match
+    r"""True iff a REGEX_DOS match is EXACTLY the anchored-iteration
+    version-number group ``(\.\d+)+`` / ``(?:\.\d+)+`` — each iteration begins
+    with a literal ``.`` so there is no overlapping-quantifier backtracking
+    (linear time, the classic semver-parsing regex). Issue #264 (FN): this was a
+    SUBSTRING test, so a match carrying an outer repeat prefix
+    (``(?:(?:\.\d+)+`` of the exponential ``/^(?:(?:\.\d+)+)+$/``) passed too."""
+    return re.fullmatch(r"\((?:\?:)?\\\.\\d\+\)\+", match) is not None
 
 
 # Issue #74 — a REGEX_DOS match that is actually MARKDOWN EMPHASIS around a
