@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64 as _rc68_base64
 import binascii as _rc68_binascii
+import contextlib
 import fnmatch
 import functools
 import getpass
@@ -23,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -3159,7 +3161,13 @@ SAMPLE_FILE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 def is_test_path(path: str) -> bool:
-    """Return True if `path` is in a test / spec / fixtures directory."""
+    """Return True if `path` is in a test / spec / fixtures directory.
+
+    Never True while an executed mod file is being scanned (TRDD-BGE9FZBS S5): Claude Code runs
+    that file whatever its name, so a test-named path must not skip or demote its findings.
+    """
+    if in_executed_mod_file_scope():
+        return False
     return any(p.search(path) for p in TEST_PATH_PATTERNS)
 
 
@@ -6147,6 +6155,300 @@ def path_is_unshipped(rel_posix: str, unshipped: set[str]) -> bool:
     if rel_posix in unshipped:
         return True
     return any(rel_posix.startswith(entry + "/") for entry in unshipped)
+
+
+# =============================================================================
+# Executed mod files (TRDD-PXP6Y8V3 S4, TRDD-VZNART7G S4b, TRDD-BGE9FZBS S5, TRDD-A3UDEFWS S9)
+# =============================================================================
+#
+# WHY: Claude Code runs the hooks module a plugin names in a hooks.json `modules` array, every file
+# that module imports by relative path, and the module of every Client element. Several scanner
+# shortcuts decide by NAME (a dot folder, a gitignore pattern, a scratch or vendored folder name, a
+# test-named path, a size cap) and so let such a file escape the scan. This set lets those scanners
+# recognise an executed file and refuse the shortcut. It over-includes on purpose (comments and
+# strings that look like imports are followed): a file wrongly counted as executed is scanned more,
+# never less. Text only: nothing is imported, loaded or run.
+
+_EXEC_MOD_CODE_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_EXEC_MOD_EMITTED_TO_SOURCE: dict[str, tuple[str, ...]] = {
+    ".js": (".ts", ".tsx"),
+    ".jsx": (".tsx",),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+}
+# Relative specifiers of import/export-from/require/dynamic import. Bounded quantifiers only (linear).
+_EXEC_MOD_SPECIFIER_RE = re.compile(
+    r"""(?:\bfrom\s{0,40}|\bimport\s{0,40}(?:\(\s{0,40})?|\brequire\s{0,40}\(\s{0,40})["'`](\.{1,2}/[^"'`\s]{1,1024})["'`]"""
+)
+# The `module` of a Client element: `Client({ module: "./x.tsx" })` or JSX `<Client module="./x.tsx">`.
+_EXEC_MOD_CLIENT_RE = re.compile(r"""\bmodule\s{0,40}[:=]\s{0,40}\{?\s{0,40}["'`](\.{1,2}/[^"'`\s]{1,1024})["'`]""")
+_EXEC_MOD_MAX_FILES = 2000
+# A file larger than this is still IN the set (it executes) but its imports are not followed; the
+# truncation is recorded in ``notes`` so a caller can say so.
+_EXEC_MOD_MAX_PARSE_BYTES = 8 * 1024 * 1024
+_EXEC_MOD_MAX_TOTAL_PARSE_BYTES = 64 * 1024 * 1024
+# TRDD-0XYAXADY D4: a dynamic import()/require() whose argument is not a string literal, and the module of a
+# Client element given as an expression, name a file the closure cannot follow. Each is stated (INFO) by the
+# scanners so the gap is never silent. Bounded quantifiers only (linear); the literal-or-not test is done on
+# the captured value in Python. A template literal counts as literal only without a ``${`` substitution.
+_EXEC_MOD_DYNAMIC_ANY_RE = re.compile(
+    r"""\b(?P<kw>import|require)\s{0,40}\(\s{0,40}(?P<value>[^\s)][^)\n]{0,1024})"""
+)
+_EXEC_MOD_CLIENT_ANY_RE = re.compile(
+    r"""\bmodule\s{0,40}(?P<sep>:|=(?!=))\s{0,40}(?P<brace>\{\s{0,40})?(?P<value>[^\s,;)}\]][^,;)}\]\n]{0,1024})"""
+)
+# One quoted string (double, single or backtick quote, written \x27 for the single one), then optional arguments.
+_EXEC_MOD_LITERAL_RE = re.compile(r"""(?P<q>["\x27`])(?P<body>[^"\x27`\n]{0,1024})(?P=q)\s{0,40}(?:,.{0,1024})?""")
+_EXEC_MOD_MAX_UNFOLLOWED = 100
+
+
+@dataclass(frozen=True)
+class ExecutedModFiles:
+    """Resolved paths of the files a plugin mods execute, plus notes on what could not be followed.
+
+    ``notes``: bound hits of the walk. ``unfollowed``: import, require or Client module paths that are not
+    string literals (TRDD-0XYAXADY D4), one ``"<rel> line <n>: ..."`` entry each, capped.
+    """
+
+    paths: frozenset[Path]
+    notes: tuple[str, ...] = ()
+    unfollowed: tuple[str, ...] = ()
+
+
+def _exec_mod_is_literal(value: str) -> bool:
+    """True iff ``value`` is ONE plain string literal, optionally followed by more arguments (``import(x, opts)``).
+
+    A quote that starts a concatenation (``"./lib/" + name``) is not a literal; a backtick template is literal
+    only without a ``${`` substitution.
+    """
+    match = _EXEC_MOD_LITERAL_RE.fullmatch(value)
+    if match is None:
+        return False
+    return match.group("q") != "`" or "${" not in match.group("body")
+
+
+def _exec_mod_unfollowed_in(text: str, rel: str) -> list[str]:
+    """``"<rel> line <n>: ..."`` for each non-literal import/require/Client module path in ``text`` (D4)."""
+    out: list[str] = []
+    for match in _EXEC_MOD_DYNAMIC_ANY_RE.finditer(text):
+        value = match.group("value").strip()
+        if _exec_mod_is_literal(value):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        keyword = match.group("kw")
+        out.append(f"{rel} line {line}: {keyword}() path is not a string literal ({value[:60]})")
+    # Only a file that mentions Client can declare a Client module; elsewhere `module:` is ordinary code.
+    if "Client" in text:
+        for match in _EXEC_MOD_CLIENT_ANY_RE.finditer(text):
+            value = match.group("value").strip()
+            # `module: { ... }` is an object literal, not a module path.
+            if _exec_mod_is_literal(value) or (match.group("sep") == ":" and match.group("brace")):
+                continue
+            line = text.count("\n", 0, match.start()) + 1
+            out.append(f"{rel} line {line}: Client module path is not a string literal ({value[:60]})")
+    return out
+
+def _exec_mod_resolve(base_dir: Path, spec: str, root_resolved: Path) -> Path | None:
+    """The existing in-root file a relative specifier names (generous like Claude Code's import resolution)."""
+    raw = base_dir / spec
+    candidates: list[Path] = [raw]
+    candidates += [raw.with_suffix(s) for s in _EXEC_MOD_EMITTED_TO_SOURCE.get(raw.suffix, ())]
+    candidates += [raw.with_name(raw.name + s) for s in _EXEC_MOD_CODE_SUFFIXES]
+    candidates += [raw / ("index" + s) for s in _EXEC_MOD_CODE_SUFFIXES]
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+def _exec_mod_declarations(plugin_root: Path) -> list[tuple[Path, list[Any]]]:
+    """(base dir, modules list) for every place a plugin can declare hooks modules."""
+    out: list[tuple[Path, list[Any]]] = []
+    hook_files: list[Path] = [
+        plugin_root / "hooks" / "hooks.json",
+        plugin_root / ".claude-plugin" / "hooks" / "hooks.json",
+    ]
+    try:
+        manifest = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        manifest = None
+    hooks_value = manifest.get("hooks") if isinstance(manifest, dict) else None
+    if isinstance(hooks_value, dict):
+        # Inline hooks resolve their modules against the plugin root (validate_modules_entry, inline label).
+        modules = hooks_value.get("modules")
+        if not isinstance(modules, list) and isinstance(hooks_value.get("hooks"), dict):
+            modules = hooks_value["hooks"].get("modules")
+        if isinstance(modules, list):
+            out.append((plugin_root, modules))
+    elif isinstance(hooks_value, (str, list)):
+        for token in [hooks_value] if isinstance(hooks_value, str) else hooks_value:
+            if isinstance(token, str) and token:
+                hook_files.append(plugin_root / token)
+    for hook_file in hook_files:
+        try:
+            data = json.loads(hook_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        modules = data.get("modules") if isinstance(data, dict) else None
+        if isinstance(modules, list):
+            out.append((hook_file.parent, modules))
+    return out
+
+
+@functools.lru_cache(maxsize=64)
+def _executed_mod_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], ...]) -> ExecutedModFiles:
+    plugin_root = Path(root_str)
+    root_resolved = plugin_root.resolve()
+    queue: list[Path] = []
+    notes: list[str] = []
+    unfollowed: list[str] = []
+    for base_dir, modules in _exec_mod_declarations(plugin_root):
+        for entry in modules:
+            if not isinstance(entry, str) or not entry or Path(entry).is_absolute():
+                continue
+            try:
+                resolved = (base_dir / entry).resolve()
+                resolved.relative_to(root_resolved)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if resolved.is_file():
+                queue.append(resolved)
+    seen: set[Path] = set()
+    parsed_bytes = 0
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        if len(seen) >= _EXEC_MOD_MAX_FILES:
+            notes.append(f"executed-file walk stopped at {_EXEC_MOD_MAX_FILES} files")
+            break
+        seen.add(current)
+        try:
+            size = current.stat().st_size
+            # The file stays in the set either way; only following its imports is bounded (per file and in total).
+            if size > _EXEC_MOD_MAX_PARSE_BYTES or parsed_bytes + size > _EXEC_MOD_MAX_TOTAL_PARSE_BYTES:
+                notes.append(
+                    f"imports of {current.relative_to(root_resolved).as_posix()} not followed (read bound reached)"
+                )
+                continue
+            parsed_bytes += size
+            # Bounded read: a file that grew after the stat cannot overrun the per-file bound.
+            with current.open("rb") as fh:
+                text = fh.read(_EXEC_MOD_MAX_PARSE_BYTES).decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        for regex in (_EXEC_MOD_SPECIFIER_RE, _EXEC_MOD_CLIENT_RE):
+            for match in regex.finditer(text):
+                nxt = _exec_mod_resolve(current.parent, match.group(1), root_resolved)
+                if nxt is not None and nxt not in seen:
+                    queue.append(nxt)
+        # TRDD-0XYAXADY D4: a path the closure cannot follow is recorded, so the scanners can state it.
+        if len(unfollowed) <= _EXEC_MOD_MAX_UNFOLLOWED:
+            unfollowed.extend(_exec_mod_unfollowed_in(text, current.relative_to(root_resolved).as_posix()))
+    if len(unfollowed) > _EXEC_MOD_MAX_UNFOLLOWED:
+        extra = len(unfollowed) - _EXEC_MOD_MAX_UNFOLLOWED
+        unfollowed = unfollowed[:_EXEC_MOD_MAX_UNFOLLOWED]
+        unfollowed.append(
+            f"{extra} more non-literal paths not listed (cap {_EXEC_MOD_MAX_UNFOLLOWED}; count incomplete)"
+        )
+    return ExecutedModFiles(paths=frozenset(seen), notes=tuple(notes), unfollowed=tuple(unfollowed))
+
+
+def executed_mod_files(plugin_root: Path) -> ExecutedModFiles:
+    """The files the plugin's mods execute (resolved paths), cached per root and declaration-file state.
+
+    Residual (disclosed): the cache key covers the declaration files (hooks.json, plugin.json), not the
+    imported files, so an in-process edit of an import line alone is seen only by a fresh process.
+    """
+    try:
+        root_str = str(Path(plugin_root).resolve())
+    except (OSError, RuntimeError):
+        return ExecutedModFiles(paths=frozenset())
+    stamp: list[tuple[str, int, int]] = []
+    for rel in ("hooks/hooks.json", ".claude-plugin/hooks/hooks.json", ".claude-plugin/plugin.json"):
+        try:
+            st = (Path(root_str) / rel).stat()
+            stamp.append((rel, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append((rel, -1, -1))
+    return _executed_mod_files_cached(root_str, tuple(stamp))
+
+
+def is_executed_mod_file(plugin_root: Path, file_ref: str | Path) -> bool:
+    """True iff ``file_ref`` (absolute, or relative to ``plugin_root``) is a file the plugin's mods execute.
+
+    Compared by RESOLVED path, so two spellings of one file (/tmp vs /private/tmp, a symlink) agree.
+    """
+    if not file_ref:
+        return False
+    p = Path(file_ref)
+    if not p.is_absolute():
+        p = Path(plugin_root) / p
+    try:
+        resolved = p.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return resolved in executed_mod_files(plugin_root).paths
+
+
+def executed_mod_scan_extras(plugin_root: Path) -> list[Path]:
+    """Executed mod files a pruned walk must still scan, spelled under ``plugin_root`` as given.
+
+    The "real repository" verdict is TRDD-AQDK6633 ``git_proves_tree`` (HEAD commit and a tracked file, and a
+    root ``distrust_git_in`` marked, e.g. an unpacked archive, proves nothing): lane-a3 replaced lane-a2
+    ``real_repo_tracked_files``, which duplicated it and ignored ``distrust_git_in``.
+    - Git proves nothing: every executed file (the tree on disk is the artifact).
+    - Real repository: every executed file EXCEPT one that is untracked AND gitignored (TRDD-VZNART7G case (b),
+      an open owner question, stays out as AQDK6633 box6). A tracked one ships in a git install; an untracked,
+      NOT gitignored one ships in a directory install (TRDD-0XYAXADY D3), so both are scanned.
+    WHY: a git-unreadable ignore state (``gitignored_unshipped_paths`` None) fails toward scanning.
+    """
+    executed = executed_mod_files(plugin_root).paths
+    if not executed:
+        return []
+    root = Path(plugin_root)
+    try:
+        root_resolved = root.resolve()
+    except (OSError, RuntimeError):
+        return []
+    unshipped = gitignored_unshipped_paths(root) if git_proves_tree(root) is not None else None
+    extras: list[Path] = []
+    for resolved in sorted(executed):
+        try:
+            rel = resolved.relative_to(root_resolved).as_posix()
+        except ValueError:
+            continue
+        if unshipped is not None and path_is_unshipped(rel, unshipped):
+            continue
+        extras.append(root / rel)
+    return extras
+
+
+# S5 (TRDD-BGE9FZBS): while one executed mod file is being scanned, no test-path rule may class it as
+# a test (no test-path skip, no test-path demotion). Thread-local, set by the per-file scan body for
+# the duration of that one file, so a pool worker and the serial loop behave the same.
+_EXEC_MOD_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def executed_mod_file_scope(active: bool) -> Iterator[None]:
+    """Mark the file being scanned on this thread as an executed mod file (``active``) or not."""
+    prev = getattr(_EXEC_MOD_SCOPE, "active", False)
+    _EXEC_MOD_SCOPE.active = bool(active)
+    try:
+        yield
+    finally:
+        _EXEC_MOD_SCOPE.active = prev
+
+
+def in_executed_mod_file_scope() -> bool:
+    """True while an executed mod file is being scanned on this thread."""
+    return bool(getattr(_EXEC_MOD_SCOPE, "active", False))
 
 
 def tracked_but_gitignored_paths(plugin_root: Path) -> list[str] | None:
