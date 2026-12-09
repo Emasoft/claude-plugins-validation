@@ -43,6 +43,7 @@ import glob as _glob
 import json
 import os
 import platform
+import posixpath
 import re
 import shlex
 import subprocess
@@ -5083,8 +5084,10 @@ def _package_json_declares_runtime_deps(plugin_root: Path) -> bool:
 # Issue #305 / #310 A: a relative module specifier in an import/export ... from,
 # a bare import, a dynamic import() or a require() of JS/TS source. Only "./" and
 # "../" specifiers: a package name is not a file of the plugin.
+# Lane C review C2 (DoS): `\bimport\s*\(?\s*` split one whitespace run between two adjacent
+# `\s*` in n ways (40 KB of spaces took 7.9 s). `\s*(?:\(\s*)?` accepts the same text linearly.
 _JS_RELATIVE_SPECIFIER_RE = re.compile(
-    r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["\x27`](\.{1,2}/[^"\x27`\s]+)["\x27`]"""
+    r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*)?|\brequire\s*\(\s*)["\x27`](\.{1,2}/[^"\x27`\s]+)["\x27`]"""
 )
 _JS_RESOLVE_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 # TS source imported under its emitted name ("./x.js" for x.ts, the NodeNext convention).
@@ -5169,13 +5172,22 @@ def _hooks_module_closure_text(plugin_root: Path, hooks_json: Path) -> str | Non
         seen.add(current)
         if len(seen) > _MOD_CLOSURE_MAX_FILES:
             return None
+        # Lane C review S1: the size is checked BEFORE the read and the read is bounded, so a
+        # huge file is never loaded (a file growing after the stat cannot overrun the cap).
+        # Bytes are counted, never fewer than the decoded characters: the cap is reached no
+        # later than before, and over it the result is None as before (the WARNING keeps firing).
+        remaining = _MOD_CLOSURE_MAX_CHARS - total
         try:
-            text = current.read_text(encoding="utf-8", errors="replace")
+            if current.stat().st_size > remaining:
+                return None
+            with current.open("rb") as fh:
+                raw = fh.read(remaining + 1)
         except OSError:
             return None
-        total += len(text)
-        if total > _MOD_CLOSURE_MAX_CHARS:
+        if len(raw) > remaining:
             return None
+        total += len(raw)
+        text = raw.decode("utf-8", errors="replace")
         parts.append(text)
         for match in _JS_RELATIVE_SPECIFIER_RE.finditer(text):
             nxt = _resolve_js_relative_specifier(current.parent, match.group(1), root_resolved)
@@ -5184,23 +5196,65 @@ def _hooks_module_closure_text(plugin_root: Path, hooks_json: Path) -> str | Non
     return "\n".join(parts)
 
 
+# Lane C review C4: a trailing `//` comment starts at line start or after whitespace or
+# closing punctuation (`https://x` is not one). One alternation and a literal: linear.
+_JS_TRAILING_LINE_COMMENT_RE = re.compile(r"(?:^|[\s;,)}\]])//")
+
+
+def _strip_js_comments(text: str) -> str:
+    """``text`` without block comments, comment-only lines (`//`, `#`) and trailing `//` comments.
+
+    Lane C review C4. Only REMOVES text, so the installer signals can only get stricter (the
+    RC-DATA-INSTALLER-001 WARNING keeps firing); over-stripping (a `/*` or `//` inside a string)
+    is the fail-closed direction. Single pass with str.find for block comments (a lazy regex
+    is quadratic on many unterminated `/*`, see C2); an unterminated block runs to the end.
+    """
+    kept: list[str] = []
+    pos = 0
+    while True:
+        start = text.find("/*", pos)
+        if start < 0:
+            kept.append(text[pos:])
+            break
+        kept.append(text[pos:start])
+        end = text.find("*/", start + 2)
+        if end < 0:
+            break
+        pos = end + 2
+    lines: list[str] = []
+    for line in "".join(kept).splitlines():
+        if line.lstrip().startswith(("//", "#")):
+            continue
+        trailing = _JS_TRAILING_LINE_COMMENT_RE.search(line)
+        lines.append(line[: trailing.start()] if trailing else line)
+    return "\n".join(lines)
+
+
 def _hooks_module_installs_into_data(plugin_root: Path, hooks_json: Path, installer_re: re.Pattern[str]) -> bool:
     """True when a declared hooks module (mod) installs deps into ${CLAUDE_PLUGIN_DATA} (issue #305).
 
     The import closure must mention a session-start hook, CLAUDE_PLUGIN_DATA, and an
     installer: an install command matched by ``installer_re`` or a quoted
-    package-manager command literal. Residual (disclosed): the three signals are
-    checked over the whole closure, not proven to sit on one code path.
+    package-manager command literal. Comments do not count (Lane C review C4: one
+    `// session.start CLAUDE_PLUGIN_DATA \x27npm\x27` line cleared the WARNING). Residuals
+    (disclosed): the three signals are checked over the whole closure, not proven to sit
+    on one code path, and a string literal that only NAMES them still counts.
     """
     text = _hooks_module_closure_text(plugin_root, hooks_json)
     if text is None:
         return False
+    text = _strip_js_comments(text)
     return (
         ("session.start" in text or "SessionStart" in text)
         and "CLAUDE_PLUGIN_DATA" in text
         and bool(installer_re.search(text) or _MOD_PKG_MANAGER_LITERAL_RE.search(text))
     )
 
+
+# Lane C review C6: real Claude Code cache paths under .claude/ (the local settings file and
+# the worktrees directory). The .claude category counts as covered by child rules only when
+# git ignores EVERY one of them; never a probe-only name a rule could target alone.
+_CLAUDE_CACHE_CHILD_PROBES: tuple[str, ...] = (".claude/settings.local.json", ".claude/worktrees/")
 
 def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
     """Validate that the plugin has a .gitignore with essential patterns.
@@ -5242,9 +5296,19 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
         # actually exists in the plugin. Don't speculate about future files.
         # Issue #317: `.claude/*` (+ a `!.claude/<keep>/` negation) ignores every cache
         # FILE but not the bare `.claude` entry, so `git check-ignore .claude` misses it.
-        # For this category also probe a child; any other category probes unchanged.
-        probe_patterns = [*patterns, ".claude/__cpv_probe__"] if patterns == [".claude"] else patterns
-        if _gitignore_covers_category(plugin_root, probe_patterns, lines):
+        # For this category the children are probed too; any other category is unchanged.
+        # Lane C review C6: the child probe was the probe-only name `.claude/__cpv_probe__`,
+        # which a rule matching only that name (`.claude/__cpv_probe__`, `.claude/_*`) satisfied
+        # while `.claude/settings.local.json` stayed tracked. The children are now REAL Claude
+        # Code cache paths and EACH must be ignored (separate calls: check-ignore --stdin is
+        # any-of), so `.claude/*.json` alone still fires.
+        if patterns == [".claude"]:
+            covered = _gitignore_covers_category(plugin_root, patterns, lines) or all(
+                _gitignore_covers_category(plugin_root, [child], lines) for child in _CLAUDE_CACHE_CHILD_PROBES
+            )
+        else:
+            covered = _gitignore_covers_category(plugin_root, patterns, lines)
+        if covered:
             continue
         if _category_has_matching_artifact(plugin_root, patterns):
             missing_categories.append((description, severity))
@@ -6338,9 +6402,17 @@ _PUBLISH_SECRET_SCAN_RE = re.compile(
 # A CPV validator invocation (quoted argv element, shell `... plugin`, or the script
 # path) with a quoted or shell --strict on that line or the next three (the canon
 # splits the argv list over lines). A --strict further away (`mypy --strict`) does not count.
+# Lane C review C2 (DoS): the line prefix `^[^#\n]*` before the mention was greedy and
+# backtracked to every mention on the line, then scanned the tail again: quadratic (152 KB of
+# `validate_plugin.py ` took 24 s through _publish_code_text). The atomic group commits to the
+# FIRST mention of the line, so the search is linear. The match set is the old one or a SUBSET
+# (stricter, the gate is reported missing): the only loss is a later mention on the same line
+# whose `\s+plugin` crosses a newline and so moves the 3-line window one line down, e.g.
+# `"cpv-validate" cpv-validate` / `plugin` / 2 lines / ` --strict` (pinned by
+# tests/test_lane_c_c2_regex_linear.py).
 _PUBLISH_CPV_STRICT_RE = re.compile(
-    r"(?m)^[^#\n]*(?:[\"\x27](?:cpv-remote-validate|cpv-validate)[\"\x27]"
-    r"|\b(?:cpv-remote-validate|cpv-validate)\s+plugin\b|(?:remote_validation|validate_plugin)\.py)"
+    r"(?m)^(?>[^#\n]*?(?:[\"\x27](?:cpv-remote-validate|cpv-validate)[\"\x27]"
+    r"|\b(?:cpv-remote-validate|cpv-validate)\s+plugin\b|(?:remote_validation|validate_plugin)\.py))"
     r"[^\n]*(?:\n[^\n]*){0,3}?(?:[\"\x27]--strict[\"\x27]|\s--strict\b)"
 )
 # bandit run as a command (quoted argv element or `bandit -...`), or delegated to CPV
@@ -6352,6 +6424,48 @@ _PUBLISH_BANDIT_RE = re.compile(
     r"|\bfrom\s+cpv_ci_preflight\s+import\b|cpv_ci_preflight\.py)"
 )
 
+# Lane C review C5: git-hooks/pre-push text that NAMES a secret scan without running it. A
+# heredoc fed to the no-op `:` (or `true`) is a comment block; an echo / printf command only
+# prints. Both satisfied the secret-scan probe before. Linear on purpose (C2): one line at a
+# time, no nested quantifiers.
+_SHELL_NOOP_HEREDOC_RE = re.compile(r"""^\s*(?::|true)\s*<<(-?)\s*(["\x27]?)([A-Za-z_][A-Za-z0-9_]*)\2""")
+_SHELL_PRINT_CMD_RE = re.compile(r"(?:^|[;&|(]|\bthen\b|\bdo\b|\belse\b)\s*(?:echo|printf)\b")
+
+
+def _pre_push_code_text(text: str) -> str:
+    """The pre-push hook with no-op heredoc bodies and echo/printf commands removed.
+
+    Only REMOVES text, so it can only make the secret-scan probe stricter. A `: <<X` /
+    `true <<X` line and its body up to the delimiter line are dropped (`<<-` strips leading
+    tabs before the delimiter compare); an unterminated heredoc runs to the end of the file.
+    On every other line, everything from the first echo/printf command (at line start or
+    after `;`, `&`, `|`, `(`, then, do, else) to the end of the line is dropped, so a scan
+    that runs BEFORE the echo on the same line (`trufflehog ... || echo failed`) still counts.
+    Residuals (stricter): a real scan after an echo on the same line (`echo x; trufflehog
+    ...`) is not read. Residuals (lenient, text that still counts without running a scan):
+    a heredoc fed to another non-shell command (`cat >/dev/null <<X`), a string assignment
+    (`MSG="trufflehog git ..."`), an echo after `if`, `{` or `!`, `/bin/echo` or `command
+    echo`, and a shell function that is never called.
+    """
+    out: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        heredoc = _SHELL_NOOP_HEREDOC_RE.match(lines[i])
+        i += 1
+        if heredoc:
+            strip_tabs = heredoc.group(1) == "-"
+            delimiter = heredoc.group(3)
+            while i < len(lines):
+                body = lines[i].lstrip("\t") if strip_tabs else lines[i]
+                i += 1
+                if body == delimiter:
+                    break
+            continue
+        line = lines[i - 1]
+        printer = _SHELL_PRINT_CMD_RE.search(line)
+        out.append(line[: printer.start()] if printer else line)
+    return "\n".join(out)
 
 def _publish_security_gate_gaps(plugin_root: Path, publish_text: str) -> list[str]:
     """Names of canon security gates the local publish gate does not run (issue #299 C2).
@@ -6372,7 +6486,11 @@ def _publish_security_gate_gaps(plugin_root: Path, publish_text: str) -> list[st
             pre_push_text = pre_push.read_text(encoding="utf-8", errors="replace")
         except OSError:
             pre_push_text = ""
-    if not (_PUBLISH_SECRET_SCAN_RE.search(code_text) or _PUBLISH_SECRET_SCAN_RE.search(pre_push_text)):
+    # Lane C review C5: echo/printf text and no-op heredoc bodies of the pre-push name a scan
+    # without running it, so they are removed before the probe (see _pre_push_code_text).
+    if not (
+        _PUBLISH_SECRET_SCAN_RE.search(code_text) or _PUBLISH_SECRET_SCAN_RE.search(_pre_push_code_text(pre_push_text))
+    ):
         gaps.append("secret scan (trufflehog or gitleaks) at publish or pre-push")
     if not _PUBLISH_CPV_STRICT_RE.search(code_text):
         gaps.append("CPV strict validation (`cpv-remote-validate plugin . --strict`)")
@@ -6414,15 +6532,16 @@ def _publish_code_text(publish_text: str) -> str:
     passed to another printer (e.g. a custom cprint()) still counts; a command built by
     "a" + "b" concatenation, or held as a default argument value, is not read (stricter:
     the gate is reported missing); a gate run INSIDE a print()/log argument is not read
-    (stricter). A publish.py that does not parse falls back to the raw text (the
-    pre-hardening behaviour, lenient; such a file cannot run as a publish gate at all).
+    (stricter). A publish.py that does not parse FAILS CLOSED (Lane C review C5): it is read
+    as having no gate text, so every gap is reported. It used to fall back to the raw text,
+    which a docstring quoting the gate commands satisfied; such a file cannot run any gate.
     """
     import ast  # noqa: PLC0415
 
     try:
         tree = ast.parse(publish_text)
     except (SyntaxError, ValueError):
-        return publish_text
+        return ""
 
     def _q(values: list[ast.expr]) -> str:
         return ", ".join(
@@ -7626,6 +7745,10 @@ def _coverage_is_hook_test_support(hook: Path, hooks_dir: Path) -> bool:
     return any(part.lower() in _COVERAGE_TEST_DIR_SEGMENTS for part in parents)
 
 
+# Lane C review C8: a whitespace / quote / shell-punctuation delimited token. One character
+# class with `+`, so finditer is linear (no nested or adjacent quantifiers, see C2).
+_COVERAGE_PATH_TOKEN_RE = re.compile(r"[^\s\"\x27`()<>,;=|&]+")
+
 def _coverage_referenced_hook_support(plugin_root: Path, hooks_dir: Path, hook_candidates: list[Path]) -> set[Path]:
     """The hook test-support files something OUTSIDE the test suite references (issue #310 D guard).
 
@@ -7636,8 +7759,10 @@ def _coverage_referenced_hook_support(plugin_root: Path, hooks_dir: Path, hook_c
     (``tests/lib``) occurs in that text as a plain lowercase substring: wider than an
     exact match on purpose, so any doubt keeps the file listed. Fails closed: an
     unreadable source or a text beyond _COVERAGE_CONTENT_SCAN_CAP returns every support
-    file (all stay listed). Residual: a reference built at runtime (a computed path) is
-    not seen.
+    file (all stay listed). The normalized form of each path token with a `//` or `/.`
+    segment is matched too (Lane C review C8). A file whose resolved path leaves the plugin
+    root is skipped, unread (Lane C review S1). Residuals: a reference built at runtime (a
+    computed path) is not seen; a reference only held in an out-of-root symlink is not seen.
     """
     support = [h for h in hook_candidates if _coverage_is_hook_test_support(h, hooks_dir)]
     if not support:
@@ -7650,20 +7775,46 @@ def _coverage_referenced_hook_support(plugin_root: Path, hooks_dir: Path, hook_c
         for name in sorted(filenames):
             if not any(fnmatch.fnmatchcase(name, g) for g in _COVERAGE_TEST_GLOBS):
                 sources.append(Path(dirpath) / name)
+    # Lane C review S1: the size is checked BEFORE the read (a huge file is never loaded), the
+    # read is bounded (a file that grows after the stat cannot overrun the cap), and a file
+    # whose RESOLVED path leaves the plugin root (a symlink to a host file) is skipped: it is
+    # not plugin text and is never read. Bytes are counted, never fewer than the decoded
+    # characters, so the cap is reached no later than before; over the cap, an unreadable
+    # file or an unresolvable path fails closed as before (every support file stays listed).
+    try:
+        root_resolved = plugin_root.resolve()
+    except (OSError, RuntimeError):
+        return set(support)
     parts: list[str] = []
     total = 0
     for src in sources:
         if not src.is_file():
             continue
         try:
-            text = src.read_text(encoding="utf-8", errors="ignore").lower()
-        except OSError:
+            if not src.resolve().is_relative_to(root_resolved):
+                continue
+            remaining = _COVERAGE_CONTENT_SCAN_CAP - total
+            if src.stat().st_size > remaining:
+                return set(support)
+            with src.open("rb") as fh:
+                raw = fh.read(remaining + 1)
+        except (OSError, RuntimeError, ValueError):
             return set(support)
-        total += len(text)
-        if total > _COVERAGE_CONTENT_SCAN_CAP:
+        if len(raw) > remaining:
             return set(support)
-        parts.append(text)
+        total += len(raw)
+        parts.append(raw.decode("utf-8", errors="ignore").lower())
     ref_text = "\n".join(parts)
+    # Lane C review C8: `hooks/tests//runtime.sh` or `hooks/tests/./runtime.sh` names the same
+    # file, so the normalized form of every path token with a `//` or `/.` segment is added
+    # (posixpath.normpath). Only ADDS text: a "referenced" file is the stricter side.
+    normalized = {
+        posixpath.normpath(tok)
+        for tok in (m.group(0) for m in _COVERAGE_PATH_TOKEN_RE.finditer(ref_text))
+        if "//" in tok or "/." in tok
+    }
+    if normalized:
+        ref_text += "\n" + "\n".join(sorted(normalized))
     # The key starts at the FIRST test folder (hooks/sub/tests/x.ts -> "tests/x"), so a
     # sibling import ("./tests/x") and a full path ("hooks/sub/tests/x") both match.
     referenced: set[Path] = set()
@@ -8266,8 +8417,12 @@ _WINDOWS_TARGET_SUFFIXES: frozenset[str] = frozenset({".ps1", ".psm1", ".cmd", "
 # A Windows GitHub runner on a non-comment line: a hosted label (windows-latest,
 # windows-2022, windows-11-arm, ...) anywhere (matrix lists included), or a bare
 # `windows` label on a runs-on line (self-hosted).
+# Lane C review C2 (DoS): the runs-on branch was `^[^#\n]*\bruns-on:[^#\n]*\bwindows\b`, quadratic
+# on a line repeating `runs-on:` (72 KB took 5.9 s; the #190 watchdog cannot interrupt a regex).
+# The atomic group commits to the FIRST `runs-on:` of the line: its tail contains the tail of
+# every later one, so the match set is unchanged and the search is linear.
 _WINDOWS_RUNNER_RE = re.compile(
-    r"(?mi)^[^#\n]*\bwindows-(?:latest|\d{4}|11-arm)\b|^[^#\n]*\bruns-on:[^#\n]*\bwindows\b"
+    r"(?mi)^[^#\n]*\bwindows-(?:latest|\d{4}|11-arm)\b|^(?>[^#\n]*?\bruns-on:)[^#\n]*\bwindows\b"
 )
 _WINDOWS_TARGET_WALK_CAP = 50_000
 

@@ -141,10 +141,13 @@ def test_argv_list_in_variable_counts(tmp_path: Path) -> None:
     assert _rows(_plugin(tmp_path, publish, megalinter=BANDIT_ON)) == []
 
 
-def test_unparseable_publish_falls_back_to_raw_text(tmp_path: Path) -> None:
-    """Not parseable: the raw-text probes apply (pre-hardening behaviour)."""
+def test_unparseable_publish_fails_closed(tmp_path: Path) -> None:
+    """Lane C review C5: a publish.py that does not parse cannot run any gate, so it is read as
+    having no gate text and every gap is reported (it used to fall back to the raw text, which a
+    docstring quoting the gate commands satisfied)."""
     publish = SECRET + STRICT + PREFLIGHT + "def broken(:\n"
-    assert _rows(_plugin(tmp_path, publish, megalinter=BANDIT_ON)) == []
+    rows = _rows(_plugin(tmp_path, publish, megalinter=BANDIT_ON))
+    assert len(rows) == 3, rows
 
 
 

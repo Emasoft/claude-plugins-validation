@@ -2652,201 +2652,6 @@ _SYSTEM_BINARY_PREFIXES = (
 # form and still fires, and no home root (`/Users`, `/home`, `/root`) is listed.
 _SYSTEM_BINARY_DIRS = tuple(prefix.rstrip("/") for prefix in _SYSTEM_BINARY_PREFIXES)
 
-# Issue #317: the OS temp ROOTS named as a bare directory (an array of temp roots
-# a cleanup script walks, a comment explaining where macOS keeps $TMPDIR). A bare
-# temp root NAMED AS DATA has no plugin-relative form, so the finding is never
-# actionable there: INFO. Only the two roots the `system absolute path` pattern can
-# match are listed (`/tmp` and `/private/...` never match it). FN-safe by EXACT
-# match: a concrete temp path (`/var/folders/ab/cd/T/x`, `/var/tmp/cache`) and
-# `/var/foldersx` still fire. Security first (main-agent rulings on #317): the
-# downgrade is limited by _bare_temp_root_is_named_data to plain source kinds, to
-# files that are not shell-like, and to the string-array / full-line-comment shapes;
-# a root a script can act on (shell, workflow `run:`, git hook, call argument)
-# keeps the old severity.
-_BARE_TEMP_ROOTS = ("/var/folders", "/var/tmp")  # nosec B108 — match data; never creates/opens a temp file
-
-# The source kinds the downgrade may apply to (main-agent ruling: .ts .js .mjs .cjs
-# .py .json). Deliberately no YAML/TOML (a YAML value can be a `run:` command) and
-# no .tsx/.mts/.cts until a ruling widens it.
-_BARE_TEMP_ROOT_SOURCE_SUFFIXES = frozenset({".ts", ".js", ".mjs", ".cjs", ".py", ".json"})
-
-_GIT_HOOK_BASENAMES = frozenset(
-    {
-        "pre-commit",
-        "pre-push",
-        "pre-rebase",
-        "pre-receive",
-        "post-receive",
-        "post-commit",
-        "post-merge",
-        "post-checkout",
-        "post-update",
-        "commit-msg",
-        "prepare-commit-msg",
-        "applypatch-msg",
-        "pre-applypatch",
-        "post-applypatch",
-        "update",
-        "fsmonitor-watchman",
-        "p4-pre-submit",
-        "post-rewrite",
-        "sendemail-validate",
-    }
-)
-
-
-def _is_shell_script_file(file_path: str | Path, content: str | None = None) -> bool:
-    """A verbatim copy of ``validate_security.is_shell_like_file`` (same inputs, same answer).
-
-    validate_security imports this module, so it cannot be imported here; the copy is
-    pinned to the original by tests/test_issue_317_bare_temp_roots.py
-    (test_shell_detection_equals_validate_security). Shell suffixes, git-hook
-    directories and names, workflow / template / scripts YAML, and any shell shebang.
-    """
-    file_lower = str(file_path).lower()
-    file_normalized = file_lower.replace("\\", "/")
-    if file_lower.endswith((".sh", ".bash", ".zsh", ".ksh")):
-        return True
-    if "/git-hooks/" in file_normalized or file_normalized.startswith("git-hooks/"):
-        return True
-    if "/.git/hooks/" in file_normalized or file_normalized.startswith(".git/hooks/"):
-        return True
-    if file_lower.endswith((".yml", ".yaml")):
-        if "/workflows/" in file_normalized or file_normalized.startswith(".github/workflows/"):
-            return True
-        if "github-workflows/" in file_normalized:
-            return True
-        if "/templates/" in file_normalized or file_normalized.startswith("templates/"):
-            return True
-        if "/scripts/" in file_normalized or file_normalized.startswith("scripts/"):
-            return True
-    basename = file_normalized.rsplit("/", 1)[-1] if "/" in file_normalized else file_normalized
-    if basename in _GIT_HOOK_BASENAMES:
-        return True
-    if content is not None:
-        first_line = content.split("\n", 1)[0] if content else ""
-        if first_line.startswith("#!"):
-            shebang = first_line.lower()
-            if any(rt in shebang for rt in ("/sh", "/bash", "/zsh", "/ksh", "/dash", "/ash")):
-                return True
-            if re.search(r"\benv\s+(?:bash|sh|zsh|ksh|dash|ash)\b", shebang):
-                return True
-    return False
-
-
-def _skip_string_back(content: str, close_idx: int) -> int | None:
-    """Index of the opening quote of the string literal whose closing quote is at ``close_idx``."""
-    quote = content[close_idx]
-    i = close_idx - 1
-    while i >= 0:
-        if content[i] == quote and (i == 0 or content[i - 1] != "\\"):
-            return i
-        if content[i] == "\n":
-            return None
-        i -= 1
-    return None
-
-
-def _skip_string_forward(content: str, open_idx: int) -> int | None:
-    """Index of the closing quote of the string literal whose opening quote is at ``open_idx``."""
-    quote = content[open_idx]
-    i = open_idx + 1
-    while i < len(content):
-        if content[i] == "\\":
-            i += 2
-            continue
-        if content[i] == quote:
-            return i
-        if content[i] == "\n":
-            return None
-        i += 1
-    return None
-
-
-def _in_pure_string_array(content: str, start: int, end: int) -> bool:
-    """True when content[start:end] is the body of a string literal that is an element of an
-    array literal holding ONLY string literals (`['/tmp', "/var/tmp"]`, multi-line ok).
-
-    Walks the neighbouring elements both ways; any non-string element, a call, an
-    assignment or a missing `[` ... `]` pair makes it False (keep the old severity).
-    """
-    if start < 1 or end >= len(content):
-        return False
-    quote = content[start - 1]
-    if quote not in "'\"`" or content[end] != quote:
-        return False
-    # Backwards: every element before must be a string literal, up to the opening `[`.
-    i = start - 2
-    while True:
-        while i >= 0 and content[i].isspace():
-            i -= 1
-        if i < 0:
-            return False
-        if content[i] == "[":
-            break
-        if content[i] != ",":
-            return False
-        i -= 1
-        while i >= 0 and content[i].isspace():
-            i -= 1
-        if i < 0 or content[i] not in "'\"`":
-            return False
-        opening = _skip_string_back(content, i)
-        if opening is None:
-            return False
-        i = opening - 1
-    # Forwards: every element after must be a string literal, up to the closing `]`.
-    j = end + 1
-    while True:
-        while j < len(content) and content[j].isspace():
-            j += 1
-        if j >= len(content):
-            return False
-        if content[j] == "]":
-            return True
-        if content[j] != ",":
-            return False
-        j += 1
-        while j < len(content) and content[j].isspace():
-            j += 1
-        if j < len(content) and content[j] == "]":
-            return True  # trailing comma
-        if j >= len(content) or content[j] not in "'\"`":
-            return False
-        closing = _skip_string_forward(content, j)
-        if closing is None:
-            return False
-        j = closing + 1
-
-
-def _on_full_line_comment(content: str, start: int, suffix: str) -> bool:
-    """True when the line holding ``start`` IS a comment line: `//`, `/*` or `*` first (JS/TS),
-    `#` first (Python). A trailing comment after code is NOT accepted (conservative); JSON
-    has no comments."""
-    if suffix == ".json":
-        return False
-    line_start = content.rfind("\n", 0, start) + 1
-    head = content[line_start:start].lstrip()
-    if suffix == ".py":
-        return head.startswith("#")
-    return head.startswith(("//", "/*", "*"))
-
-
-def _bare_temp_root_is_named_data(filepath: Path, rel_path: str, content: str, start: int, end: int) -> bool:
-    """True only when a bare temp root may be downgraded to INFO (issue #317, security first).
-
-    All three must hold: a plain source kind (_BARE_TEMP_ROOT_SOURCE_SUFFIXES); the
-    file is not shell-like (checked on BOTH the plugin-relative and the absolute
-    spelling, the stricter answer wins); the root is an element of a pure
-    string-array literal or sits on a full-line comment.
-    """
-    suffix = filepath.suffix.lower()
-    if suffix not in _BARE_TEMP_ROOT_SOURCE_SUFFIXES:
-        return False
-    if _is_shell_script_file(rel_path, content) or _is_shell_script_file(str(filepath), content):
-        return False
-    return _in_pure_string_array(content, start, end) or _on_full_line_comment(content, start, suffix)
-
 
 def _is_bare_system_dir(matched_text: str) -> bool:
     """True when the match is a BARE allowed system directory with no trailing slash.
@@ -9049,28 +8854,12 @@ def scan_file_for_absolute_paths(
                 )
                 continue
 
-            # Issue #317: a BARE OS temp root (`/var/folders`, `/var/tmp`, exact match,
-            # see _BARE_TEMP_ROOTS) NAMED AS DATA has no plugin-relative form: INFO.
-            # Security first (main-agent ruling): only in a .ts/.js/.mjs/.cjs/.py/.json
-            # file that is NOT shell-like, and only when the root sits in a pure
-            # string-array literal or on a full-line comment. A call argument
-            # (`fs.rmSync('/var/tmp')`), an assignment, a shell script, a workflow
-            # `run:` line or a git hook keeps the old severity; a deeper temp path
-            # still fires below in every file kind.
-            if (
-                desc == "system absolute path"
-                and matched_text in _BARE_TEMP_ROOTS
-                and _bare_temp_root_is_named_data(
-                    filepath,
-                    rel_path,
-                    content,
-                    m_start,
-                    match.end(1) if match.lastindex else match.end(0),
-                )
-            ):
-                report.info(f"OS temp root: '{matched_text}' (bare directory, no plugin-relative form)", rel_path, line_num)
-                continue
-
+            # Issue #317 (Lane C review C1): NO severity downgrade for a bare temp root
+            # (`/var/folders`, `/var/tmp`). A Batch 2 downgrade to INFO for "string array"
+            # and "full-line comment" shapes was removed: those shapes are chosen by the
+            # scanned plugin and include code that acts on the root (an argv array passed
+            # to spawn/subprocess, `/**/ rmSync(...)`, a `*` continuation line). Pinned by
+            # tests/test_issue_317_bare_temp_roots.py.
             issues_found += 1
             # System binary paths are expected for tool detection — downgrade to INFO.
             # Issue #158: ALSO downgrade a colon-joined `PATH`-shaped run of system
@@ -10019,7 +9808,9 @@ def validate_md_file_paths(
             if _plugin_root_resolved is None:
                 return True
             return not resolved.resolve().is_relative_to(_plugin_root_resolved)
-        except (OSError, RuntimeError):
+        # ValueError (Lane C review C7): an embedded NUL in a link makes resolve() raise; C7
+        # resolves every link before the template skip, so it must fail safe here, not crash.
+        except (OSError, RuntimeError, ValueError):
             return True
 
     def _target_escapes(md_relative: Path, chosen: Path) -> bool:
@@ -10046,7 +9837,7 @@ def validate_md_file_paths(
                 # Still resolve it: a loop raises here and fails safe below.
                 chosen.resolve()
                 return False
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             return True
         return _escapes_plugin_root(chosen)
 
@@ -10120,10 +9911,14 @@ def validate_md_file_paths(
         path_no_anchor = raw_path.split("#")[0].strip()
         if not path_no_anchor:
             continue
-        # Skip template/example paths and caller-specified patterns
-        if _is_template_or_example_path(path_no_anchor):
-            continue
-        if any(pat in path_no_anchor for pat in skip_patterns):
+        # Skip template/example paths and caller-specified patterns.
+        # Lane C review C7 (TRDD-CXMOFQ7L): both skips match text the scanned plugin chooses
+        # (`../other/`, `../example/`, `~/`, a `foo` basename, `${`, `node_modules/`), so neither
+        # may hide a link that climbs OUT of the plugin root: a link whose md-relative target
+        # escapes is never skipped here and reaches the escape row below.
+        if not _escapes_plugin_root(md_file.parent / path_no_anchor) and (
+            _is_template_or_example_path(path_no_anchor) or any(pat in path_no_anchor for pat in skip_patterns)
+        ):
             continue
         if path_no_anchor in checked_paths:
             continue

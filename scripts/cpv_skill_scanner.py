@@ -91,7 +91,7 @@ class CiscoScanResult:
     skipped_reason: str  # Empty when invoked; explains why otherwise
     raw_stdout: str  # Captured stdout (JSON when invoked OK)
     raw_stderr: str  # Captured stderr (diagnostics)
-    exit_code: int  # subprocess exit code; -1 if not invoked
+    exit_code: int  # subprocess exit code; -1/-2/-3 when not started or timed out; the real code when it exited non-zero with no report
 
 
 # Issue #276: subprocess.run(timeout=...) kills only the direct child (uvx). The
@@ -447,9 +447,11 @@ def run_cisco_scan(
             )
 
         findings: tuple[CiscoFinding, ...] = ()
+        report_parsed = False
         if json_path.is_file():
             try:
                 findings = parse_findings(json_path.read_text(encoding="utf-8"))
+                report_parsed = True
             except (json.JSONDecodeError, OSError):
                 findings = ()
         elif completed.stdout.strip().startswith("{"):
@@ -457,8 +459,30 @@ def run_cisco_scan(
             # is set but the file write fails (e.g. read-only fs); fall back.
             try:
                 findings = parse_findings(completed.stdout)
+                report_parsed = True
             except json.JSONDecodeError:
                 findings = ()
+
+        if completed.returncode != 0 and not report_parsed:
+            # Lane C review C3: a non-zero exit with no parsable report means the scan did not
+            # run. Through cpv_orphan_guard.py (issue #276) a scanner that cannot be exec-ed
+            # exits 127 and a refused argv exits 3; a killed guard gives a negative code; a
+            # crashed scanner exits non-zero without writing JSON. Reporting any of these as
+            # invoked=True with no findings made validate_security record the step as RAN with
+            # 0 findings. invoked=False gives the INFO "skipped" row (step SKIPPED), as the
+            # FileNotFoundError path did before the guard. A non-zero exit WITH a report keeps
+            # its findings (the scanner may exit non-zero when it finds something). Fixed text:
+            # scanner stderr is never copied into the report (it may carry host paths).
+            hints = {3: " (orphan guard refused the command)", 127: " (the scanner could not be started)"}
+            hint = hints.get(completed.returncode, "")
+            return CiscoScanResult(
+                invoked=False,
+                findings=(),
+                skipped_reason=f"scanner invocation failed: exited {completed.returncode} with no report{hint}",
+                raw_stdout=completed.stdout,
+                raw_stderr=completed.stderr,
+                exit_code=completed.returncode,
+            )
 
         return CiscoScanResult(
             invoked=True,
