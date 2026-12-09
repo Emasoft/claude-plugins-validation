@@ -603,20 +603,22 @@ EVAL_PATTERNS = [
         "execvp-style replacement is genuinely needed, validate the command "
         "name against an allowlist first",
     ),
-    # Python-specific. The leading `(?<![.\w])` lookbehind prevents matching
+    # Python-specific. The leading `(?<![.\w$])` lookbehind prevents matching
     # method calls like `regex.exec(content)` (a JavaScript regex method —
     # NOT the dangerous Python `exec()`) and identifier-suffixed names like
     # `headerRe.exec(`. Only the bare top-level `eval(`/`exec(` builtin call
-    # is the RCE risk; method dispatch via `obj.exec()` is unrelated.
+    # is the RCE risk; method dispatch via `obj.exec()` is unrelated. `$` is a
+    # JS identifier character, so `document.$eval(` / `$$eval(` / `$exec(` are
+    # different identifiers, not the builtins (lane-534 node_modules scan).
     (
-        re.compile(r"(?<![.\w])eval\s*\("),
+        re.compile(r"(?<![.\w$])eval\s*\("),
         "[RC-122] Python `eval(…)` — evaluates an arbitrary Python expression; "
         "trivial RCE if any operand crosses an attacker boundary. Fix: use "
         "`ast.literal_eval` for data-only parsing, or write an explicit parser "
         "for the format you actually need",
     ),
     (
-        re.compile(r"(?<![.\w])exec\s*\("),
+        re.compile(r"(?<![.\w$])exec\s*\("),
         "[RC-123] Python `exec(…)` — runs an arbitrary statement block; "
         "trivial RCE if any operand crosses an attacker boundary. Fix: refactor "
         "to call a real function. Common-OK: a documentation file explaining "
@@ -631,8 +633,13 @@ EVAL_PATTERNS = [
         "Fix: same as RC-123",
     ),
     # JavaScript-specific
+    # RC-125 skips a `Function(` directly preceded by word-bounded `new ` (one
+    # whitespace char): that is the RC-126 shape, and matching it here reported
+    # every `new Function(` line twice (lane-534 node_modules scan; counts in
+    # reports/lane-534-nm1/). The `\b` keeps `renew Function(` firing RC-125.
+    # `new  Function(` (2+ spaces) still double-counts: the safe direction.
     (
-        re.compile(r"\bFunction\s*\("),
+        re.compile(r"(?<!\bnew\s)\bFunction\s*\("),
         "[RC-125] JavaScript `Function(…)` constructor — eval-equivalent in "
         "JS; the string body is parsed as code. Fix: never construct Function "
         "from user input. Common-OK: ESLint rule documentation matching this "
@@ -675,9 +682,17 @@ PATH_TRAVERSAL_PATTERNS = [
     # under the other; both are routinely used by legitimate plugin
     # scripts. Writes to system-log directories under "var" are caught by
     # the more targeted RC-87 / RC-90 hardening rules.
+    # The dot alternation rejects a `/` that follows a RELATIVE dot prefix
+    # (`./lib/`, `../lib/`, `../../lib/`): package.json `"main": "./lib/x.js"`
+    # and source-map `"sources":["../lib/x.ts"]` are relative paths, not system
+    # roots (lane-534 node_modules scan; counts in reports/lane-534-nm1/).
+    # It still fires when the dot segment follows a root or named slash
+    # (`/./etc/`, `/../etc/`, `/tmp/../etc/`), which resolve (or may resolve)
+    # to the system root, so `.` is NOT simply added to the class below.
     (
         re.compile(
-            r"(?<!\$\{CLAUDE_PLUGIN_ROOT\})(?<!\$\{CLAUDE_PLUGIN_DATA\})(?<!\$\{CLAUDE_PROJECT_DIR\})(?<![\w$\{])/(?:usr|etc|opt|bin|sbin|lib|root)/"
+            r"(?<!\$\{CLAUDE_PLUGIN_ROOT\})(?<!\$\{CLAUDE_PLUGIN_DATA\})(?<!\$\{CLAUDE_PROJECT_DIR\})(?<![\w$\{])"
+            r"(?:(?<!\.)|(?<=(?<!\.)/\.)|(?<=(?<!\.)/\.\.))/(?:usr|etc|opt|bin|sbin|lib|root)/"
         ),
         "[RC-112] Absolute Unix system path (`/usr|/etc|/opt|/bin|/sbin|/lib|/root`) "
         "— hardcoding a host-specific system path makes the plugin non-portable "
@@ -2320,6 +2335,23 @@ def is_js_ts_file(file_path: str, content: str | None = None) -> bool:
             if any(rt in shebang for rt in ("node", "deno", "bun", "ts-node", "tsx")):
                 return True
     return False
+
+
+# lane-534 node_modules scan — `.d.ts` declaration shapes of `eval(` / `exec(`.
+# A declaration names the identifier after `function` (`declare function eval(`,
+# `function exec(` opening a multi-line overload) or carries a typed first parameter
+# / an empty list with a return type (`exec(string: string): T;`, `eval(): T`). A call
+# such as `eval(payload)` or `eval(a ? b : c)` matches neither shape.
+_DTS_DECL_FUNCTION_KEYWORD_RE = re.compile(r"\bfunction\s+$")
+_DTS_DECL_TYPED_PARAMS_RE = re.compile(r"\s*(?:(?:\.\.\.)?[A-Za-z_$][\w$]*\??\s*:|\)\s*:)")
+
+
+def _dts_eval_exec_is_declaration(line: str, match_start: int, match_end: int) -> bool:
+    """True when the `eval(`/`exec(` match at [match_start, match_end) on a `.d.ts`
+    line is a type declaration, not a call. `match_end` is just past the `(`."""
+    if _DTS_DECL_FUNCTION_KEYWORD_RE.search(line, 0, match_start):
+        return True
+    return _DTS_DECL_TYPED_PARAMS_RE.match(line, match_end) is not None
 
 
 def is_shell_like_file(file_path: str, content: str | None = None) -> bool:
@@ -4553,6 +4585,22 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     # FN-safe — a real RCE lives in `.py/.js/.sh`, untouched.
                     if is_json_data_file and _match_inside_quoted_span(
                         line, eval_match.start(), eval_match.end()
+                    ):
+                        continue
+                    # lane-534 node_modules scan — in a `.d.ts` file,
+                    # `declare function eval(x: string): any;`, `function exec(`
+                    # (a multi-line overload) and method signatures such as
+                    # `exec(string: string): RegExpExecArray | null;` declare a type
+                    # and never run. Only the declaration shape is skipped (see
+                    # `_dts_eval_exec_is_declaration`); a call such as
+                    # `eval(payload)` or `exec(payload)` in a `.d.ts` still fires.
+                    # RC-123 is NOT skipped for JS/TS in general: a JS
+                    # `child_process` `exec(userInput)` call raises no other finding
+                    # in this scanner, so that scope call is left to the owner.
+                    if (
+                        ("RC-122" in msg or "RC-123" in msg)
+                        and file_lower.endswith((".d.ts", ".d.mts", ".d.cts"))
+                        and _dts_eval_exec_is_declaration(line, eval_match.start(), eval_match.end())
                     ):
                         continue
                     # In Python files, skip shell-style eval/exec patterns (e.g. "exec " without parens)
