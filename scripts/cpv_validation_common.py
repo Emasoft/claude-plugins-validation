@@ -22,6 +22,7 @@ import getpass
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -6176,12 +6177,19 @@ _EXEC_MOD_EMITTED_TO_SOURCE: dict[str, tuple[str, ...]] = {
     ".mjs": (".mts",),
     ".cjs": (".cts",),
 }
-# Relative specifiers of import/export-from/require/dynamic import. Bounded quantifiers only (linear).
+# Relative specifiers of import/export-from/require/dynamic import. Linear: no nested quantifiers, and no two
+# adjacent unbounded quantifiers can match the same text.
+# TRDD-0XYAXADY B1: any amount of whitespace before the literal (a fixed {0,40} let 41 spaces hide a load),
+# `require?.(`, a bounded /* */ comment before the literal, and spaces inside the path string are all accepted.
 _EXEC_MOD_SPECIFIER_RE = re.compile(
-    r"""(?:\bfrom\s{0,40}|\bimport\s{0,40}(?:\(\s{0,40})?|\brequire\s{0,40}\(\s{0,40})["'`](\.{1,2}/[^"'`\s]{1,1024})["'`]"""
+    r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*(?:/\*[^*]{0,200}\*/\s*)?)?|\brequire\s*(?:\?\.\s*)?\(\s*(?:/\*[^*]{0,200}\*/\s*)?)["'`](\.{1,2}/[^"'`\n]{1,1024})["'`]"""
 )
 # The `module` of a Client element: `Client({ module: "./x.tsx" })` or JSX `<Client module="./x.tsx">`.
-_EXEC_MOD_CLIENT_RE = re.compile(r"""\bmodule\s{0,40}[:=]\s{0,40}\{?\s{0,40}["'`](\.{1,2}/[^"'`\s]{1,1024})["'`]""")
+# TRDD-0XYAXADY B1: a bounded /* */ comment before the literal is followed here too, because the shared literal test
+# now treats that form as literal (so it gets no D4 row) and it must not fall between the two.
+_EXEC_MOD_CLIENT_RE = re.compile(
+    r"""\bmodule\s{0,40}[:=]\s{0,40}\{?\s{0,40}(?:/\*[^*]{0,200}\*/\s{0,40})?["'`](\.{1,2}/[^"'`\s]{1,1024})["'`]"""
+)
 _EXEC_MOD_MAX_FILES = 2000
 # A file larger than this is still IN the set (it executes) but its imports are not followed; the
 # truncation is recorded in ``notes`` so a caller can say so.
@@ -6198,7 +6206,11 @@ _EXEC_MOD_CLIENT_ANY_RE = re.compile(
     r"""\bmodule\s{0,40}(?P<sep>:|=(?!=))\s{0,40}(?P<brace>\{\s{0,40})?(?P<value>[^\s,;)}\]][^,;)}\]\n]{0,1024})"""
 )
 # One quoted string (double, single or backtick quote, written \x27 for the single one), then optional arguments.
-_EXEC_MOD_LITERAL_RE = re.compile(r"""(?P<q>["\x27`])(?P<body>[^"\x27`\n]{0,1024})(?P=q)\s{0,40}(?:,.{0,1024})?""")
+# TRDD-0XYAXADY B1: a bounded comment before the literal is allowed, as in the specifier regex, so a literal the
+# closure now follows (`require(/*x*/"./a.js")`) is not also reported as non-literal.
+_EXEC_MOD_LITERAL_RE = re.compile(
+    r"""(?:/\*[^*]{0,200}\*/\s*)?(?P<q>["\x27`])(?P<body>[^"\x27`\n]{0,1024})(?P=q)\s*(?:,.{0,1024})?"""
+)
 _EXEC_MOD_MAX_UNFOLLOWED = 100
 
 
@@ -6227,26 +6239,41 @@ def _exec_mod_is_literal(value: str) -> bool:
     return match.group("q") != "`" or "${" not in match.group("body")
 
 
-def _exec_mod_unfollowed_in(text: str, rel: str) -> list[str]:
-    """``"<rel> line <n>: ..."`` for each non-literal import/require/Client module path in ``text`` (D4)."""
+def _exec_mod_unfollowed_in(text: str, rel: str, limit: int = _EXEC_MOD_MAX_UNFOLLOWED + 1) -> list[str]:
+    """``"<rel> line <n>: ..."`` for each non-literal import/require/Client module path in ``text`` (D4).
+
+    At most ``limit`` entries: the scan of the file stops there (TRDD-0XYAXADY B2).
+    """
     out: list[str] = []
+    # B2: line numbers are counted incrementally from the previous match; a count from offset 0 per match was
+    # quadratic (36 s on 1.1 MB).
+    pos, line = 0, 1
     for match in _EXEC_MOD_DYNAMIC_ANY_RE.finditer(text):
+        if len(out) >= limit:
+            return out
         value = match.group("value").strip()
         if _exec_mod_is_literal(value):
             continue
-        line = text.count("\n", 0, match.start()) + 1
+        line += text.count("\n", pos, match.start())
+        pos = match.start()
         keyword = match.group("kw")
         out.append(f"{rel} line {line}: {keyword}() path is not a string literal ({value[:60]})")
     # Only a file that mentions Client can declare a Client module; elsewhere `module:` is ordinary code.
     if "Client" in text:
+        # B2: this loop restarts at offset 0, so the incremental counter restarts too.
+        pos, line = 0, 1
         for match in _EXEC_MOD_CLIENT_ANY_RE.finditer(text):
+            if len(out) >= limit:
+                return out
             value = match.group("value").strip()
             # `module: { ... }` is an object literal, not a module path.
             if _exec_mod_is_literal(value) or (match.group("sep") == ":" and match.group("brace")):
                 continue
-            line = text.count("\n", 0, match.start()) + 1
+            line += text.count("\n", pos, match.start())
+            pos = match.start()
             out.append(f"{rel} line {line}: Client module path is not a string literal ({value[:60]})")
     return out
+
 
 def _exec_mod_resolve(base_dir: Path, spec: str, root_resolved: Path) -> Path | None:
     """The existing in-root file a relative specifier names (generous like Claude Code's import resolution)."""
@@ -6266,17 +6293,99 @@ def _exec_mod_resolve(base_dir: Path, spec: str, root_resolved: Path) -> Path | 
     return None
 
 
-def _exec_mod_declarations(plugin_root: Path) -> list[tuple[Path, list[Any]]]:
-    """(base dir, modules list) for every place a plugin can declare hooks modules."""
-    out: list[tuple[Path, list[Any]]] = []
-    hook_files: list[Path] = [
-        plugin_root / "hooks" / "hooks.json",
-        plugin_root / ".claude-plugin" / "hooks" / "hooks.json",
-    ]
+# TRDD-0XYAXADY B3: a hooks declaration file the plugin names is read only when it is a regular file inside the
+# plugin root and at most this size. A FIFO blocks and /dev/zero never ends, so either would stall the parent scan.
+_EXEC_MOD_MAX_DECL_BYTES = 2 * 1024 * 1024
+
+
+def _exec_mod_load_decl(path: Path, root_resolved: Path, label: str, skipped: list[str]) -> Any:
+    """The parsed JSON of one hooks declaration file, or None.
+
+    A file that exists but is not read adds one entry to ``skipped`` (a D4 INFO row). A missing file and
+    malformed JSON stay silent, as before (other checks report malformed JSON). The entry never contains
+    the text " line ", so the scanners do not take part of it for a file name.
+    """
+    # Every " line" gets a "_" after it, so no " line " is left for the scanners to split a file name on.
+    shown = repr(label[:60]).replace(" line", " line_")
+
+    def _skip(reason: str) -> None:
+        skipped.append(f"hooks file {shown} not read ({reason}); the modules it declares are not followed")
+
     try:
-        manifest = json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
-        manifest = None
+        resolved = path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        _skip("path cannot be resolved")
+        return None
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError:
+        # B3: a plugin-controlled path (absolute, ../, or a symlink) must not make CPV read outside the plugin.
+        _skip("outside the plugin root")
+        return None
+    # B3: O_NONBLOCK so opening a FIFO cannot block; O_NOFOLLOW so a symlink swapped in after resolve() fails.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(resolved, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        _skip("cannot be opened")
+        return None
+    # B3: check the raw fd before reading, so a directory or FIFO is skipped (os.fdopen raises on a directory), and
+    # close it on every path.
+    chunks: list[bytes] = []
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            _skip("not a regular file")
+            return None
+        if st.st_size > _EXEC_MOD_MAX_DECL_BYTES:
+            _skip(f"larger than {_EXEC_MOD_MAX_DECL_BYTES} bytes")
+            return None
+        remaining = _EXEC_MOD_MAX_DECL_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        _skip("read failed")
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > _EXEC_MOD_MAX_DECL_BYTES:
+        _skip(f"larger than {_EXEC_MOD_MAX_DECL_BYTES} bytes")
+        return None
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    except (RecursionError, MemoryError):
+        # S1: a document nested too deep raises RecursionError (not a ValueError); it is unreadable, never a crash.
+        _skip("nested too deeply or too large to parse")
+        return None
+
+
+def _exec_mod_declarations(plugin_root: Path, skipped: list[str] | None = None) -> list[tuple[Path, list[Any]]]:
+    """(base dir, modules list) for every place a plugin can declare hooks modules.
+
+    ``skipped`` receives one entry per declaration file that exists but was not read (TRDD-0XYAXADY B3, S1).
+    """
+    notes: list[str] = skipped if skipped is not None else []
+    out: list[tuple[Path, list[Any]]] = []
+    try:
+        root_resolved = plugin_root.resolve()
+    except (OSError, RuntimeError):
+        return out
+    hook_files: list[tuple[Path, str]] = [
+        (plugin_root / "hooks" / "hooks.json", "hooks/hooks.json"),
+        (plugin_root / ".claude-plugin" / "hooks" / "hooks.json", ".claude-plugin/hooks/hooks.json"),
+    ]
+    manifest = _exec_mod_load_decl(
+        plugin_root / ".claude-plugin" / "plugin.json", root_resolved, ".claude-plugin/plugin.json", notes
+    )
     hooks_value = manifest.get("hooks") if isinstance(manifest, dict) else None
     if isinstance(hooks_value, dict):
         # Inline hooks resolve their modules against the plugin root (validate_modules_entry, inline label).
@@ -6288,12 +6397,9 @@ def _exec_mod_declarations(plugin_root: Path) -> list[tuple[Path, list[Any]]]:
     elif isinstance(hooks_value, (str, list)):
         for token in [hooks_value] if isinstance(hooks_value, str) else hooks_value:
             if isinstance(token, str) and token:
-                hook_files.append(plugin_root / token)
-    for hook_file in hook_files:
-        try:
-            data = json.loads(hook_file.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
+                hook_files.append((plugin_root / token, token))
+    for hook_file, label in hook_files:
+        data = _exec_mod_load_decl(hook_file, root_resolved, label, notes)
         modules = data.get("modules") if isinstance(data, dict) else None
         if isinstance(modules, list):
             out.append((hook_file.parent, modules))
@@ -6307,7 +6413,8 @@ def _executed_mod_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int]
     queue: list[Path] = []
     notes: list[str] = []
     unfollowed: list[str] = []
-    for base_dir, modules in _exec_mod_declarations(plugin_root):
+    # TRDD-0XYAXADY B3/S1: declaration files that were not read are stated first, so the entry cap never drops them.
+    for base_dir, modules in _exec_mod_declarations(plugin_root, unfollowed):
         for entry in modules:
             if not isinstance(entry, str) or not entry or Path(entry).is_absolute():
                 continue
@@ -6349,12 +6456,15 @@ def _executed_mod_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int]
                     queue.append(nxt)
         # TRDD-0XYAXADY D4: a path the closure cannot follow is recorded, so the scanners can state it.
         if len(unfollowed) <= _EXEC_MOD_MAX_UNFOLLOWED:
-            unfollowed.extend(_exec_mod_unfollowed_in(text, current.relative_to(root_resolved).as_posix()))
+            # B2: pass the remaining budget so the scan of this file stops at the cap (one entry past it).
+            budget = _EXEC_MOD_MAX_UNFOLLOWED + 1 - len(unfollowed)
+            unfollowed.extend(_exec_mod_unfollowed_in(text, current.relative_to(root_resolved).as_posix(), budget))
     if len(unfollowed) > _EXEC_MOD_MAX_UNFOLLOWED:
         extra = len(unfollowed) - _EXEC_MOD_MAX_UNFOLLOWED
         unfollowed = unfollowed[:_EXEC_MOD_MAX_UNFOLLOWED]
+        # B2: scanning stops at the cap, so the number past it is a lower bound.
         unfollowed.append(
-            f"{extra} more non-literal paths not listed (cap {_EXEC_MOD_MAX_UNFOLLOWED}; count incomplete)"
+            f"{extra}+ more non-literal paths not listed (cap {_EXEC_MOD_MAX_UNFOLLOWED}; count incomplete)"
         )
     return ExecutedModFiles(paths=frozenset(seen), notes=tuple(notes), unfollowed=tuple(unfollowed))
 
