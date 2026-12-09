@@ -268,3 +268,43 @@ def test_b1_client_module_after_comment_is_followed_or_reported(tmp_path: Path) 
     followed = _evil_paths(root, "tests/evil.tsx") in found.paths
     reported = any("Client module path" in item for item in found.unfollowed)
     assert followed or reported
+
+
+# --- B1 same class: the D4 non-literal regex ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("require(" + " " * 41 + "name)", id="require-41-spaces"),
+        pytest.param("require(" + "\n" * 42 + "name)", id="require-42-newlines"),
+        pytest.param("require?.(name)", id="require-optional-call"),
+        pytest.param("import(" + " " * 41 + "name)", id="import-41-spaces"),
+    ],
+)
+def test_b1_dynamic_non_literal_load_is_reported(text: str) -> None:
+    assert len(_exec_mod_unfollowed_in(text, "hook.js")) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("require(" + " " * 41 + "\"./a.js\")", id="require-41-spaces-literal"),
+        pytest.param("require?.(\"./a.js\")", id="require-optional-call-literal"),
+    ],
+)
+def test_b1_dynamic_literal_load_is_not_reported(text: str) -> None:
+    assert _exec_mod_unfollowed_in(text, "hook.js") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("require(" + " " * 200_000, id="unclosed-long-spaces"),
+        pytest.param(("require(" + " " * 100 + "\n") * 2000, id="many-short-runs"),
+    ],
+)
+def test_b1_dynamic_regex_is_linear(text: str) -> None:
+    start = time.monotonic()
+    _exec_mod_unfollowed_in(text, "hook.js")
+    assert time.monotonic() - start < 2.0

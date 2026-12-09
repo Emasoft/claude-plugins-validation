@@ -6197,10 +6197,12 @@ _EXEC_MOD_MAX_PARSE_BYTES = 8 * 1024 * 1024
 _EXEC_MOD_MAX_TOTAL_PARSE_BYTES = 64 * 1024 * 1024
 # TRDD-0XYAXADY D4: a dynamic import()/require() whose argument is not a string literal, and the module of a
 # Client element given as an expression, name a file the closure cannot follow. Each is stated (INFO) by the
-# scanners so the gap is never silent. Bounded quantifiers only (linear); the literal-or-not test is done on
-# the captured value in Python. A template literal counts as literal only without a ``${`` substitution.
+# scanners so the gap is never silent. Linear: no nested quantifiers, and no two adjacent unbounded quantifiers
+# can match the same text; the literal-or-not test is done on the captured value in Python. A template literal
+# counts as literal only without a ``${`` substitution.
+# B1 same class: any whitespace and `require?.(` as in the specifier regex, so 41 spaces cannot hide a non-literal load.
 _EXEC_MOD_DYNAMIC_ANY_RE = re.compile(
-    r"""\b(?P<kw>import|require)\s{0,40}\(\s{0,40}(?P<value>[^\s)][^)\n]{0,1024})"""
+    r"""\b(?P<kw>import|require)\s*(?:\?\.\s*)?\(\s*(?P<value>[^\s)][^)\n]{0,1024})"""
 )
 _EXEC_MOD_CLIENT_ANY_RE = re.compile(
     r"""\bmodule\s{0,40}(?P<sep>:|=(?!=))\s{0,40}(?P<brace>\{\s{0,40})?(?P<value>[^\s,;)}\]][^,;)}\]\n]{0,1024})"""
