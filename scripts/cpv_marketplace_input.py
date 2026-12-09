@@ -622,14 +622,11 @@ def _resolve_single_url(spec: str) -> list[ResolvedInput]:
     cleanup = _mk_cleanup_callback(tmp)
     try:
         clone_path = _shallow_clone(owner, repo, tmp, branch=None)
-    except InputResolutionError:
-        cleanup()
-        raise
-
-    # After clone, classify the resulting directory.
-    try:
+        # After clone, classify the resulting directory.
         kind = _detect_local_kind(clone_path)
-    except InputResolutionError:
+    except BaseException:
+        # WHY (#319): a crash in the clone or the classifier, not only an InputResolutionError,
+        # must also remove the clone folder, because no consumer is ever returned to run cleanup.
         cleanup()
         raise
 

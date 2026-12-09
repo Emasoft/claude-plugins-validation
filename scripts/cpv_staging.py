@@ -185,44 +185,48 @@ def stage_target(
     target_basename = stage_name or target.name
     target_in_stage = stage_root / target_basename
 
-    # Try HARDLINK first. If the very first link raises EXDEV, switch to
-    # COPY/SYMLINK mode based on the target's total size.
+    # WHY (#319): any failure after the mkdtemp above (a copy that runs out of space, a size
+    # measurement error, an interrupt) must remove the stage root, because the caller only gets it on success.
     try:
-        files, bytes_, skipped = hardlink_tree(target, target_in_stage)
+        # Try HARDLINK first. If the very first link raises EXDEV, switch to
+        # COPY/SYMLINK mode based on the target size budget.
+        try:
+            files, bytes_, skipped = hardlink_tree(target, target_in_stage)
+            return StageResult(
+                stage_root=stage_root,
+                target_in_stage=target_in_stage,
+                mode=StageMode.HARDLINK,
+                files_staged=files,
+                bytes_staged=bytes_,
+                skipped_reasons=skipped,
+            )
+        except OSError as exc:
+            # EXDEV (errno 18 on BOTH Linux and macOS) means cross-filesystem link.
+            # Any other errno (EEXIST=17, EPERM, EACCES, ...) is a genuine fault and
+            # MUST propagate (fail-fast); masking it as cross-fs would silently
+            # COPY/SYMLINK the whole tree to paper over a real error.
+            if exc.errno != errno.EXDEV:  # not cross-fs; re-raise
+                raise
+
+        # Reached only on cross-fs detection. Compute size budget and pick mode.
+        total_bytes = _measure_tree_bytes(target)
+        if total_bytes <= fall_back_to_copy_under_bytes:
+            files, bytes_, skipped = _copy_tree(target, target_in_stage)
+            mode = StageMode.COPY
+        else:
+            files, bytes_, skipped = _symlink_tree(target, target_in_stage)
+            mode = StageMode.SYMLINK
         return StageResult(
             stage_root=stage_root,
             target_in_stage=target_in_stage,
-            mode=StageMode.HARDLINK,
+            mode=mode,
             files_staged=files,
             bytes_staged=bytes_,
             skipped_reasons=skipped,
         )
-    except OSError as exc:
-        # EXDEV (errno 18 on BOTH Linux and macOS) — cross-filesystem link.
-        # Bail to COPY or SYMLINK based on size budget. Any other errno
-        # (EEXIST=17, EPERM, EACCES, ...) is a genuine fault and MUST
-        # propagate (fail-fast); masking it as cross-fs would silently
-        # COPY/SYMLINK the whole tree to paper over a real error.
-        if exc.errno != errno.EXDEV:  # not cross-fs; re-raise
-            cleanup_staging(stage_root)
-            raise
-
-    # Reached only on cross-fs detection. Compute size budget and pick mode.
-    total_bytes = _measure_tree_bytes(target)
-    if total_bytes <= fall_back_to_copy_under_bytes:
-        files, bytes_, skipped = _copy_tree(target, target_in_stage)
-        mode = StageMode.COPY
-    else:
-        files, bytes_, skipped = _symlink_tree(target, target_in_stage)
-        mode = StageMode.SYMLINK
-    return StageResult(
-        stage_root=stage_root,
-        target_in_stage=target_in_stage,
-        mode=mode,
-        files_staged=files,
-        bytes_staged=bytes_,
-        skipped_reasons=skipped,
-    )
+    except BaseException:
+        cleanup_staging(stage_root)
+        raise
 
 
 def hardlink_tree(src: Path, dst: Path) -> tuple[int, int, list[str]]:
@@ -512,41 +516,47 @@ def stage_marketplace(
         used_names.add(candidate)
         return candidate
 
-    for plugin_dir in plugin_dirs:
-        if not plugin_dir.exists():
-            skipped_reasons.append(f"{plugin_dir}: source does not exist")
-            continue
-        safe_name = _resolve_name(plugin_dir)
-        target_in_stage = stage_root / safe_name
-        try:
-            files, bytes_, _per_plugin_skipped = hardlink_tree(plugin_dir, target_in_stage)
-            mode = StageMode.HARDLINK
-        except OSError as exc:
-            # Only EXDEV (18, both Linux+macOS) means cross-fs. Any other
-            # errno (EEXIST=17, EPERM, ...) is a real per-plugin fault: record
-            # it and skip this plugin rather than mis-triggering the cross-fs
-            # copy/symlink fallback.
-            if exc.errno != errno.EXDEV:  # not cross-fs — record + skip plugin
-                skipped_reasons.append(f"{plugin_dir}: {exc!r}")
+    # WHY (#319): a failure inside the loop (a copy that runs out of space, a size measurement
+    # error, an interrupt) must remove the shared stage root, because the caller only gets it on success.
+    try:
+        for plugin_dir in plugin_dirs:
+            if not plugin_dir.exists():
+                skipped_reasons.append(f"{plugin_dir}: source does not exist")
                 continue
-            # Cross-fs: fall back to copy or symlink based on plugin tree size.
-            cleanup_staging(target_in_stage)  # remove any partial state
-            tree_bytes = _measure_tree_bytes(plugin_dir)
-            if tree_bytes <= fall_back_to_copy_under_bytes:
-                files, bytes_, _ = _copy_tree(plugin_dir, target_in_stage)
-                mode = StageMode.COPY
-            else:
-                files, bytes_, _ = _symlink_tree(plugin_dir, target_in_stage)
-                mode = StageMode.SYMLINK
-        plugin_paths[safe_name] = target_in_stage
-        original_paths[safe_name] = plugin_dir
-        total_files += files
-        total_bytes += bytes_
-        # Worst-case mode: SYMLINK > COPY > HARDLINK (in restrictiveness order).
-        if mode == StageMode.SYMLINK:
-            overall_mode = StageMode.SYMLINK
-        elif mode == StageMode.COPY and overall_mode == StageMode.HARDLINK:
-            overall_mode = StageMode.COPY
+            safe_name = _resolve_name(plugin_dir)
+            target_in_stage = stage_root / safe_name
+            try:
+                files, bytes_, _per_plugin_skipped = hardlink_tree(plugin_dir, target_in_stage)
+                mode = StageMode.HARDLINK
+            except OSError as exc:
+                # Only EXDEV (18, both Linux+macOS) means cross-fs. Any other
+                # errno (EEXIST=17, EPERM, ...) is a real per-plugin fault: record
+                # it and skip this plugin rather than mis-triggering the cross-fs
+                # copy/symlink fallback.
+                if exc.errno != errno.EXDEV:  # not cross-fs — record + skip plugin
+                    skipped_reasons.append(f"{plugin_dir}: {exc!r}")
+                    continue
+                # Cross-fs: fall back to copy or symlink based on plugin tree size.
+                cleanup_staging(target_in_stage)  # remove any partial state
+                tree_bytes = _measure_tree_bytes(plugin_dir)
+                if tree_bytes <= fall_back_to_copy_under_bytes:
+                    files, bytes_, _ = _copy_tree(plugin_dir, target_in_stage)
+                    mode = StageMode.COPY
+                else:
+                    files, bytes_, _ = _symlink_tree(plugin_dir, target_in_stage)
+                    mode = StageMode.SYMLINK
+            plugin_paths[safe_name] = target_in_stage
+            original_paths[safe_name] = plugin_dir
+            total_files += files
+            total_bytes += bytes_
+            # Worst-case mode: SYMLINK > COPY > HARDLINK (in restrictiveness order).
+            if mode == StageMode.SYMLINK:
+                overall_mode = StageMode.SYMLINK
+            elif mode == StageMode.COPY and overall_mode == StageMode.HARDLINK:
+                overall_mode = StageMode.COPY
+    except BaseException:
+        cleanup_staging(stage_root)
+        raise
 
     return MarketplaceStageResult(
         stage_root=stage_root,
@@ -707,6 +717,10 @@ def ingest_github_url(spec: str, *, depth: int = 1, timeout_seconds: int = 120) 
     except RuntimeError:
         cleanup_staging(tmpdir)
         raise
+    except BaseException:
+        # WHY (#319): an interrupt must not strand the clone tmpdir.
+        cleanup_staging(tmpdir)
+        raise
     return IngestResult(
         tmpdir=tmpdir,
         target=target,
@@ -761,7 +775,7 @@ def ingest_archive(archive_path: Path | str) -> IngestResult:
             raise RuntimeError(
                 f"ingest_archive: extract failed for {archive!r} (exit {exc.code}). See stderr for details."
             ) from exc
-    except Exception:
+    except BaseException:
         cleanup_staging(tmpdir)
         raise
     return IngestResult(
