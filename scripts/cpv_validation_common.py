@@ -11112,18 +11112,11 @@ def validate_md_urls(
     url_re = re.compile(r"https?://[^\s\)\]\"'<>`]+")
 
     # Create SSL context once, outside the loop.
-    # NOTE: cert verification is DELIBERATELY relaxed here — this is a
-    # liveness HEAD probe ("does this documented URL still resolve/respond"),
-    # NOT a channel that carries any secret or trusts the response body. A
-    # MITM could at most make a dead link look alive, which only suppresses a
-    # low-stakes "Dead URL" WARNING. CPV's own INSECURE_TLS skillaudit rule
-    # (added v2.117.0) flags `ssl.CERT_NONE` in third-party plugins where it
-    # WOULD matter (real data over the channel); this single first-party
-    # liveness-prober is the documented exception, SHA-recognised as a CPV
-    # self-artifact during self-scan.
+    # NOTE: certificate verification is ON (default context, nothing relaxed).
+    # A certificate verification failure is not a dead link: the host answered
+    # the handshake, so `_check_one` below treats it as reachable and reports
+    # nothing.
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
 
     checked_urls: set[str] = set()
 
@@ -11337,6 +11330,15 @@ def validate_md_urls(
                     return (raw_url, safe_url, False, last_suffix)
                 # Transient → fall through to retry.
                 continue
+
+            # Certificate verification failure: TLS verification is on, so a bad
+            # certificate surfaces here as an exception, not as a status code.
+            # This is a liveness probe and the host answered the handshake, so
+            # treat the URL as reachable and report nothing.
+            if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(
+                getattr(exc, "reason", None), ssl.SSLCertVerificationError
+            ):
+                return (raw_url, safe_url, True, None)
 
             # Network-level exception. Surface the type so users can tell
             # a DNS failure from a socket.timeout.
