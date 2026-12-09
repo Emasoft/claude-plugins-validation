@@ -3347,6 +3347,17 @@ def register_rule(schema: RuleSchema) -> RuleSchema:
     return schema
 
 
+# WORKAROUND, not durable: UBS taint analysis (taint_py) gives each module-level
+# call of a module function its own context and re-solves the module once per
+# context; the import-time register_rule calls below pushed this file to 1.94x
+# its taint work limit (AnalysisLimit, "Partial run: python: error", exit 2).
+# Calls through a partial are not expanded per call site, so the pass completes.
+# Behaviour is unchanged. Remove once UBS fixes its call_summary context key or
+# work-limit formula upstream; the file can still regrow past the limit.
+# See reports/ubs-cvc-partial/20261209_073231+0100-diagnosis.md.
+register_rule = functools.partial(register_rule)
+
+
 # =============================================================================
 # Phase 1 — Critical net-new pattern catalogs
 # =============================================================================

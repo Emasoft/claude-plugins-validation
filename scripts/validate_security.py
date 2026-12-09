@@ -5106,12 +5106,24 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
                 #      OR the file is a JSON document, and
                 #   2. the matched line carries a quote (`'`, `"`, `` ` ``)
                 #      indicating a string-literal context, and
-                #   3. the byte after the colon-backslash is in the
+                #   3. the byte after EVERY `X:\` on the line is in the
                 #      escape-only character class.
                 #
                 # Real Windows-path findings (`C:\Users\…`, `D:\Program
-                # Files\…`) keep firing because the next byte is alpha or
-                # backslash — not in the escape-only class.
+                # Files\…`) keep firing because the next byte is alpha —
+                # not in the escape-only class. In shell-like files a
+                # backslash after `X:\` is a path too (see below).
+                #
+                # TRDD-K414V8AZ: the skip used to test only the FIRST `X:\`
+                # of the line (`re.search`), so an escape-shaped hit hid a
+                # later real drive path on the same line:
+                #     printf "plan:\n"; type C:\Windows\win.ini   (.sh)
+                # was cleared — an evasion. Now every `X:\` occurrence on the
+                # line must be escape-shaped for the line to clear; one
+                # path-shaped occurrence keeps the finding. A `X:\` at end of
+                # line has no next byte and is never escape-shaped (it fired
+                # before too). Side effect: a C-family/JSON line that carries
+                # an escape AND a real drive path now fires as well.
                 #
                 # Also covers JSON (`.json`) — JSON strings are a strict
                 # subset of C/C++/JS escape syntax, so the same predicate
@@ -5128,15 +5140,21 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
                 )
                 _line_has_quote = "`" in stripped or "'" in stripped or '"' in stripped
                 if "Windows" in msg and _is_cstyle_escape_lang and _line_has_quote:
-                    m = re.search(r"([A-Za-z]):\\(.)", line)
                     # `nrtbfv0` are escape-only — no Windows folder name
                     # starts with these letters at the segment boundary
-                    # without surrounding alphas (the regex group catches
-                    # the FIRST char). `\\` is double-backslash (escape for
-                    # one literal backslash). `'`, `"`, `` ` `` close the
+                    # without surrounding alphas. `'`, `"`, `` ` `` close the
                     # string literal — the colon-backslash is escaping a
-                    # quote, not introducing a path.
-                    if m and m.group(2) in "nrtbfv0\\'\"`":
+                    # quote, not introducing a path. `\\` (double backslash,
+                    # the escape for one literal backslash) counts as an
+                    # escape only in C-family/JSON files: TRDD-K414V8AZ, in a
+                    # shell script a quoted `"C:\\project\\src"` is a Windows
+                    # path (it fires in SKILL.md) and was wrongly cleared.
+                    _escape_only = "nrtbfv0'\"`" if is_shell_script else "nrtbfv0\\'\"`"
+                    # Drive-letter occurrences only (not `pattern`): the
+                    # RC-111 `..\` message also contains "Windows" and has
+                    # always been tested against the drive-letter shape here.
+                    _next_bytes = [line[h.end() : h.end() + 1] for h in re.finditer(r"[A-Za-z]:\\", line)]
+                    if _next_bytes and all(c and c in _escape_only for c in _next_bytes):
                         continue
                 if is_js_ts and is_js_ts_string_line:
                     if "Absolute Unix" in msg:

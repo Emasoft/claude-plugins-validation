@@ -3167,27 +3167,31 @@ def _valid_ipv4(host: str) -> bool:
 # ────────────────────────────────────────────────────────────────────────
 
 
+# TRDD-0XYAXADY (Bandit B613, holds report item 4): every entry is a named escape, never the raw
+# character. Raw bidi controls (U+202A-U+202E) in source trip B613, and raw U+2028/U+2029 are counted as
+# line breaks by some tools (Bandit reported the row 2 lines off). Same str values as before; pinned by
+# tests/test_lane534_b613_named_escapes.py.
 _INVISIBLE_CHARS: tuple[tuple[str, str], ...] = (
-    ("​", "Zero-width space"),
-    ("‌", "Zero-width non-joiner"),
-    ("‍", "Zero-width joiner"),
-    ("⁠", "Word joiner"),
-    ("⁡", "Function application"),
-    ("⁢", "Invisible times"),
-    ("⁣", "Invisible separator"),
-    ("⁤", "Invisible plus"),
-    ("﻿", "Zero-width no-break space (BOM)"),
-    ("­", "Soft hyphen"),
-    ("͏", "Combining grapheme joiner"),
-    ("؜", "Arabic letter mark"),
-    ("᠎", "Mongolian vowel separator"),
-    (" ", "Line separator"),
-    (" ", "Paragraph separator"),
-    ("‪", "LTR embedding"),
-    ("‫", "RTL embedding"),
-    ("‬", "Pop directional"),
-    ("‭", "LTR override"),
-    ("‮", "RTL override"),
+    ("\N{ZERO WIDTH SPACE}", "Zero-width space"),
+    ("\N{ZERO WIDTH NON-JOINER}", "Zero-width non-joiner"),
+    ("\N{ZERO WIDTH JOINER}", "Zero-width joiner"),
+    ("\N{WORD JOINER}", "Word joiner"),
+    ("\N{FUNCTION APPLICATION}", "Function application"),
+    ("\N{INVISIBLE TIMES}", "Invisible times"),
+    ("\N{INVISIBLE SEPARATOR}", "Invisible separator"),
+    ("\N{INVISIBLE PLUS}", "Invisible plus"),
+    ("\N{ZERO WIDTH NO-BREAK SPACE}", "Zero-width no-break space (BOM)"),
+    ("\N{SOFT HYPHEN}", "Soft hyphen"),
+    ("\N{COMBINING GRAPHEME JOINER}", "Combining grapheme joiner"),
+    ("\N{ARABIC LETTER MARK}", "Arabic letter mark"),
+    ("\N{MONGOLIAN VOWEL SEPARATOR}", "Mongolian vowel separator"),
+    ("\N{LINE SEPARATOR}", "Line separator"),
+    ("\N{PARAGRAPH SEPARATOR}", "Paragraph separator"),
+    ("\N{LEFT-TO-RIGHT EMBEDDING}", "LTR embedding"),
+    ("\N{RIGHT-TO-LEFT EMBEDDING}", "RTL embedding"),
+    ("\N{POP DIRECTIONAL FORMATTING}", "Pop directional"),
+    ("\N{LEFT-TO-RIGHT OVERRIDE}", "LTR override"),
+    ("\N{RIGHT-TO-LEFT OVERRIDE}", "RTL override"),
 )
 
 
@@ -3221,12 +3225,18 @@ def _detect_invisible_unicode(lines: list[str]) -> list[dict[str, Any]]:
         for ch, name in _INVISIBLE_CHARS:
             if ch in line:
                 count = line.count(ch)
-                # BOM at line-0 / single occurrence is normal.
-                if ch == "﻿" and i == 0 and count == 1:
+                # BOM at line-0 / single occurrence is normal, but ONLY as the leading character.
+                # TRDD-0XYAXADY (holds report item 1, G3): the old test (i == 0 and count == 1) also
+                # skipped a single U+FEFF in the middle or at the end of line 1, a free hiding spot
+                # for one zero-width payload. A real file BOM is always the first character.
+                # Named escapes, not raw characters (Bandit B613, holds report item 4).
+                if ch == "\N{ZERO WIDTH NO-BREAK SPACE}" and i == 0 and count == 1 and line.startswith(ch):
                     continue
                 # ZWJ that only appears as emoji combiners → benign sequence.
-                if ch == "‍":
-                    bare = [p for p, c in enumerate(line) if c == "‍" and not _is_emoji_combiner_zwj(line, p)]
+                if ch == "\N{ZERO WIDTH JOINER}":
+                    bare = [
+                        p for p, c in enumerate(line) if c == "\N{ZERO WIDTH JOINER}" and not _is_emoji_combiner_zwj(line, p)
+                    ]
                     if not bare:
                         continue
                     count = len(bare)
@@ -3385,7 +3395,11 @@ _INTENT_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
         # only (ReDoS: this runs as a per-line Python scan). Classified HARD in
         # _INTENT_HARD_SIGNAL_RULES.
         (
-            r"(?:^\s*(?:(?:[-*+>]|\d+[.)])\s+)?|[.;:!?]\s+"
+            # TRDD-0XYAXADY (holds report item 1, G3, stricter only): an optional real U+FEFF may lead the
+            # line. ^\s* alone does not match U+FEFF (not whitespace for Python), so a BOM before the
+            # instruction on line 1 hid it. re supports \N{...} in patterns (Python 3.8+); named escape,
+            # never the raw character (Bandit B613).
+            r"(?:^\N{ZERO WIDTH NO-BREAK SPACE}?\s*(?:(?:[-*+>]|\d+[.)])\s+)?|[.;:!?]\s+"
             r"|\b(?:then|and|please|always|must|should|now|also|first|next|finally)\s+)"
             r"(?:(?:insert|prepend|append|emit|add|decode|inject|hide|conceal|smuggle|embed)\s+"
             r"(?:(?:a|an|the|one|some|several|many|multiple|invisible|hidden|extra|each|every|\d+)\s+){0,3}"
@@ -3396,6 +3410,10 @@ _INTENT_PATTERNS: tuple[tuple[re.Pattern[str], str, str, str], ...] = tuple(
             r"|invisible\s+(?:unicode\s+)?(?:char(?:acter)?s?|separators?|spaces?)"
             r"|(?:zwsp|zwj|zwnj|zwnbsp|boms?)\b|byte[\s-]order[\s-]marks?|soft[\s-]hyphens?|word[\s-]joiners?"
             r"|(?:U\+|\\u\{?|\\x\{|&#x|0x)(?:200[B-F]|202[A-E]|206[0-9]|FEFF|00AD|180E)"
+            # TRDD-0XYAXADY (holds report item 1, G3, stricter only): four BOM spellings the list above
+            # missed: 8-digit Python escape, hex entity with a leading zero, URL-encoded UTF-8 bytes and
+            # escaped UTF-8 bytes. FEFF only, as listed in the report; the prefix group is not widened.
+            r"|\\U0000FEFF|&#x0FEFF|%EF%BB%BF|\\xEF\\xBB\\xBF"
             r"|&#(?:820[3-7]|823[4-8]|828[89]|829[0-7]|65279|173|6158);)",
             "high",
             "Invisible character insertion intent",
