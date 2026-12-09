@@ -1195,12 +1195,18 @@ def validate_mod_capabilities(module_path: Path, plugin_root: Path, report: Hook
     (TRDD-4YCOIQWU step 2, the grade the card asks): a credential-like variable read with $.env.get in a mod
     whose files also call $.http.fetch. The other powers of TRDD-S569LCDM (engine.create, $.session.authorize,
     plugin.register refusals, a fetch URL or fs.write path that is not a literal) are named in the INFO.
-    Each finding's severity is set in cpv_mod_capabilities and passed through here.
+    MOD-CAP-SHELL-STRING (TRDD-0Q430XTC step 1): $.process.spawn or $.process.run whose argv starts a shell on a
+    command string (sh -c, cmd /c, pwsh -Command, or a shell reading `input`); CRITICAL when the string holds a
+    command substitution or is a template literal (the grade the security catalog gives a spawn line today),
+    WARNING for any other shell string. Each finding is passed through here at its own severity; CRITICAL used
+    to fall through to INFO, so it has its own branch.
     """
     file = str(module_path)
     for cap in scan_mod_capabilities(module_path, plugin_root):
         message = f"[{cap.rule}] {cap.message}"
-        if cap.severity == "major":
+        if cap.severity == "critical":
+            report.critical(message, file, cap.line)
+        elif cap.severity == "major":
             report.major(message, file, cap.line)
         elif cap.severity == "warning":
             report.warning(message, file, cap.line)
