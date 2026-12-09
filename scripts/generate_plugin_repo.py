@@ -1656,7 +1656,8 @@ Modes:
   --gate                  Quality gate, no bump/push. Runs, in order: ruff (G2),
                           jscpd (G2b), actionlint (G2c), mypy (G2d), the compiled
                           build gates (G2e), shellcheck (G2f), the remote CPV
-                          validate (G3), the trufflehog secret scan (G3s), the
+                          validate (G3), the remote CPV CI-parity preflight (G3p),
+                          the trufflehog secret scan (G3s), the
                           test suite (G4) and the Linux fork-parity probe (G4b).
                           Runs STANDALONE for a local pre-release check. When
                           invoked by the pre-push hook it ALSO enforces that the
@@ -1879,8 +1880,9 @@ _CPV_TIMEOUT_SEC = 600.0
 # The suite is budgeted TWICE: the branch-aware pre-push hook runs the full test
 # suite at G4 and again at G4b (the fork-parity probe re-runs it under a forced
 # `fork` start method), both inside the push's own clock. Budgeting one suite run
-# killed the push mid-G4b on a slow tree.
-_PUSH_TIMEOUT_SEC = _CPV_TIMEOUT_SEC + 2 * _DEFAULT_TEST_SUITE_TIMEOUT + 1800.0
+# killed the push mid-G4b on a slow tree. Remote CPV is budgeted twice too: the
+# gate runs G3 (validate) and G3p (ci-preflight, issue #300) inside the same clock.
+_PUSH_TIMEOUT_SEC = 2 * _CPV_TIMEOUT_SEC + 2 * _DEFAULT_TEST_SUITE_TIMEOUT + 1800.0
 _PUSH_MAX_ATTEMPTS = 3
 
 # The numbered pipeline stages, in the order main() runs them. SINGLE SOURCE OF
@@ -3561,6 +3563,16 @@ def run_gate(root: Path) -> int:
                f" validated — UNKNOWN is not clean.{NC}")
         return 1
 
+    # Gate 3p: CI-parity preflight (issue #300). The SAME `ci-preflight` call as
+    # pipeline stage 8, via the shared `_ci_preflight`. Without it the gate ran
+    # jscpd, actionlint and mypy itself but none of the Mega-Linter sub-linters
+    # (cspell, checkov, trivy, bandit), so a commit this gate passed could still
+    # fail CI. A missing tool degrades to a WARNING inside ci-preflight, exactly
+    # as on the publish path; a failure, a timeout or a missing uvx BLOCKS.
+    cprint(f"\n{BLUE}[G3p] CI-parity preflight (remote CPV)...{NC}")
+    if _ci_preflight(root) != 0:
+        return 1
+
     # Gate 3s: Secret scan. A leak BLOCKS the release. Body lives in
     # `_secret_scan` because it is ALSO a pipeline stage (audit row 6): a plugin
     # that never ran --install-hook (or whose core.hooksPath was reset) would
@@ -3680,7 +3692,7 @@ def stage_bypass_guard() -> None:
         sys.exit(1)
     cprint(f"  {GREEN}No bypass vars set.{NC}")
 
-def stage_check_clean(root: Path) -> None:
+def stage_check_clean(root: Path, dry_run: bool = False) -> None:
     """Step 2: Working tree must be clean, apart from a lone re-resolved uv.lock.
 
     THE uv.lock CARVE-OUT (audit row 26, CPV issue #149). The outer `uv run` that
@@ -3705,10 +3717,16 @@ def stage_check_clean(root: Path) -> None:
     dirty = [ln for ln in r.stdout.splitlines() if ln.strip()]
     if (len(dirty) == 1 and dirty[0][:2] in (" M", "M ", "MM")
             and dirty[0][3:].strip() == "uv.lock"):
-        cprint(f"  {YELLOW}Only uv.lock is dirty (the launching `uv run` re-resolved "
-               f"it) — auto-committing it (issue #149).{NC}")
-        run(["git", "add", "--", "uv.lock"], cwd=root)
-        run(["git", "commit", "-m", "chore: re-resolve uv.lock"], cwd=root)
+        if dry_run:
+            # Issue #313: a preview must not write. The commit used to run here
+            # before any preview-aware stage, so `--dry-run` committed the lockfile.
+            cprint(f"  {YELLOW}Only uv.lock is dirty (the launching `uv run` re-resolved "
+                   f"it). Would auto-commit uv.lock (issue #149); dry-run commits nothing.{NC}")
+        else:
+            cprint(f"  {YELLOW}Only uv.lock is dirty (the launching `uv run` re-resolved "
+                   f"it) — auto-committing it (issue #149).{NC}")
+            run(["git", "add", "--", "uv.lock"], cwd=root)
+            run(["git", "commit", "-m", "chore: re-resolve uv.lock"], cwd=root)
         dirty = []
     if dirty:
         cprint(f"  {RED}Working tree is dirty. Commit or stash changes first.{NC}")
@@ -3973,10 +3991,24 @@ def stage_ci_preflight(root: Path) -> None:
     which CI still enforces. Do not "harden" this into a hard tool requirement.
     """
     cprint(f"\n{BOLD}[8/15] CI-parity preflight (remote CPV)...{NC}")
+    if _ci_preflight(root) != 0:
+        sys.exit(1)
+
+
+def _ci_preflight(root: Path) -> int:
+    """Run `cpv-remote-validate ci-preflight .` via REMOTE CPV: 0 = passed, 1 = BLOCK.
+
+    Shared by `stage_ci_preflight` (publish path) and gate G3p of `run_gate`
+    (issue #300). With the publish path as its only caller, `--gate`, which the
+    pre-push hook runs, never ran the Mega-Linter sub-linters this covers (cspell,
+    checkov, trivy, bandit), so a gate-green commit pushed by hand still failed CI.
+    Same contract in both callers: a missing tool degrades to a WARNING inside
+    ci-preflight (exit 0); a failed gate, a timeout or a missing uvx BLOCKS.
+    """
     if not shutil.which("uvx"):
         cprint(f"  {RED}BLOCKED: uvx not found on PATH.{NC}")
         cprint(f"  {RED}Install via: brew install uv  or  pip install uv{NC}")
-        sys.exit(1)
+        return 1
     # Explicit timeout (audit row 3): without one a stalled uvx or a network
     # hiccup hung the publish forever with the tree already lint/test/
     # validate-clean. A timeout BLOCKS, as `run()` does — an unfinished preflight
@@ -3991,14 +4023,15 @@ def stage_ci_preflight(root: Path) -> None:
     except subprocess.TimeoutExpired:
         cprint(f"  {RED}BLOCKED: CI-parity preflight timed out after "
                f"{_CPV_TIMEOUT_SEC:g}s — it did not finish, so nothing was checked.{NC}")
-        sys.exit(1)
+        return 1
     if rc != 0:
         cprint(f"  {RED}BLOCKED: CI-parity preflight FAILED.{NC}")
         cprint(f"  {RED}The gates listed above would fail GitHub CI — and without this{NC}")
-        cprint(f"  {RED}stage they would only have failed AFTER the tag and release were{NC}")
-        cprint(f"  {RED}pushed. Fix the causes, then re-run publish.py.{NC}")
-        sys.exit(1)
+        cprint(f"  {RED}check they would only have failed AFTER the push (and, on the{NC}")
+        cprint(f"  {RED}publish path, after the tag and release). Fix the causes, then re-run.{NC}")
+        return 1
     cprint(f"  {GREEN}CI-parity preflight passed.{NC}")
+    return 0
 
 
 # ── Marketplace-registration helpers (mirror of CPV's own publish.py Gate 6) ─
@@ -4736,6 +4769,59 @@ def _ensure_tag_at_head(root: Path, tag_name: str, message: str) -> bool:
     return True
 
 
+def _drop_unpushed_release_tag(root: Path, tag_name: str) -> bool:
+    """Drop a release tag a refused earlier publish left behind, before git-cliff (issue #301).
+
+    After a publish whose push was refused, `v<X>` and the dependency tag stay on the
+    old bump commit. Every commit made since then (typically the fix that lets the retry
+    pass) falls outside the tag, so `git-cliff --bump --tag v<X>` renders those commits
+    as a SECOND `## [X]` section above the tagged one, and the strict validation of
+    stage 5 then refuses that CHANGELOG (MD024) on every later run. The release notes
+    have the same flaw: `--unreleased` stops at the stale tag.
+
+    Deleting the tag restores the first-run state, so both renderings cover the whole
+    release window once; stage 14 (`_ensure_tag_at_head`) re-creates it at the release
+    commit. Same FAIL-CLOSED rule as `_ensure_tag_at_head`: the tag is deleted ONLY on
+    the remote POSITIVE answer that it is unpushed. A tag already on the remote is never
+    touched, and an unreadable remote is not consent: both REFUSE when the tag is not at
+    HEAD (stage 14 would refuse it anyway, and refusing here leaves the tree untouched);
+    at HEAD the tag is left as it is, as before this fix.
+
+    Returns True to continue, False when the caller must abort.
+    """
+    if not _local_tag_exists(root, tag_name):
+        return True
+    tag_result = run_program("git", ["rev-parse", "--verify", f"refs/tags/{tag_name}^{{commit}}"],
+                             cwd=root, check=False, capture=True)
+    tag_sha = tag_result.stdout.strip()
+    head_result = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=root,
+                      check=False, capture=True)
+    head_sha = head_result.stdout.strip()
+    if tag_result.returncode != 0 or not tag_sha or head_result.returncode != 0 or not head_sha:
+        cprint(f"  {RED}Could not resolve local tag {tag_name} or HEAD to a commit. "
+               f"Refusing to continue.{NC}")
+        return False
+    remote_state = _remote_tag_state(root, tag_name)
+    if remote_state is False:
+        cprint(f"  {YELLOW}Local tag {tag_name} (at {tag_sha[:8]}) is unpushed, left by an "
+               f"earlier attempt. Deleting it before git-cliff so this release gets ONE "
+               f"CHANGELOG section; stage 14 re-creates it at the release commit.{NC}")
+        run_program("git", ["tag", "-d", tag_name], cwd=root)
+        return True
+    if tag_sha == head_sha:
+        return True
+    if remote_state is None:
+        cprint(f"  {RED}Local tag {tag_name} points at {tag_sha[:8]} (HEAD {head_sha[:8]}) "
+               f"and the publish remote tags cannot be read (ls-remote failed). REFUSING to "
+               f"drop the tag: that is only safe when the remote confirms it is unpushed. "
+               f"Re-run once the remote is reachable.{NC}")
+        return False
+    cprint(f"  {RED}Local tag {tag_name} points at {tag_sha[:8]} but HEAD is {head_sha[:8]}, "
+           f"and the tag is ALREADY ON THE PUBLISH REMOTE. REFUSING to touch a published "
+           f"tag. Bump to a new version instead.{NC}")
+    return False
+
+
 def stage_bump(root: Path, new_ver: str, dry_run: bool) -> None:
     """Step 11: Bump version. Idempotent — skips when local already matches target.
 
@@ -4974,10 +5060,20 @@ def stage_changelog(root: Path, new_ver: str, dry_run: bool) -> None:
         cprint(f"  {YELLOW}No cliff.toml — skipping changelog.{NC}")
         return
     tag = f"v{new_ver}"
+    # Issue #301 (defect 1): the release tags a refused earlier attempt may have left behind.
+    dep_tag = _dependency_tag_name(root, new_ver)
+    release_tags = [tag] + ([dep_tag] if dep_tag else [])
     if dry_run:
+        for _stale in release_tags:
+            if _local_tag_exists(root, _stale):
+                cprint(f"  Would drop local tag {_stale} before git-cliff if the remote "
+                       f"confirms it is unpushed (issue #301)")
         cprint(f"  Would run: git-cliff --bump --tag {tag} -o CHANGELOG.md")
         cprint(f"  Would render release notes: git-cliff --unreleased --tag {tag} --strip all")
         return
+    for _stale in release_tags:
+        if not _drop_unpushed_release_tag(root, _stale):
+            sys.exit(1)
     run_program(
         "git-cliff", ["--bump", "--tag", tag, "-o", "CHANGELOG.md"],
         cwd=root,
@@ -5848,7 +5944,7 @@ def main() -> int:
     # no flags runs the full publish pipeline with an auto-detected bump type.
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--gate", action="store_true",
-                            help="Pre-push gate mode: lint + copy-paste (jscpd) + validate + tests only (no bump/push)")
+                            help="Pre-push gate mode: lint + copy-paste (jscpd) + validate + CI-parity preflight + tests only (no bump/push)")
     mode_group.add_argument("--install-hook", action="store_true",
                             help="Install pre-push hook into .git/hooks/ and set core.hooksPath")
     mode_group.add_argument("--install-branch-rules", action="store_true",
@@ -5956,7 +6052,7 @@ def main() -> int:
     # untouched, instead of being discovered on GitHub after the tag was pushed
     # and the release was cut.
     stage_bypass_guard()
-    stage_check_clean(root)
+    stage_check_clean(root, args.dry_run)
     stage_lint(root)
     stage_tests(root)  # MANDATORY — no skip flag, no exceptions
     stage_validate(root)

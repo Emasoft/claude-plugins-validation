@@ -75,9 +75,10 @@ def test_emitted_template_defines_push_timeout_constants() -> None:
 
 
 def test_emitted_template_push_timeout_exceeds_the_test_suite_bound() -> None:
-    """The emitted push bound covers BOTH suite runs the hook makes (G4 + G4b)."""
+    """The emitted push bound covers BOTH suite runs the hook makes (G4 + G4b), and both
+    remote CPV runs (G3 validate + G3p ci-preflight, issue #300)."""
     text = gen_publish_py(_params())
-    assert "_PUSH_TIMEOUT_SEC = _CPV_TIMEOUT_SEC + 2 * _DEFAULT_TEST_SUITE_TIMEOUT + 1800.0" in text
+    assert "_PUSH_TIMEOUT_SEC = 2 * _CPV_TIMEOUT_SEC + 2 * _DEFAULT_TEST_SUITE_TIMEOUT + 1800.0" in text
 
 
 def test_emitted_push_call_passes_both_overrides() -> None:

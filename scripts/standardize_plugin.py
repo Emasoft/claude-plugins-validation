@@ -1123,11 +1123,38 @@ def _force_template_skip_reason(
     # Lazy import to avoid a circular-import surprise during remote_validation
     # launcher dispatch (standardize_plugin ↔ validate_plugin). Read-only — the
     # signature is kept stable by C3 specifically so this import works.
-    from validate_plugin import _classify_drift_direction  # noqa: E402
+    from validate_plugin import (  # noqa: E402
+        _HARDENING_MARKERS,
+        _SHA_PINNED_USES_RE,
+        _classify_drift_direction,
+    )
 
     direction = _classify_drift_direction(diff_lines)
     if direction in ("ahead", "mixed"):
-        return f"skipped force-overwrite of {rel_path} — at/AHEAD of canon (would downgrade); see {_PIPELINE_DRIFT_RC}"
+        # Issue #299 C3: name WHICH hardening markers the plugin is ahead on and which
+        # ones canon carries that the plugin lacks, so an "ahead" verdict cannot hide
+        # the parts that are behind. Same markers and same diff the classifier read.
+        ahead: list[str] = []
+        behind: list[str] = []
+        for line in diff_lines:
+            if line.startswith(("+++", "---", "@@")) or not line.startswith(("+", "-")):
+                continue
+            side = ahead if line.startswith("+") else behind
+            body = line[1:]
+            found = [m for m in _HARDENING_MARKERS if m in body]
+            if _SHA_PINNED_USES_RE.search(body):
+                found.append("SHA-pinned uses:")
+            for marker in found:
+                if marker not in side:
+                    side.append(marker)
+        ahead_text = ", ".join(ahead) or "none"
+        behind_text = ", ".join(behind) or "none"
+        return (
+            f"skipped force-overwrite of {rel_path} — at/AHEAD of canon (would downgrade); "
+            f"ahead on: {ahead_text}; behind on: {behind_text} "
+            f"(only the hardening markers the drift check knows; review the canon diff by hand "
+            f"for scanners and other gates); see {_PIPELINE_DRIFT_RC}"
+        )
     return None
 
 
