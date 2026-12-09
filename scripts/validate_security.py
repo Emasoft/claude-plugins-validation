@@ -116,6 +116,9 @@ from cpv_validation_common import (
     detect_multilayer_encoded_payload,
     disposition,
     effective_severity,
+    executed_mod_file_scope,
+    executed_mod_files,
+    executed_mod_scan_extras,
     find_obfuscated_exec,
     find_stemmed_injection_signal,
     find_tag_block_chars,
@@ -124,9 +127,11 @@ from cpv_validation_common import (
     has_mixed_script,
     has_negation_guard_nearby,
     has_trust_boundary_context,
+    in_executed_mod_file_scope,
     is_binary_file,
     is_compromised_package,
     is_doc_path,
+    is_executed_mod_file,
     is_in_fenced_code_block,
     is_pth_with_exec,
     is_sample_file,
@@ -1341,7 +1346,8 @@ def _file_role_from_path(rel_path: str) -> str:
     rest of CPV uses for severity demotion.
     """
     rel = rel_path.replace("\\", "/").lower()
-    if "/tests/fixtures/" in rel or rel.startswith("tests/fixtures/"):
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a fixture or a test, whatever its path.
+    if not in_executed_mod_file_scope() and ("/tests/fixtures/" in rel or rel.startswith("tests/fixtures/")):
         return "fixture"
     if is_test_path(rel_path):
         return "test"
@@ -3031,6 +3037,9 @@ def _is_test_file_path(rel_path: str) -> bool:
     """
     if not rel_path:
         return False
+    # TRDD-BGE9FZBS (S5): while an executed mod file is scanned, nothing classes it as a test.
+    if in_executed_mod_file_scope():
+        return False
     p = rel_path.replace("\\", "/")
     return bool(_TEST_PATH_RE.search(p))
 
@@ -4217,7 +4226,8 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
     # Determine if file is a test file - test files often have mock/example content
     # Handle both absolute (/tests/) and relative (tests/) paths, plus conftest.py
     file_normalized = file_lower.replace("\\", "/")
-    is_test_file = (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    is_test_file = not in_executed_mod_file_scope() and (
         "test_" in file_lower
         or "_test.py" in file_lower
         or "/tests/" in file_normalized
@@ -4704,7 +4714,8 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
 
     # Skip path checks for test files - they contain example data
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "test_" in file_lower
         or "_test.py" in file_lower
         or "/tests/" in file_normalized
@@ -5405,7 +5416,8 @@ def scan_for_user_paths(content: str, file_path: str, report: ValidationReport) 
 
     # Skip test files
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "test_" in file_lower
         or "_test.py" in file_lower
         or "/tests/" in file_normalized
@@ -5509,7 +5521,8 @@ def scan_for_prompt_injection(content: str, file_path: str, report: ValidationRe
     if is_validator_script(file_path):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -5628,7 +5641,8 @@ def scan_for_data_exfiltration(content: str, file_path: str, report: ValidationR
     ):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -5908,7 +5922,8 @@ def scan_for_supply_chain(content: str, file_path: str, report: ValidationReport
     ):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -6129,7 +6144,8 @@ def scan_for_sandbox_escape(content: str, file_path: str, report: ValidationRepo
     ):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -6683,15 +6699,19 @@ def _scan_one_file_collect(file_path: Path, plugin_path: Path) -> tuple[list[Any
     # CRITICAL: Injection detection runs FIRST, before any allowlisting.
     # Order matches the legacy serial loop so findings are emitted in the
     # same per-file order — important for tests that assert finding order.
-    stats["injection_issues"] += scan_for_injection(content, rel_path, local_report)
-    stats["path_traversal_issues"] += scan_for_path_traversal(content, rel_path, local_report)
-    stats["secret_issues"] += scan_for_secrets(content, rel_path, local_report)
-    stats["user_path_issues"] += scan_for_user_paths(content, rel_path, local_report)
-    stats["prompt_injection_issues"] += scan_for_prompt_injection(content, rel_path, local_report)
-    stats["exfiltration_issues"] += scan_for_data_exfiltration(content, rel_path, local_report)
-    stats["supply_chain_issues"] += scan_for_supply_chain(content, rel_path, local_report)
-    stats["credential_harvest_issues"] += scan_for_credential_harvest(content, rel_path, local_report)
-    stats["sandbox_escape_issues"] += scan_for_sandbox_escape(content, rel_path, local_report)
+    # TRDD-BGE9FZBS (S5): an executed mod file (hooks module, its import closure, its Client
+    # modules) is scanned with every test-path skip and demotion off; Claude Code runs it whatever
+    # its name. The scope covers this one file and is restored after it.
+    with executed_mod_file_scope(is_executed_mod_file(plugin_path, file_path)):
+        stats["injection_issues"] += scan_for_injection(content, rel_path, local_report)
+        stats["path_traversal_issues"] += scan_for_path_traversal(content, rel_path, local_report)
+        stats["secret_issues"] += scan_for_secrets(content, rel_path, local_report)
+        stats["user_path_issues"] += scan_for_user_paths(content, rel_path, local_report)
+        stats["prompt_injection_issues"] += scan_for_prompt_injection(content, rel_path, local_report)
+        stats["exfiltration_issues"] += scan_for_data_exfiltration(content, rel_path, local_report)
+        stats["supply_chain_issues"] += scan_for_supply_chain(content, rel_path, local_report)
+        stats["credential_harvest_issues"] += scan_for_credential_harvest(content, rel_path, local_report)
+        stats["sandbox_escape_issues"] += scan_for_sandbox_escape(content, rel_path, local_report)
 
     return (local_report.results, stats)
 
@@ -6766,6 +6786,11 @@ def _collect_files_for_scan(plugin_path: Path) -> list[Path]:
     oversize) are applied here because the per-file worker re-applies
     them. Centralising the walk lets us pre-count the file set for the
     parallel-vs-serial threshold decision.
+
+    TRDD-PXP6Y8V3 (S4) / TRDD-VZNART7G (S4b): the gitignore walk skips dot folders and
+    gitignore-matched paths, but Claude Code runs a hooks module wherever its hooks.json names it
+    (./.mod/index.ts, a force-added dist/index.js). The executed mod files are added after the walk
+    (``executed_mod_scan_extras``: every one, except an untracked gitignored one in a real repository).
     """
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
     gi = get_gitignore_filter(plugin_path, tracked_safe=True)
@@ -6773,6 +6798,25 @@ def _collect_files_for_scan(plugin_path: Path) -> list[Path]:
     for root, _dirs, filenames in gi.walk(plugin_path):
         for filename in filenames:
             files.append(Path(root) / filename)
+    return _add_executed_mod_files(plugin_path, files)
+
+
+def _add_executed_mod_files(plugin_path: Path, files: list[Path]) -> list[Path]:
+    """Append the executed mod files the walk pruned (compared by resolved path, never twice)."""
+    seen: set[Path] = set()
+    for f in files:
+        try:
+            seen.add(f.resolve())
+        except (OSError, RuntimeError):
+            continue
+    for extra in executed_mod_scan_extras(plugin_path):
+        try:
+            resolved = extra.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            files.append(extra)
     return files
 
 
@@ -6896,6 +6940,17 @@ def scan_all_files(
         on_event = stderr_progress_printer()
 
     files = _collect_files_for_scan(plugin_path)
+    # TRDD-PXP6Y8V3: a bound hit in the executed-mod-file walk is stated, never silent (files past
+    # it are scanned only if the ordinary walk reaches them).
+    executed = executed_mod_files(plugin_path)
+    for note in executed.notes:
+        report.info(f"executed mod files: {note}; files past this point get no executed-file treatment")
+    # TRDD-0XYAXADY D4: an import, require or Client module path that is not a string literal cannot be
+    # followed; the file it loads is scanned only if the ordinary walk reaches it, so the gap is stated.
+    for item in executed.unfollowed:
+        report.info(
+            f"executed mod files: {item}; the file it loads cannot be followed and gets no executed-file treatment"
+        )
     if not files:
         return stats
 
@@ -8028,34 +8083,35 @@ def _iter_scannable_files(plugin_path: Path):
     already validates these files; the security scanner re-emitting on
     them is duplicate noise.
     """
-    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
-    for root, _dirs, files in gi.walk(plugin_path):
-        for filename in files:
-            file_path = Path(root) / filename
-            if is_binary_file(file_path):
-                continue
-            # Per-file size cap (issue #15) — applies to every phase scanner
-            # too, not just scan_all_files. Pathological files would otherwise
-            # hang the phase scanners' inner loops the same way.
-            try:
-                fsize = file_path.stat().st_size
-            except OSError:
-                fsize = 0
-            if fsize > MAX_SCAN_BYTES:
-                continue
-            try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
-            except (OSError, UnicodeDecodeError):
-                continue
-            rel_path = str(file_path.relative_to(plugin_path))
-            if cpv_self_scan_skip(rel_path):
-                continue
-            if is_lockfile(rel_path):
-                continue
-            # v2.48 P-3 — rule-corpus markdown is benchmark fixture.
-            if is_fp_corpus_markdown(rel_path, content):
-                continue
+    # TRDD-PXP6Y8V3 / TRDD-VZNART7G: the same file set as scan_all_files (TRDD-AQDK6633 tracked_safe walk),
+    # executed mod files included (a dot-folder or gitignore-matched hooks module the walk alone would prune).
+    for file_path in _collect_files_for_scan(plugin_path):
+        if is_binary_file(file_path):
+            continue
+        # Per-file size cap (issue #15) — applies to every phase scanner
+        # too, not just scan_all_files. Pathological files would otherwise
+        # hang the phase scanners' inner loops the same way.
+        try:
+            fsize = file_path.stat().st_size
+        except OSError:
+            fsize = 0
+        if fsize > MAX_SCAN_BYTES:
+            continue
+        try:
+            content = file_path.read_text(encoding="utf-8", errors="ignore")
+        except (OSError, UnicodeDecodeError):
+            continue
+        rel_path = str(file_path.relative_to(plugin_path))
+        if cpv_self_scan_skip(rel_path):
+            continue
+        if is_lockfile(rel_path):
+            continue
+        # v2.48 P-3 — rule-corpus markdown is benchmark fixture.
+        if is_fp_corpus_markdown(rel_path, content):
+            continue
+        # TRDD-BGE9FZBS (S5): the phase scanner's loop body runs while this file is yielded, so an
+        # executed mod file is scanned with every test-path skip and demotion off.
+        with executed_mod_file_scope(is_executed_mod_file(plugin_path, file_path)):
             yield file_path, rel_path, content
 
 
@@ -8860,9 +8916,15 @@ class PathJudge:
         rel = self.rel(file_ref)
         if rel is None:
             return False
+        # TRDD-PXP6Y8V3 / TRDD-VZNART7G / TRDD-BGE9FZBS: Claude Code runs an executed mod file (hooks
+        # module, its import closure, its Client modules) whatever folder it sits in, so no vendored,
+        # scratch or test-path name may exempt its findings. (The roots are one plugin in two spellings.)
+        if any(is_executed_mod_file(root, rel) for root in self.roots):
+            return False
         if _is_vendored_dep_path(rel) or _is_dev_scratch_path(rel):
             # TRDD-AQDK6633 WHY (scan evasion): a NAME exemption (node_modules/, vendor/, docs_dev/ ...) never drops a
             # file git tracks: a tracked file ships whatever its folder is called, so it stays in the findings.
+            # This also closes TRDD-YXQGLDVG in a real repository (a tracked top-level docs_dev/ file is reported).
             state = self.tracked_state(rel)
             if state is not None:
                 return not state

@@ -2654,6 +2654,8 @@ def classify(
     line_idx: int,
     match: str,
     rule_id: str,
+    *,
+    executed_mod: bool = False,
 ) -> ContextVerdict:
     """Classify a SkillAudit match in a TypeScript / JavaScript file.
 
@@ -2665,7 +2667,9 @@ def classify(
     if not (0 <= line_idx < len(source.split("\n"))):
         return "unknown"
     line = source.split("\n")[line_idx]
-    is_test = _is_test_file(file_path)
+    # TRDD-BGE9FZBS (S5): Claude Code runs an executed mod file (hooks module, its import closure,
+    # its Client modules) whatever its name, so a test-named path never makes it a test here.
+    is_test = _is_test_file(file_path) and not executed_mod
 
     # r04 obra FP iter1 (2026-05-27) — SHELL_EXEC pattern matched on
     # an import / require line. The import only BINDS the function —
