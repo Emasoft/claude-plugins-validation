@@ -290,7 +290,7 @@ class TestFileLevel:
         assert tmp_path / "a.py" in files
         assert (tmp_path / "node_modules" / "b.py") not in files
 
-    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+    # TRDD-AQDK6633: rewritten from a no-git fixture; the name skip is kept on a committed repo (dir untracked, not ignored); its reversal where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
     def test_iter_python_files_skips_dev_folders(self, tmp_path: Path) -> None:
         """Committed repo: an untracked scripts_dev/ is skipped by name, the tracked a.py is walked."""
         (tmp_path / "a.py").write_text("")
@@ -334,7 +334,7 @@ class TestFileLevel:
         assert (tmp_path / "INPUT_DEV" / "scratch.py") in files
         assert tmp_path / "shipped.py" in files
 
-    # TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+    # TRDD-AQDK6633: rewritten from a no-git fixture; the name skip is kept on a committed repo (dir untracked, not ignored); its reversal where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
     def test_iter_python_files_skips_uppercase_dev_suffix(self, tmp_path: Path) -> None:
         """Issue #112: the _dev-suffix skip is case-insensitive (FOO_DEV), untracked in a committed repo."""
         (tmp_path / "a.py").write_text("")

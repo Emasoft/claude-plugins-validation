@@ -204,7 +204,7 @@ def test_cisco_filter_regression_neutral_parents(tmp_path: Path, parent: str) ->
     assert vs.make_skillaudit_should_skip(plug)(str(plug / "skills" / "s" / "payload.md"), 1) is False
 
 
-# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+# TRDD-AQDK6633: rewritten from a no-git fixture; the name skip is kept on a committed repo (dir untracked, not ignored); its reversal where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
 def test_in_plugin_reports_dev_dir_is_exempt_but_tracked_reports_is_not(tmp_path: Path) -> None:
     """Committed repo: an untracked reports_dev/ folder INSIDE the plugin keeps its exemption; reports/ is tracked (#270) and is NOT exempt."""
     plug = _plugin(tmp_path, "clean")
@@ -285,7 +285,7 @@ def test_native_walker_still_skips_inplugin_cache_dir(tmp_path: Path) -> None:
 # --- filter_scannable_files: root spelling differs from the supplied path spelling ---------------
 
 
-# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+# TRDD-AQDK6633: split; root-spelling intent kept on a committed repo (real .git); the forged-.git no-git companion below rests on a main-agent reading, re-askable, not an owner ruling.
 @pytest.mark.parametrize("cruft", [".git", "node_modules"])
 def test_filter_scannable_files_tier1_applies_across_root_spellings(tmp_path: Path, cruft: str) -> None:
     """Committed repo, root given via a symlink, file given resolved: an in-plugin `.git/` or untracked
@@ -318,7 +318,7 @@ def test_filter_scannable_files_forged_git_folder_without_git_is_scanned(tmp_pat
     assert sorted(p.name for p in kept) == ["inner.md", "payload.md"]
 
 
-# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+# TRDD-AQDK6633: rewritten from a git-init-without-commit fixture; owner answer 2026-11-29 "Treat as absent" (no commit proves nothing, scan everything); a committed repo keeps tracked-files scope.
 def test_filter_scannable_files_unshipped_check_applies_across_root_spellings(tmp_path: Path) -> None:
     """Committed git plugin, root given via a symlink, files resolved: a gitignored untracked file is still filtered out."""
     real = tmp_path / "real"

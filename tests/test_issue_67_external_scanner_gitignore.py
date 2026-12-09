@@ -127,6 +127,8 @@ class TestGitignorePredicate:
             (root / "debug.log").write_text("noise")
             gi = cvc.get_gitignore_filter(root)
             assert vs._external_finding_is_gitignored("debug.log", gi) is True
+            # Attack side: the tracked twin in the same committed repo is never suppressed.
+            assert vs._external_finding_is_gitignored("scripts/app.py", gi) is False
 
     def test_glob_pattern_is_kept_without_git(self) -> None:
         """TRDD-AQDK6633 owner answer 2026-11-29: a *.log glob match is kept when there is no git."""

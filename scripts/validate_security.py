@@ -361,8 +361,9 @@ def _git_tracked_relpaths(root: Path) -> frozenset[str]:
 
 
 def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
-    """Return True iff an external scanner's finding path is excluded by the
-    plugin's own ``.gitignore`` (issue #67).
+    """Return True iff an external scanner's finding path is provably NOT shipped
+    (issue #67): git proves the tree, the path is untracked, and it either matches
+    the plugin's own ``.gitignore`` or sits under a vendored folder name.
 
     External scanners (trufflehog / cc-audit / tirith / semgrep / Cisco) run as
     subprocesses over the WHOLE plugin tree and cannot use CPV's
@@ -388,7 +389,11 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     ``validate_plugin.check_tracked_gitignored_files`` (which independently fails
     any plugin that tracks a gitignored file) as the only line of defence.
 
-    Outside a git repository, or in a repository with no commit or no tracked file, git cannot prove a path untracked, so the finding is KEPT (owner answers on TRDD-AQDK6633, 2026-11-29).
+    Outside a git repository, in a repository with no commit or no tracked file,
+    or under a .git that arrived inside an unpacked pre-install archive (a
+    distrusted root), git cannot prove a path untracked, so the finding is KEPT
+    whatever ``.gitignore`` or a vendored folder name says (owner answers on
+    TRDD-AQDK6633, 2026-11-29). The same holds when the git state cannot be read.
 
     ``file_ref`` may be absolute (cc-audit / tirith / Cisco hand them back) or
     plugin-root-relative; it is normalised against ``gi.root`` (the resolved

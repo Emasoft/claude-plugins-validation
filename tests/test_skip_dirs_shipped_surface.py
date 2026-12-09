@@ -7,7 +7,9 @@ scanned — an attacker-forgeable directory name = a real security false negativ
 
 Fix: split into `_ALWAYS_SKIP_DIRS` (VCS/cache — skip unconditionally) and
 `_SKIP_IF_UNSHIPPED_DIRS` (dev/output/private — skip only when gitignored AND
-untracked, or when git is unavailable to prove shipped-ness).
+untracked in a real repository). TRDD-AQDK6633: where git proves nothing (no
+git, or a .git with no commit) nothing is skipped by name (main-agent reading,
+re-askable, not an owner ruling).
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ def test_tracked_dev_dir_payload_is_scanned(tmp_path: Path) -> None:
     assert "docs_dev/payload.md" in scanned
 
 
-# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+# TRDD-AQDK6633: rewritten from a git-init-without-commit fixture; owner answer 2026-11-29 "Treat as absent" (no commit proves nothing, scan everything); a committed repo keeps tracked-files scope.
 def test_gitignored_untracked_dev_dir_is_skipped(tmp_path: Path) -> None:
     """No-noise: in a committed repo a gitignored+untracked `reports/scan.md` is genuinely unshipped
     → skipped (preserves the issue #42 reports/ self-match-noise fix)."""
@@ -110,7 +112,7 @@ def test_always_skip_node_modules_even_if_present(tmp_path: Path) -> None:
     assert not any("node_modules" in s for s in scanned)
 
 
-# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+# TRDD-AQDK6633: inverted (was test_no_git_skips_dev_dirs_by_name); no name skip where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
 def test_no_git_scans_dev_dirs_by_name(tmp_path: Path) -> None:
     """TRDD-AQDK6633 (inverted; main-agent reading, re-askable): with no git nothing proves reports/ unshipped,
     so the dev dir is scanned like every other file on disk (was: name-skipped)."""

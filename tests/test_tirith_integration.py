@@ -538,7 +538,7 @@ def test_check_tirith_priority_findings_kept_without_git(monkeypatch: pytest.Mon
     assert any("tirith rule_ignored" in m for m in msgs), msgs
 
 
-# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+# TRDD-AQDK6633: rewritten from a no-git fixture; the name skip is kept on a committed repo (dir untracked, not ignored); its reversal where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
 def test_check_tirith_truncation_blocks_when_every_priority_finding_is_dev_scratch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
