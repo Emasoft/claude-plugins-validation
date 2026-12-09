@@ -713,8 +713,33 @@ def _head_branch_for_sha(repo_root: Path, sha: str) -> str:
     return ""
 
 
+def _bare_name_problem(repo_root: Path, branch: str, sha: str) -> str | None:
+    """None if git's resolution of the BARE name ``branch`` is exactly ``sha``, else why not.
+
+    Issue #323: trufflehog is handed the SHORT branch name and resolves it the way git does,
+    where ``refs/tags/<name>`` (or ``refs/<name>``) wins over ``refs/heads/<name>``. A tag named
+    like the branch at an older commit made the scan head that commit: the range came out empty
+    ("no commits in range") and the push passed unscanned. So a name is handed over only when
+    its bare resolution is the pushed commit itself.
+    """
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{branch}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"could not verify the name '{branch}' ({exc})"
+    if r.returncode != 0 or r.stdout.strip() != sha:
+        return f"the name '{branch}' resolves to another commit (a tag or other ref of the same name)"
+    return None
+
+
 def _branch_tip_problem(repo_root: Path, branch: str, sha: str) -> str | None:
-    """None if ``refs/heads/<branch>`` resolves to exactly ``sha``, else why not."""
+    """None if ``refs/heads/<branch>`` and the bare name ``branch`` both resolve to exactly ``sha``, else why not."""
     if not _HEX_SHA.fullmatch(sha):
         return "the pushed sha is not a valid object id"
     try:
@@ -730,11 +755,14 @@ def _branch_tip_problem(repo_root: Path, branch: str, sha: str) -> str | None:
         return f"could not verify local branch '{branch}' ({exc})"
     if r.returncode != 0 or r.stdout.strip() != sha:
         return f"local branch '{branch}' does not point at the pushed commit {sha[:12]}"
-    return None
+    return _bare_name_problem(repo_root, branch, sha)
 
 
 def _branch_at_sha(repo_root: Path, sha: str) -> tuple[str, str | None]:
-    """(branch short name, None) of a local branch whose tip is ``sha``; else ("", why not)."""
+    """(branch short name, None) of a local branch whose tip is ``sha``; else ("", why not).
+
+    Only a branch whose bare name also resolves to ``sha`` is returned (issue #323).
+    """
     # `--points-at <sha>` takes the sha as an OPTION ARGUMENT, so `--end-of-options` cannot
     # protect it: only this hex check does.
     if not _HEX_SHA.fullmatch(sha):
@@ -754,7 +782,13 @@ def _branch_at_sha(repo_root: Path, sha: str) -> tuple[str, str | None]:
     names = [ln.strip()[len("refs/heads/") :] for ln in r.stdout.splitlines() if ln.strip().startswith("refs/heads/")]
     if r.returncode != 0 or not names:
         return "", f"no local branch has its tip at the pushed commit {sha[:12]} (detached or moved HEAD)"
-    return names[0], None
+    for name in names:
+        if not name.startswith("-") and _bare_name_problem(repo_root, name, sha) is None:
+            return name, None
+    return "", (
+        f"every local branch at the pushed commit {sha[:12]} shares its name with a tag or other ref "
+        "that resolves to another commit"
+    )
 
 
 def _configured_remote_name(repo_root: Path, remote: str, url: str) -> str | None:
@@ -1044,6 +1078,31 @@ def _first_push_problem(
     return None
 
 
+def _range_commit_count(repo_root: Path, base: str | None, sha: str) -> int | None:
+    """Commits from ``base`` (exclusive) to ``sha``, or all of ``sha``'s history with no base.
+
+    None when git cannot count them (the caller fails closed). Both ids are full hex
+    (validated by the caller and _secret_scan_base), so neither can be read as an option.
+    Issue #323: this count is what tells an empty scanner range from an empty push.
+    """
+    rev = f"{base}..{sha}" if base else sha
+    try:
+        r = subprocess.run(
+            ["git", "rev-list", "--count", rev],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    if r.returncode != 0 or not out.isdigit():
+        return None
+    return int(out)
+
+
 def _run_feature_secret_gate(
     repo_root: Path,
     feature_refs: list[Push],
@@ -1094,6 +1153,13 @@ def _run_feature_secret_gate(
             cprint(f"{RED}  BLOCKED: cannot secret-scan '{name}': {problem}{NC}")
             cprint(f"{RED}========================================{NC}")
             return 1
+        # Issue #323: count the commits this push sends past the scan start, independently
+        # of the scanner, so an empty scanner range can be told apart from an empty push.
+        # A count that cannot be read fails closed.
+        range_count = _range_commit_count(repo_root, base, local_sha)
+        if range_count is None:
+            cprint(f"{RED}  BLOCKED: cannot secret-scan '{name}': the commits of this push could not be counted.{NC}")
+            return 1
         cmd = ["trufflehog", "git", f"file://{repo_root}", "--branch", label]
         if base:
             cmd += ["--since-commit", base]
@@ -1106,24 +1172,48 @@ def _run_feature_secret_gate(
             # must be full lowercase hex or the line is "other" and fails closed here;
             # (3) `label` is a local branch whose `refs/heads/<label>` was rev-parsed
             # (--end-of-options) and equals the pushed sha (_branch_tip_problem), or one found
-            # by for-each-ref at that hex sha; (4) the `--since-commit` base passes
+            # by for-each-ref at that hex sha, and its bare name resolves to that sha too
+            # (_bare_name_problem, issue #323); (4) the `--since-commit` base passes
             # _HEX_SHA fullmatch and `cat-file -e` in _secret_scan_base, else it is dropped
             # (whole branch scanned, never skipped); (5) the default branch it can derive
             # from passed `git check-ref-format refs/heads/<name>` with no leading "-"
             # (_valid_branch_name), else the default is unknown. Owner rule 2026-11-29
-            # "Marker after fixes".
-            result = subprocess.run(cmd, cwd=str(repo_root), timeout=300)  # ubs:ignore
+            # "Marker after fixes". The output is captured (then replayed) so the range
+            # check below can read it.
+            result = subprocess.run(  # ubs:ignore
+                cmd,
+                cwd=str(repo_root),
+                timeout=300,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
         except (OSError, subprocess.SubprocessError) as exc:
             # FAIL-CLOSED: a scan that could not run has NOT proven the branch
             # clean, so it must never let the push through.
             cprint(f"{RED}  BLOCKED: secret scan could not run for '{name}' ({exc}).{NC}")
             return 1
+        if result.stdout:
+            sys.stdout.write(result.stdout)
+        if result.stderr:
+            sys.stderr.write(result.stderr)
         if result.returncode != 0:
             cprint(f"{RED}========================================{NC}")
             cprint(f"{RED}  BLOCKED: secret scan flagged '{name}'.{NC}")
             cprint(f"{RED}  Remove the secret(s) before pushing.{NC}")
             cprint(f"{RED}========================================{NC}")
             return 1
+        # FAIL CLOSED on an empty scanner range (issue #323): commits are pushed past the scan
+        # start but the scanner reports none to scan, so nothing was checked.
+        if range_count > 0 and "no commits in range" in (result.stdout + result.stderr):
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: the secret scan of '{name}' covered no commit, but this push{NC}")
+            cprint(f"{RED}  sends {range_count} commit(s) past the scan start (issue #323).{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
+        if range_count == 0:
+            cprint(f"{YELLOW}NOTE: '{name}' sends no commit past the scan start (all already on the remote).{NC}")
     if feature:
         cprint(f"{GREEN}========================================{NC}")
         cprint(f"{GREEN}  Secret scan clean — feature push allowed.{NC}")
