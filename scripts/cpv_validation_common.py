@@ -2652,6 +2652,22 @@ _SYSTEM_BINARY_PREFIXES = (
 # form and still fires, and no home root (`/Users`, `/home`, `/root`) is listed.
 _SYSTEM_BINARY_DIRS = tuple(prefix.rstrip("/") for prefix in _SYSTEM_BINARY_PREFIXES)
 
+
+def _is_bare_system_dir(matched_text: str) -> bool:
+    """True when the match is a BARE allowed system directory with no trailing slash.
+
+    Issue #316: every ALLOWED_DOC_PATH_PREFIXES entry ends in "/", so startswith()
+    clears "/var/folders/zz/..." but NOT the bare directory "/var/folders" named in
+    prose, which then raised MAJOR and blocked --strict. A bare match qualifies only
+    when it is an allowed prefix minus its trailing slash: "/var/spool" (not
+    allowlisted) and "/var/foldersx" (not a prefix boundary) still fire. No allowlist
+    entry equals a home path ("/Users" is not an FHS root), so a /Users or /home
+    path is never an exact root and still fires. Doc files only; the caller gates
+    on is_doc_file.
+    """
+    return matched_text in _SYSTEM_PATH_ROOTS or (matched_text + "/") in ALLOWED_DOC_PATH_PREFIXES
+
+
 # FHS system-directory roots (issue #158). An absolute path under one of these
 # is a fixed operating-system location that CANNOT be rewritten to a
 # plugin-relative form (`${CLAUDE_PLUGIN_ROOT}/usr/bin` is meaningless), so a
@@ -8205,10 +8221,32 @@ def save_report_and_print_summary(
     # write_text leaves a truncated/partial report on disk if the process
     # is interrupted mid-write — readers (CI, the orchestrator) would then
     # consume a corrupt report.
-    report_path.parent.mkdir(parents=True, exist_ok=True)
+    #
+    # Issue #315: an OSError here (PermissionError on the .tmp sibling, ENOSPC on
+    # the rename) used to escape as a traceback, leave the .tmp behind and give
+    # the caller no classification. Fail CLOSED instead: remove the .tmp, print a
+    # distinct `[RC-REPORT-OUTPUT-001]` line with the errno NAME only (the report
+    # path may carry the home folder, so it is never printed), exit non-zero, and
+    # never reach print_compact_summary (its receipt names a report that does not
+    # exist). SystemExit, not a return value: every caller would otherwise have to
+    # learn a new signal, and one that ignored it would print a clean verdict.
     tmp_path = report_path.with_suffix(report_path.suffix + ".tmp")
-    tmp_path.write_text(buffer.getvalue())
-    os.replace(tmp_path, report_path)
+    try:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(buffer.getvalue())
+        os.replace(tmp_path, report_path)
+    except OSError as exc:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass  # best effort; the run is failing closed either way
+        import errno as _errno
+
+        reason = _errno.errorcode.get(exc.errno, type(exc).__name__) if exc.errno else type(exc).__name__
+        # Fixed text, never `title`: several callers put the validated file path in the title
+        # ("Hook Validation: <path>", "Agent Validation: <file>"), and the path must not be printed.
+        print(f"[RC-REPORT-OUTPUT-001] detailed report could not be written: {reason}", file=sys.stderr)
+        raise SystemExit(EXIT_CRITICAL) from None
 
     # Print compact summary to real stdout
     print_compact_summary(
@@ -8736,7 +8774,10 @@ def scan_file_for_absolute_paths(
                 continue
 
             # Skip allowed documentation paths — only in doc files, not in code/scripts
-            if is_doc_file and any(matched_text.startswith(prefix) for prefix in ALLOWED_DOC_PATH_PREFIXES):
+            if is_doc_file and (
+                any(matched_text.startswith(prefix) for prefix in ALLOWED_DOC_PATH_PREFIXES)
+                or _is_bare_system_dir(matched_text)
+            ):
                 continue
 
             # Skip if it's an environment variable reference
@@ -8813,6 +8854,12 @@ def scan_file_for_absolute_paths(
                 )
                 continue
 
+            # Issue #317 (Lane C review C1): NO severity downgrade for a bare temp root
+            # (`/var/folders`, `/var/tmp`). A Batch 2 downgrade to INFO for "string array"
+            # and "full-line comment" shapes was removed: those shapes are chosen by the
+            # scanned plugin and include code that acts on the root (an argv array passed
+            # to spawn/subprocess, `/**/ rmSync(...)`, a `*` continuation line). Pinned by
+            # tests/test_issue_317_bare_temp_roots.py.
             issues_found += 1
             # System binary paths are expected for tool detection — downgrade to INFO.
             # Issue #158: ALSO downgrade a colon-joined `PATH`-shaped run of system
@@ -9737,6 +9784,63 @@ def validate_md_file_paths(
 
     rel_md = str(md_file.relative_to(plugin_root)) if md_file.is_relative_to(plugin_root) else md_file.name
 
+    # Resolved ONCE (not per link): plugin_root is invariant for the duration
+    # of the scan. The try/except is load-bearing: a broken-symlink plugin_root
+    # must fail safe (None => helper flags every check as an escape), never
+    # crash the whole markdown-path phase at function entry.
+    try:
+        _plugin_root_resolved: Path | None = plugin_root.resolve()
+    except (OSError, RuntimeError):
+        _plugin_root_resolved = None
+
+    def _escapes_plugin_root(resolved: Path) -> bool:
+        """TRDD-CXMOFQ7L: True when resolved sits OUTSIDE plugin_root.
+
+        A plain-relative target can climb out with a ".." segment (e.g.
+        "../../etc/passwd"), and an absolute target ignores plugin_root
+        altogether (pathlib drops the left operand), so the existence check
+        would read a HOST file as present. resolve() follows symlinks so a
+        symlinked escape cannot mask it. A symlink loop makes resolve() raise
+        OSError/RuntimeError -> fail safe as an escape (a path a security
+        checker cannot resolve must never be read as "present").
+        """
+        try:
+            if _plugin_root_resolved is None:
+                return True
+            return not resolved.resolve().is_relative_to(_plugin_root_resolved)
+        # ValueError (Lane C review C7): an embedded NUL in a link makes resolve() raise; C7
+        # resolves every link before the template skip, so it must fail safe here, not crash.
+        except (OSError, RuntimeError, ValueError):
+            return True
+
+    def _target_escapes(md_relative: Path, chosen: Path) -> bool:
+        """TRDD-CXMOFQ7L (narrowed): True when a reference must be reported as an escape.
+
+        Three cases, any one suffices:
+        1. the md-relative candidate (the path as written, read from the .md
+           folder) resolves outside plugin_root — `../../x` climbing out, or an
+           absolute target;
+        2. the chosen candidate EXISTS and resolves outside plugin_root — a
+           fallback or a symlink that lands on a host file must never be read
+           as present;
+        3. resolve() fails (a symlink loop) — fail safe as an escape.
+        Judging only the chosen candidate was wrong: the fallbacks
+        (plugin_root/<path>, plugin_root/skills/<path>/SKILL.md) put the `..`
+        segments on a different base, so a MISSING file that is inside the
+        plugin relative to the .md was reported as an escape (WARNING ->
+        MINOR on a real plugin) instead of a broken reference.
+        """
+        if _escapes_plugin_root(md_relative):
+            return True
+        try:
+            if not chosen.exists():
+                # Still resolve it: a loop raises here and fails safe below.
+                chosen.resolve()
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return True
+        return _escapes_plugin_root(chosen)
+
     # Strip fenced code blocks to avoid false positives from example code
     # Match ```...``` blocks (including with language specifier)
     # Why: #246 - the old ```...``` regex ignored ~~~ fences and mis-paired a
@@ -9807,10 +9911,14 @@ def validate_md_file_paths(
         path_no_anchor = raw_path.split("#")[0].strip()
         if not path_no_anchor:
             continue
-        # Skip template/example paths and caller-specified patterns
-        if _is_template_or_example_path(path_no_anchor):
-            continue
-        if any(pat in path_no_anchor for pat in skip_patterns):
+        # Skip template/example paths and caller-specified patterns.
+        # Lane C review C7 (TRDD-CXMOFQ7L): both skips match text the scanned plugin chooses
+        # (`../other/`, `../example/`, `~/`, a `foo` basename, `${`, `node_modules/`), so neither
+        # may hide a link that climbs OUT of the plugin root: a link whose md-relative target
+        # escapes is never skipped here and reaches the escape row below.
+        if not _escapes_plugin_root(md_file.parent / path_no_anchor) and (
+            _is_template_or_example_path(path_no_anchor) or any(pat in path_no_anchor for pat in skip_patterns)
+        ):
             continue
         if path_no_anchor in checked_paths:
             continue
@@ -9820,6 +9928,20 @@ def validate_md_file_paths(
         resolved = md_file.parent / path_no_anchor
         if not resolved.exists():
             resolved = plugin_root / path_no_anchor
+        # TRDD-CXMOFQ7L: flag a target that resolves outside plugin_root (see
+        # _target_escapes) — a ".." segment, or an absolute target, would
+        # otherwise be reported as present when the host file exists. A
+        # missing target that stays inside relative to the .md keeps the
+        # "Broken file reference" row below. The message names the link as
+        # written only, never the resolved absolute host path (home folder,
+        # temp dir), which must not land in a report.
+        if _target_escapes(md_file.parent / path_no_anchor, resolved):
+            report.minor(
+                f"Path escapes plugin root: [{path_no_anchor}] in {rel_md} — "
+                f"the target resolves outside the plugin directory.",
+                rel_md,
+            )
+            continue
         if not resolved.exists():
             report.minor(
                 f"Broken file reference: [{path_no_anchor}] in {rel_md} — "
@@ -9941,6 +10063,21 @@ def validate_md_file_paths(
             # Bare-slug skill reference (after stripping common suffixes):
             # `<slug>` → `skills/<slug>/SKILL.md`.
             resolved = plugin_root / "skills" / clean_path / "SKILL.md"
+        # TRDD-CXMOFQ7L: the same ".." escape gap as the md-link loop — a
+        # backtick path like `../../etc/passwd` resolves outside plugin_root
+        # and would otherwise report as an OK/present reference. Judged by
+        # _target_escapes (the md-relative candidate, or the chosen one only
+        # when it EXISTS outside), so a missing in-plugin path whose fallback
+        # candidate climbs out stays a broken-path WARNING. The message names
+        # the path as written only: the resolved target is an absolute HOST
+        # path (home folder, temp dir) and must not land in a report.
+        if _target_escapes(md_file.parent / clean_path, resolved):
+            report.minor(
+                f"Path escapes plugin root: `{raw_path}` in {rel_md} — "
+                f"the target resolves outside the plugin directory.",
+                rel_md,
+            )
+            continue
         if resolved.exists():
             report.passed(
                 f"Backtick path OK: `{raw_path}` ({rel_md})",

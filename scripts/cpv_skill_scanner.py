@@ -24,15 +24,17 @@ Reference scan command (assembled by `build_scan_command()`):
 
         Process cleanup (issue #276): the scanner runs in its own process group, which is
         killed on timeout, by the validate watchdog, at interpreter exit and by SIGTERM/SIGINT
-        handlers (installed lazily from the main thread at the first scanner start). Known
-        limits: if the CPV process itself is SIGKILLed no handler runs and the scanner group
-        survives; a signal landing between Popen and registration of the child can also miss it.
+        handlers (installed lazily from the main thread at the first scanner start). On POSIX
+        the scanner is started through scripts/cpv_orphan_guard.py, which kills the group when
+        the CPV process dies for any reason, SIGKILL included (pipe EOF, no handler needed).
+        Known limit: on Windows a hard kill of the CPV process still orphans the scanner.
 
 """
 
 from __future__ import annotations
 
 import atexit
+import errno
 import json
 import os
 import shutil
@@ -89,7 +91,7 @@ class CiscoScanResult:
     skipped_reason: str  # Empty when invoked; explains why otherwise
     raw_stdout: str  # Captured stdout (JSON when invoked OK)
     raw_stderr: str  # Captured stderr (diagnostics)
-    exit_code: int  # subprocess exit code; -1 if not invoked
+    exit_code: int  # subprocess exit code; -1/-2/-3 when not started or timed out; the real code when it exited non-zero with no report
 
 
 # Issue #276: subprocess.run(timeout=...) kills only the direct child (uvx). The
@@ -102,6 +104,11 @@ _live_scanners: set[subprocess.Popen[str]] = set()
 # kill_live_scanner_groups(); if the signal lands while the main thread already holds this
 # lock (registering/discarding a child), a plain Lock would self-deadlock.
 _live_scanners_lock = threading.RLock()
+# Issue #276 (SIGKILL): the guard that kills the scanner group when this process dies (POSIX).
+_ORPHAN_GUARD = Path(__file__).resolve().with_name("cpv_orphan_guard.py")
+_UNGUARDED_NOTICE = (
+    "cpv_skill_scanner: orphan guard missing; the scanner runs without protection against a killed CPV process"
+)
 
 
 def _kill_process_group(proc: subprocess.Popen[str]) -> None:
@@ -124,6 +131,7 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
     """
     # Issue #276: install the SIGTERM/SIGINT reapers before the first child exists.
     _install_signal_reapers()
+    write_fd: int | None = None
     if sys.platform == "win32":
         proc = subprocess.Popen(
             cmd,
@@ -132,7 +140,39 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
             text=True,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
+    elif _ORPHAN_GUARD.is_file():
+        # Issue #276 (SIGKILL): no handler runs when this process is SIGKILLed, so the scanner is
+        # started through cpv_orphan_guard.py as leader of a new session. The guard holds the read
+        # end of a pipe whose write end only this process holds (os.pipe fds are close-on-exec, so
+        # no other child inherits it); when this process dies for any reason the kernel closes it,
+        # the guard reads EOF and kills the whole group. The guard is the group leader, so
+        # killpg(proc.pid) below still kills guard + scanner + descendants on timeout/atexit/signal.
+        # The guard always starts, so resolve the binary here to keep FileNotFoundError (exit -3), and
+        # hand the guard an ABSOLUTE path: the guard refuses anything else before exec.
+        resolved = shutil.which(cmd[0])
+        if resolved is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), cmd[0])
+        guarded_cmd = [os.path.abspath(resolved), *cmd[1:]]
+        read_fd, write_fd = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(_ORPHAN_GUARD), str(read_fd), "--", *guarded_cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                pass_fds=(read_fd,),
+            )
+        except BaseException:
+            os.close(write_fd)
+            raise
+        finally:
+            os.close(read_fd)
     else:
+        # Guard file missing (broken install): run the scan unguarded, as before #276 SIGKILL fix,
+        # rather than skip it; the timeout/atexit/signal group kill still applies. Say so on stderr
+        # (fixed text, no path) so the lost SIGKILL protection is not silent.
+        print(_UNGUARDED_NOTICE, file=sys.stderr)
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -141,8 +181,8 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
             start_new_session=True,
         )
     # Known window (issue #276): a SIGTERM/SIGINT delivered after Popen returns but before the
-    # add() below runs the reaper with this child still unregistered, so it is orphaned.
-    # Microseconds wide; closing it needs signals blocked around spawn+register, not done.
+    # add() below runs the reaper with this child still unregistered. When the guard is in use the
+    # process then dies, its pipe end closes and the guard kills the group anyway.
     with _live_scanners_lock:
         _live_scanners.add(proc)
     try:
@@ -156,6 +196,9 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
     finally:
         with _live_scanners_lock:
             _live_scanners.discard(proc)
+        if write_fd is not None:
+            # If the guard is still running, closing our end makes it kill its group.
+            os.close(write_fd)
 
 
 def kill_live_scanner_groups() -> None:
@@ -179,8 +222,8 @@ atexit.register(kill_live_scanner_groups)
 # Issue #276: atexit does not run when the process is killed by the default SIGTERM action,
 # so a SIGTERM left the scanner group orphaned (PPID 1). The handlers below reap the groups,
 # then let the signal take its normal effect (never swallowed). SIGKILL cannot be caught at
-# all: that case stays a known limit. Installed lazily from the first scanner start, not at
-# import, so importing this module has no side effect.
+# all: on POSIX cpv_orphan_guard.py covers it (see _run_in_own_process_group). Installed lazily
+# from the first scanner start, not at import, so importing this module has no side effect.
 _signal_handlers_installed = False
 _previous_signal_handlers: dict[int, Any] = {}
 
@@ -404,9 +447,11 @@ def run_cisco_scan(
             )
 
         findings: tuple[CiscoFinding, ...] = ()
+        report_parsed = False
         if json_path.is_file():
             try:
                 findings = parse_findings(json_path.read_text(encoding="utf-8"))
+                report_parsed = True
             except (json.JSONDecodeError, OSError):
                 findings = ()
         elif completed.stdout.strip().startswith("{"):
@@ -414,8 +459,30 @@ def run_cisco_scan(
             # is set but the file write fails (e.g. read-only fs); fall back.
             try:
                 findings = parse_findings(completed.stdout)
+                report_parsed = True
             except json.JSONDecodeError:
                 findings = ()
+
+        if completed.returncode != 0 and not report_parsed:
+            # Lane C review C3: a non-zero exit with no parsable report means the scan did not
+            # run. Through cpv_orphan_guard.py (issue #276) a scanner that cannot be exec-ed
+            # exits 127 and a refused argv exits 3; a killed guard gives a negative code; a
+            # crashed scanner exits non-zero without writing JSON. Reporting any of these as
+            # invoked=True with no findings made validate_security record the step as RAN with
+            # 0 findings. invoked=False gives the INFO "skipped" row (step SKIPPED), as the
+            # FileNotFoundError path did before the guard. A non-zero exit WITH a report keeps
+            # its findings (the scanner may exit non-zero when it finds something). Fixed text:
+            # scanner stderr is never copied into the report (it may carry host paths).
+            hints = {3: " (orphan guard refused the command)", 127: " (the scanner could not be started)"}
+            hint = hints.get(completed.returncode, "")
+            return CiscoScanResult(
+                invoked=False,
+                findings=(),
+                skipped_reason=f"scanner invocation failed: exited {completed.returncode} with no report{hint}",
+                raw_stdout=completed.stdout,
+                raw_stderr=completed.stderr,
+                exit_code=completed.returncode,
+            )
 
         return CiscoScanResult(
             invoked=True,

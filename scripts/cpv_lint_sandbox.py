@@ -689,7 +689,8 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
             *_BIOME_NAMES,
         ),
         no_discovery_args=("--config", str(config_path("oxlint"))),
-        allowed_extra_args=("--version",),
+        # Issue #317: --format=json so the engine reads one finding per diagnostic (a CPV constant, no path value).
+        allowed_extra_args=("--format=json", "--version"),
         measured=True,
     ),
     # measured=True (commit B3): test_b3_real_tool_ignores_ancestor_config[shellcheck]. allowed_extra_args: the

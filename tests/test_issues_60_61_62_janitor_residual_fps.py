@@ -98,15 +98,15 @@ class TestIssue61LaunchAgentRemoval:
 
 
 class TestIssue62SysPathInsertSibling:
-    def _plugin(self) -> Path:
-        root = Path(tempfile.mkdtemp(prefix="cpv-62-"))
+    def _plugin(self, base: Path) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="cpv-62-", dir=base))  # issue #319: under tmp_path
         (root / "scripts" / "hooks").mkdir(parents=True)
         (root / "scripts" / "oauth_rotator").mkdir(parents=True)
         (root / "scripts" / "oauth_rotator" / "supervisor.py").write_text("x = 1\n")
         return root
 
-    def test_variable_base_sibling_suppressed_and_real_dep_kept(self) -> None:
-        root = self._plugin()
+    def test_variable_base_sibling_suppressed_and_real_dep_kept(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
         hook = root / "scripts" / "hooks" / "on-session-start.py"
         hook.write_text(
             "import sys\nfrom pathlib import Path\nplugin_root = '/x'\n"
@@ -117,14 +117,14 @@ class TestIssue62SysPathInsertSibling:
         assert "supervisor" not in res  # local sibling via sys.path.insert
         assert "requests" in res  # genuine third-party — still flagged
 
-    def test_relative_string_base_suppressed(self) -> None:
-        root = self._plugin()
+    def test_relative_string_base_suppressed(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
         hook = root / "scripts" / "hooks" / "h.py"
         hook.write_text('import sys\nsys.path.insert(0, "scripts/oauth_rotator")\nimport supervisor\n')
         assert "supervisor" not in detect_python_third_party_imports(hook, plugin_script_dir=root / "scripts")
 
-    def test_no_insert_kept(self) -> None:
-        root = self._plugin()
+    def test_no_insert_kept(self, tmp_path: Path) -> None:
+        root = self._plugin(tmp_path)
         hook = root / "scripts" / "hooks" / "h.py"
         hook.write_text("import supervisor\n")
         assert "supervisor" in detect_python_third_party_imports(hook, plugin_script_dir=root / "scripts")

@@ -113,3 +113,37 @@ class TestVarFoldersFNSafety:
             "SCRATCH=/var/folders/zz/abc123qq/T/plugintmp\n",
         )
         assert _blocking_levels(report), "hardcoding /var/folders in code must still fire"
+
+
+class TestIssue316BareSystemDir:
+    """Issue #316: a BARE system directory named in prose clears in docs, and nothing else does."""
+
+    def test_bare_var_folders_in_markdown_clears(self, tmp_path: Path) -> None:
+        """The bare dir /var/folders (no trailing slash) in prose causes no finding."""
+        report = _scan(tmp_path, "README.md", "prose naming the dir: /var/folders here\n")
+        assert _blocking_levels(report) == []
+
+    def test_bare_usr_share_in_doc_clears(self, tmp_path: Path) -> None:
+        """The bare dir /usr/share in a doc also clears: an allowed prefix minus its slash."""
+        report = _scan(tmp_path, "README.md", "installed under /usr/share here\n")
+        assert _blocking_levels(report) == []
+
+    def test_bare_var_folders_with_suffix_still_fires(self, tmp_path: Path) -> None:
+        """/var/foldersx is not a prefix boundary and still fires."""
+        report = _scan(tmp_path, "README.md", "dir /var/foldersx here\n")
+        assert _blocking_levels(report), "a non-root /var/foldersx must still fire"
+
+    def test_bare_users_home_still_fires(self, tmp_path: Path) -> None:
+        """A /Users home leak is never cleared by the bare-system-dir rule."""
+        report = _scan(tmp_path, "README.md", "home /Users/zzrealdev/proj here\n")
+        assert _blocking_levels(report), "a /Users home leak must still fire"
+
+    def test_bare_non_allowlisted_var_still_fires(self, tmp_path: Path) -> None:
+        """/var/spool is under /var but is not an allowed prefix and still fires."""
+        report = _scan(tmp_path, "README.md", "queue /var/spool here\n")
+        assert _blocking_levels(report), "a non-root /var path must still fire"
+
+    def test_bare_var_folders_in_shell_script_still_fires(self, tmp_path: Path) -> None:
+        """The bare-dir allowance is DOC-only: hardcoding it in code still fires."""
+        report = _scan(tmp_path, "setup.sh", "SCRATCH=/var/folders\n")
+        assert _blocking_levels(report), "hardcoding /var/folders in code must still fire"

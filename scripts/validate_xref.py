@@ -121,12 +121,62 @@ VERSION_PATTERN = re.compile(
     re.IGNORECASE,
 )
 
-# Pattern to find hook script references in hooks.json
-# Only matches CLAUDE_PLUGIN_ROOT paths (CLAUDE_PLUGIN_DATA paths are persistent external state, not resolvable)
-HOOK_SCRIPT_PATTERN = re.compile(
-    r'\$\{CLAUDE_PLUGIN_ROOT\}/([^"\'}\s]+)',
+# Pattern to find hook script references in hooks.json and component bodies.
+# Only matches CLAUDE_PLUGIN_ROOT paths (CLAUDE_PLUGIN_DATA paths are persistent
+# external state, not resolvable).
+#
+# TRDD-3HWWGWT5: every spelling below expands to the SAME plugin root, so a
+# braced-only pattern left each consumer (the dangling hook-script check, the
+# security test-path reference set) blind to a hook or body written another way:
+#   ${CLAUDE_PLUGIN_ROOT}/x            braced
+#   $CLAUDE_PLUGIN_ROOT/x              unbraced
+#   ${CLAUDE_PLUGIN_ROOT:-d}/x         use-default / error-if-unset / assign-default
+#   ${CLAUDE_PLUGIN_ROOT:?m}/x         operators (with or without the colon);
+#   ${CLAUDE_PLUGIN_ROOT:=d}/x         all expand to the root when it is set
+#   "${CLAUDE_PLUGIN_ROOT}"/x          closing quote before the separator
+#   $env:CLAUDE_PLUGIN_ROOT/x or \x    PowerShell
+#   %CLAUDE_PLUGIN_ROOT%\x             cmd.exe
+# `${CLAUDE_PLUGIN_ROOT:+alt}` is deliberately NOT matched: `:+` expands to
+# `alt` (not to the root) when the variable is set, so it names a different path.
+# The variable name must be followed by `}`/`%`/a quote/a separator, so
+# `$CLAUDE_PLUGIN_ROOTX/a.sh` and `${CLAUDE_PLUGIN_ROOT_EXTRA}/a.sh` (different
+# variables) never match. Case-sensitive (POSIX variable names are; only the
+# PowerShell `$env:` drive prefix is matched in any case). No lookaround, so it stays re2-safe.
+_PLUGIN_ROOT_REF_RE = re.compile(
+    r"(?:\$\{CLAUDE_PLUGIN_ROOT(?::?[-?=][^}]*)?\}"
+    r"|\$CLAUDE_PLUGIN_ROOT"
+    r"|\$[Ee][Nn][Vv]:CLAUDE_PLUGIN_ROOT"
+    r"|%CLAUDE_PLUGIN_ROOT%)"
+    r"[\"']?[/\\]+"
+    r"([^\"'}\s]+)",
 )
+_BACKSLASH_RUN_RE = re.compile(r"\\+")
 
+
+class _PluginRootRefPattern:
+    """``HOOK_SCRIPT_PATTERN`` contract: ``.findall(text) -> list[str]``.
+
+    Both consumers (``extract_script_paths_from_hooks`` here and
+    ``validate_security``'s test-path reference set) call ``.findall`` and use
+    each element as a plugin-relative path. A bare compiled pattern cannot
+    normalise the Windows ``\\`` separator inside the captured path
+    (``%CLAUDE_PLUGIN_ROOT%\\scripts\\x.cmd`` would yield ``scripts\\x.cmd``,
+    a name no file has on the POSIX side), so this wrapper keeps the one-group
+    flat-list shape and returns ``/``-separated paths.
+    """
+
+    def __init__(self, regex: re.Pattern[str]) -> None:
+        self.regex = regex
+        self.pattern = regex.pattern
+
+    def findall(self, text: str) -> list[str]:
+        # A trailing backslash is never a path component: it is the escape of
+        # a JSON/shell quote (`.../x.py\"`) or a line continuation. Drop it
+        # BEFORE normalising, or it would become a spurious trailing "/".
+        return [_BACKSLASH_RUN_RE.sub("/", ref.rstrip("\\")) for ref in self.regex.findall(text)]
+
+
+HOOK_SCRIPT_PATTERN = _PluginRootRefPattern(_PLUGIN_ROOT_REF_RE)
 
 # =============================================================================
 # Ghost-agent dispatch detection (per TRDD-25b9be90)
@@ -1450,6 +1500,8 @@ def validate_hook_script_refs(
         for script_path in script_paths:
             # Resolve the path relative to plugin root.
             # Scripts use ${CLAUDE_PLUGIN_ROOT} which maps to plugin_root.
+            # (Any spelling HOOK_SCRIPT_PATTERN accepts — braced, unbraced,
+            # $env:, %…% — yields a /-separated path relative to it.)
             # Strip a single optional "./" PREFIX only — str.lstrip("./")
             # treats "./" as a char set and would mangle hidden-dir targets
             # (".config/run.sh" -> "config/run.sh") into a false CRITICAL.
@@ -1498,6 +1550,7 @@ def extract_script_paths_from_hooks(hooks_config: dict[str, Any]) -> list[str]:
         """Recursively extract script paths from a value."""
         if isinstance(value, str):
             # Check for ${CLAUDE_PLUGIN_ROOT} paths
+            # (every plugin-root spelling, normalised; see HOOK_SCRIPT_PATTERN)
             matches = HOOK_SCRIPT_PATTERN.findall(value)
             script_paths.extend(matches)
         elif isinstance(value, dict):
