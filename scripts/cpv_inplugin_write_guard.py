@@ -745,7 +745,24 @@ _JUNK_BEFORE_SHEBANG_RE: Final[re.Pattern[str]] = re.compile(r"[\s" + _BOM + r"]
 # whitespace (review finding 1: `< x>`, `< >`, a tab after `<`), so a comparison
 # `a < b` matches too and fails the file closed: cost accepted, security first.
 # `a < 2` (a digit after the space) stays benign.
-_JSX_TAG_SHAPE_RE: Final[re.Pattern[str]] = re.compile(r"<\s*(?:[^\W\d]|[$/>])")
+# Tranche 2: U+FEFF is ECMAScript WhiteSpace (JSX accepts it after `<` like a
+# space) but Python `\s` does not match it, so `<` BOM `x>` escaped the shape;
+# the class now admits any mix of whitespace and BOMs (stricter: removes skips).
+_JSX_TAG_SHAPE_RE: Final[re.Pattern[str]] = re.compile(r"<[\s" + _BOM + r"]*(?:[^\W\d]|[$/>])")
+
+
+def _js_ws_tail(text: str) -> int:
+    """Index just past the last character that is neither whitespace nor U+FEFF.
+
+    Tranche 2: `str.rstrip()` keeps a trailing BOM (U+FEFF is not `isspace()`),
+    so a line-ending `<` followed by a BOM hid from the A04 end-of-line check.
+    A plain loop (not a `[\\s\\uFEFF]+$` regex) strips any interleaving of the
+    two in O(n), with no backtracking on a long whitespace run.
+    """
+    end = len(text)
+    while end and (text[end - 1].isspace() or text[end - 1] == _BOM):
+        end -= 1
+    return end
 
 
 def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
@@ -763,8 +780,9 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
       to a shell). A non-ASCII space before or after ``//`` is not treated as
       comment text (stricter);
     * in a ``.js`` file, no code text holds a JSX-tag shape (``<`` followed by
-      optional whitespace and then a letter, ``_``, ``$``, ``/`` or ``>``), and
-      no code line ends with ``<`` (the name may sit on the next line): Bun
+      optional whitespace or U+FEFF and then a letter, ``_``, ``$``, ``/`` or
+      ``>``), and no code line ends with ``<`` (trailing whitespace or U+FEFF
+      ignored; the name may sit on the next line): Bun
       parses JSX there, and a ``//`` line inside an element is element text;
     * the lexer is in plain code where the line starts: NOT inside a block
       comment, a template literal (``${ }`` nesting tracked) or a quoted string
@@ -812,7 +830,8 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
             return frozenset() if jsx_file else frozenset(out)  # a second JS line hides here: fail closed
         # A04: index just past the last non-space character, so a `<` that ends
         # the line (its tag name may sit on the next line) is found in O(1).
-        tail = len(line.rstrip())
+        # Tranche 2: a trailing U+FEFF counts as space here (JSX whitespace).
+        tail = _js_ws_tail(line)
         # The `-->` check keeps the full Unicode strip: narrowing it to ASCII
         # (as A28 does for `//` below) would widen a skip.
         if not block and line.lstrip().startswith("-->"):
@@ -868,9 +887,10 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
                 rest = line[i + 1 :]
                 if "<!--" in rest:
                     return frozenset()  # HTML-like comment opener: fail closed
-                if jsx_file and (_JSX_TAG_SHAPE_RE.search(rest) or rest.rstrip().endswith("<")):
+                if jsx_file and (_JSX_TAG_SHAPE_RE.search(rest) or rest[: _js_ws_tail(rest)].endswith("<")):
                     # A04: a JSX tag in the passed-over rest, or a `<` ending it
-                    # (the tag name may sit on the next line): fail closed
+                    # (the tag name may sit on the next line): fail closed.
+                    # Tranche 2: a trailing BOM after that `<` is stripped too.
                     return frozenset()
                 if "`" in rest or "/*" in rest or rest.endswith("\\") or (modes and ("{" in rest or "}" in rest)):
                     # A04 finding 4: in `.js` a stop drops every skip, earlier ones too
@@ -1362,6 +1382,8 @@ def _regex_path_findings(
     rel_path: str,
     plugin_root: Path,
     include_py_patterns: bool = True,
+    *,
+    skip_js_comments: bool = True,
 ) -> list[WriteFinding]:
     """The line-oriented scan (heredoc, chmod, Python primitives, shell writes).
 
@@ -1386,7 +1408,9 @@ def _regex_path_findings(
     doc_only = is_documentation_only_path(rel_path)
     contexts = _line_contexts(lines, rel_path, self_path is not None)
     # Issue #317: whole-line `//` comments of a JS / TS source (lexer-gated).
-    js_comments = _js_line_comment_lines(lines, rel_path)
+    # Tranche 2: `skip_js_comments=False` is the internal second pass that
+    # judges those lines as a shell would (see the INFO row at the end).
+    js_comments = _js_line_comment_lines(lines, rel_path) if skip_js_comments else frozenset()
     # Issue #248: one linear pre-pass, never a per-chmod rescan (O(n), not O(n²)).
     md_scan = _md_chmod_prepass(lines, contexts) if rel_path.lower().endswith((".md", ".markdown")) else None
     md_top: dict[str, frozenset[str] | None] = {}
@@ -1603,6 +1627,36 @@ def _regex_path_findings(
 
     if unresolved_chmod:
         findings.append(_t3_aggregate(unresolved_chmod, rel_path))
+    # Tranche 2 (lane-b holds A01-A03, option (b)): a skipped `//` line is not
+    # silent. Re-run this same scan with the skip OFF and keep only its critical
+    # findings on skipped lines: the judge is reused, never re-implemented, so
+    # "would otherwise have been critical" means exactly that. It adds ONE info
+    # row per file and never alters a finding of the first pass.
+    # Cost gate (review finding: nearly every JS / TS file has a `//` comment):
+    # the second pass runs only when a skipped line matches one of the four
+    # pattern sets. Sound, not a heuristic: every finding branch above starts
+    # with `pat.search(line)` on one of these sets, so a skipped line that
+    # matches none of them can never yield a finding in the second pass.
+    if (
+        skip_js_comments
+        and js_comments
+        and any(
+            pat.search(lines[i])
+            for i in js_comments
+            for pat in (
+                *_HEREDOC_REDIRECT_PATTERNS,
+                *_CHMOD_EXEC_PATTERNS,
+                *_PY_WRITE_PATTERNS,
+                *_SHELL_WRITE_PATTERNS,
+            )
+        )
+    ):
+        unskipped = _regex_path_findings(
+            content, rel_path, plugin_root, include_py_patterns, skip_js_comments=False
+        )
+        hidden = [f.line_no for f in unskipped if f.tier == "critical" and f.line_no - 1 in js_comments]
+        if hidden:
+            findings.append(_js_comment_skip_info(hidden, rel_path))
     return findings
 
 
@@ -1619,6 +1673,29 @@ def _t3_aggregate(sites: list[int], rel_path: str) -> WriteFinding:
         f"line(s) {shown}{more}. Advisory only: re-express the destination "
         f"through ${{CLAUDE_PLUGIN_DATA}} or a literal path to make it "
         f"decidable [{rel_path}]",
+        "info",
+    )
+
+
+def _js_comment_skip_info(sites: list[int], rel_path: str) -> WriteFinding:
+    """ONE non-blocking advisory for the write-shaped `//` lines a JS / TS file skipped.
+
+    Tranche 2, lane-b holds A01-A03, main-agent decision option (b): the issue
+    317 skip is right for a JS runtime, but `sh x.js` runs the same `// ; <write>`
+    line as a command. The skip is therefore STATED, not silent: one INFO row
+    per file (never per line, so the advisory cannot flood the report), listing
+    the skipped lines that would otherwise have been a critical finding. INFO
+    never blocks, so the issue 317 false-positive fix keeps its effect.
+    """
+    ordered = sorted(set(sites))
+    shown = ", ".join(str(n) for n in ordered[:3])
+    more = "" if len(ordered) <= 3 else f", … (+{len(ordered) - 3} more)"
+    return WriteFinding(
+        ordered[0],
+        f"{len(ordered)} whole-line // comment line(s) carrying an in-plugin "
+        f"script write were skipped as comments; a shell would run them as "
+        f"commands if this file is run through sh — line(s) {shown}{more}. "
+        f"Advisory only: a JS runtime never runs them [{rel_path}]",
         "info",
     )
 
