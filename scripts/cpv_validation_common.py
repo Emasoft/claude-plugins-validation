@@ -2070,6 +2070,102 @@ def _git_tracked_index(plugin_root: Path) -> tuple[frozenset[str], frozenset[str
     return _git_tracked_sets(root_str, stamp)
 
 
+# TRDD-AQDK6633: the "real repository" verdict, shared by every scanner that must decide what ships.
+@functools.lru_cache(maxsize=128)
+def _git_proven_sets(root_str: str, _index_stamp: tuple[int, int]) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Tracked (files, dirs) of a REAL repository, or None. Cached by index stamp like ``_git_tracked_sets``.
+
+    TRDD-AQDK6633 WHY: scan evasion. "What git tracks" is evidence of what ships only when the tree is a real
+    repository: a usable work tree with a HEAD commit AND at least one tracked file. A bare ``git init``,
+    files staged but never committed (index non-empty, no HEAD) and an empty commit all leave nothing proven:
+    every untracked-looking file might ship, so the caller must scan everything (same as no git). A stale
+    None after a first commit only means more scanning, the safe direction.
+    """
+    sets = _git_tracked_sets(root_str, _index_stamp)
+    if sets is None or not sets[0]:
+        return None
+    head = _git_run(root_str, "rev-parse", "--verify", "-q", "HEAD", timeout=30)
+    if head is None or head.returncode != 0:
+        return None
+    return sets
+
+
+_GIT_PROVEN_INDEX: dict[str, Path | None] = {}
+
+# TRDD-AQDK6633: roots whose own `.git` must not be believed (an unpacked archive). Only ever TIGHTENS a scan.
+_DISTRUSTED_GIT_ROOTS: set[str] = set()
+
+
+def distrust_git_in(root: Path) -> None:
+    """Treat ``root`` (and everything below it) as a tree git cannot vouch for: ``git_proves_tree`` answers None.
+
+    WHY (scan evasion): a `.git` folder inside an UNPACKED ARCHIVE is attacker-written. It can list any file as
+    tracked or ignored, so it proves nothing about what ships; the extracted bytes are the artifact and are
+    scanned whole, the `.git` folder included. Nothing in a scanned tree can call this: only the extractor does.
+    """
+    _DISTRUSTED_GIT_ROOTS.add(str(root.resolve()))
+
+
+def _git_is_distrusted(root_str: str) -> bool:
+    return any(root_str == d or root_str.startswith(d + os.sep) for d in _DISTRUSTED_GIT_ROOTS)
+
+
+def _git_proven_index_path(root_str: str) -> Path | None:
+    """Index path of the work tree holding ``root_str`` (None = no usable work tree). Cached, negatives too.
+
+    TRDD-AQDK6633: unlike ``_git_index_path`` there is no "plugin manifest must be tracked" gate: ``_git_proven_sets``
+    lists only what git tracks UNDER ``root_str`` (cwd-relative ``ls-files``), so a plugin whose files are untracked
+    inside an unrelated repo yields an empty set, i.e. nothing proven. A stale None only means more scanning.
+    """
+    if root_str in _GIT_PROVEN_INDEX:
+        return _GIT_PROVEN_INDEX[root_str]
+    index: Path | None = None
+    proc = _git_run(root_str, "rev-parse", "--git-path", "index", timeout=30)
+    if proc is not None and proc.returncode == 0:
+        out = proc.stdout.decode("utf-8", "surrogateescape").strip()
+        if out:
+            index = Path(out) if Path(out).is_absolute() else Path(root_str) / out
+    _GIT_PROVEN_INDEX[root_str] = index
+    return index
+
+
+def git_proves_tree(plugin_root: Path) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Tracked (files, dirs) when git PROVES what ships (see ``_git_proven_sets``), else None (scan everything)."""
+    root_str = str(plugin_root.resolve())
+    if _git_is_distrusted(root_str):
+        return None
+    index = _git_proven_index_path(root_str)
+    if index is None:
+        return None
+    try:
+        st = index.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    return _git_proven_sets(root_str, stamp)
+
+
+def is_untracked_in_proven_repo(rel_path: Path | str, plugin_root: Path) -> bool:
+    """True only when git PROVES what ships (``git_proves_tree``) AND ``rel_path`` holds no tracked content.
+
+    TRDD-AQDK6633 WHY: a NAME skip (vendor/, node_modules/, dist/, .git ...) may drop only content that provably
+    does not ship. A tracked file ships whatever its folder is called, and with no usable repository (no git, no
+    commit, nothing tracked) nothing is proven untracked, so nothing may be skipped by name: scan evasion.
+    Absolute and `..` paths are never untracked (fail toward scanning).
+    """
+    rel = Path(rel_path) if not isinstance(rel_path, Path) else rel_path
+    if rel.is_absolute() or ".." in rel.parts:
+        return False
+    proven = git_proves_tree(plugin_root)
+    if proven is None:
+        return False
+    rel_str = rel.as_posix().rstrip("/")
+    while rel_str.startswith("./"):
+        rel_str = rel_str[2:]
+    files, dirs = proven
+    return rel_str not in files and rel_str not in dirs
+
+
 # Task G item 4 (issue #237, owner policy "in no case an user should be able to
 # customize the validation rules"): keys a scanned plugin may still carry in its
 # plugin.json `cpv` block but that CPV no longer honors. Each one present gets a
@@ -3842,6 +3938,7 @@ OBFUSCATION_DECODER_PATTERNS: tuple[re.Pattern[str], ...] = (
     # `"".join(map(chr, ...))`). The chr/bytes-of-int-list shape is the decoder.
     re.compile(r"\bchr\s*\(\s*\w+\s*\)\s+for\s+\w+\s+in\b"),
     re.compile(r"\bmap\s*\(\s*chr\s*,"),
+    # ubs:ignore[py.regex.nested-quantifiers] -- FP: every repeat of the group starts with a literal `,` and the classes `\d`/`\s` are disjoint, so no ambiguous split; measured 0.002 s on a 40k-element list
     re.compile(r"\bbytes\s*\(\s*\[\s*\d+\s*(?:,\s*\d+\s*)+\]\s*\)\s*\.\s*decode\s*\("),
     # marshal/pickle deserialization as a code-payload decoder. `marshal.loads`
     # of a bytes literal followed by exec is a classic compiled-code-object
@@ -6201,11 +6298,16 @@ def _is_path_gitignored_fallback(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
-def get_gitignore_filter(plugin_root: Path):  # noqa: ANN201
+def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False):  # noqa: ANN201
     """Create a GitignoreFilter for the given plugin root.
 
     Returns a GitignoreFilter instance that respects .gitignore patterns.
     All validators should use this instead of hardcoded skip lists.
+
+    ``tracked_safe=True`` (TRDD-AQDK6633) is the opt-in mode for SECURITY
+    scanners: a path git tracks is never reported ignored or pruned, because
+    ``.gitignore`` does not untrack a file and a tracked-but-gitignored payload
+    still ships. Default False keeps the pattern-only behaviour unchanged.
 
     Usage:
         gi = get_gitignore_filter(plugin_root)
@@ -6216,7 +6318,7 @@ def get_gitignore_filter(plugin_root: Path):  # noqa: ANN201
     """
     from gitignore_filter import GitignoreFilter
 
-    return GitignoreFilter(plugin_root)
+    return GitignoreFilter(plugin_root, tracked_safe=tracked_safe)
 
 
 def get_skip_dirs_with_gitignore(root_path: Path, additional_skip: set[str] | None = None) -> set[str]:

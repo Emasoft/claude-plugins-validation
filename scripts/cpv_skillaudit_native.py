@@ -4640,12 +4640,45 @@ def _unshipped_lookup(
     """
     try:
         from cpv_validation_common import (  # noqa: PLC0415
+            git_proves_tree,
             gitignored_unshipped_paths,
             path_is_unshipped,
         )
     except ImportError:
         return None, None
+    # TRDD-AQDK6633 WHY (scan evasion): the gitignored-AND-untracked skip needs a REAL repository (commit + tracked
+    # file). A bare init, staged files with no commit, or an empty commit prove nothing is untracked: skip nothing.
+    if git_proves_tree(plugin_root) is None:
+        return None, path_is_unshipped
     return gitignored_unshipped_paths(plugin_root), path_is_unshipped
+
+
+# TRDD-AQDK6633: package-tree names whose files are skipped only when git does not track them.
+_TRACKED_AWARE_SKIP_DIRS: frozenset[str] = frozenset(
+    {"node_modules", "vendor", ".venv", "venv", "env", ".tox", ".cache"}
+)
+
+
+def _tier1_name_skip_applies(rel_parts: tuple[str, ...], plugin_root: Path) -> bool:
+    """Does the Tier 1 NAME skip drop the path whose root-relative parts are ``rel_parts``?
+
+    WHY (scan evasion): a tracked file ships whatever its folder is called, so a package-tree name
+    (``_TRACKED_AWARE_SKIP_DIRS``) never drops a file git PROVES tracked. VCS and tool-cache names (``__pycache__``,
+    ``.mypy_cache``, ...) stay skipped unconditionally; ``.git`` is skipped only in a real repository, because in
+    a tree git cannot vouch for (no git, no commit, nothing tracked, an archive) it is ordinary shipped content.
+    """
+    hits = {part for part in rel_parts if part in _ALWAYS_SKIP_DIRS}
+    try:
+        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+        proven = git_proves_tree(plugin_root)
+    except Exception:  # noqa: BLE001 - an unreadable git state proves nothing
+        proven = None
+    if proven is None:
+        return bool(hits - {".git"})
+    if hits <= _TRACKED_AWARE_SKIP_DIRS and "/".join(rel_parts) in proven[0]:
+        return False
+    return True
 
 
 def _file_passes_scan_filters(
@@ -4681,8 +4714,9 @@ def _file_passes_scan_filters(
             rel_parts = p.relative_to(plugin_root.resolve()).parts
         except ValueError:
             rel_parts = ()
-    # Tier 1 — VCS/cache/package cruft: skip unconditionally.
-    if any(part in _ALWAYS_SKIP_DIRS for part in rel_parts):
+    # Tier 1 — VCS/cache/package cruft: skipped by NAME, but (TRDD-AQDK6633, scan evasion) never a file git PROVES
+    # tracked under a package-tree name (node_modules/, vendor/ ...), and `.git` itself is skipped only in a real repository.
+    if any(part in _ALWAYS_SKIP_DIRS for part in rel_parts) and _tier1_name_skip_applies(rel_parts, plugin_root):
         return False
     # Tier 2 — conventionally-gitignored dev/output/private dirs: skip by
     # NAME only when git cannot prove shipped-ness (no git → conservative,
@@ -4698,9 +4732,9 @@ def _file_passes_scan_filters(
     # Tool caches regenerated at any depth (__pycache__, node_modules, ...) live in _ALWAYS_SKIP_DIRS (Tier 1).
     # rel_parts[0] only when non-empty: an indexed rel_parts[:1] guard is not narrowed by
     # pyright (it saw tuple[()] and blocked the v5.31.0 publish with a MINOR).
-    first_part = rel_parts[0] if rel_parts else None
-    if unshipped is None and first_part in _SKIP_IF_UNSHIPPED_DIRS:
-        return False
+    # TRDD-AQDK6633 WHY (scan evasion): when git cannot prove shipped-ness (no git, no commit, nothing tracked) the
+    # present tree IS the artifact, so a Tier 2 name (dist/, build/, docs_dev/, reports/ ...) is scanned, not skipped by
+    # name. (The old rule skipped it here; an installed tree with no .git could hide a payload under docs_dev/.)
     # Point 1 (v2.114.0) — scan EVERY text file, not a 14-suffix
     # allowlist. Text → always scanned; binary → scanned by the binary
     # scanner when enabled, else skipped. Closes the arbitrary-extension

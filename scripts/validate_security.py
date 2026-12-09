@@ -361,8 +361,9 @@ def _git_tracked_relpaths(root: Path) -> frozenset[str]:
 
 
 def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
-    """Return True iff an external scanner's finding path is excluded by the
-    plugin's own ``.gitignore`` (issue #67).
+    """Return True iff an external scanner's finding path is provably NOT shipped
+    (issue #67): git proves the tree, the path is untracked, and it either matches
+    the plugin's own ``.gitignore`` or sits under a vendored folder name.
 
     External scanners (trufflehog / cc-audit / tirith / semgrep / Cisco) run as
     subprocesses over the WHOLE plugin tree and cannot use CPV's
@@ -388,9 +389,11 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     ``validate_plugin.check_tracked_gitignored_files`` (which independently fails
     any plugin that tracks a gitignored file) as the only line of defence.
 
-    The tracked lookup FAILS OPEN toward today's behaviour: outside a git repo,
-    or on any git error, the tracked set is empty and the pattern verdict stands
-    unchanged — so a non-git tree keeps the issue-#67 noise suppression.
+    Outside a git repository, in a repository with no commit or no tracked file,
+    or under a .git that arrived inside an unpacked pre-install archive (a
+    distrusted root), git cannot prove a path untracked, so the finding is KEPT
+    whatever ``.gitignore`` or a vendored folder name says (owner answers on
+    TRDD-AQDK6633, 2026-11-29). The same holds when the git state cannot be read.
 
     ``file_ref`` may be absolute (cc-audit / tirith / Cisco hand them back) or
     plugin-root-relative; it is normalised against ``gi.root`` (the resolved
@@ -402,9 +405,24 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     rel = _normalize_to_relpath(str(file_ref), gi.root)
     if rel is None:
         return False
-    if rel in _git_tracked_relpaths(gi.root):
+    # TRDD-AQDK6633 WHY (scan evasion): a finding may be dropped only when git PROVES the path is untracked
+    # (a real repository: commit + tracked file). With no git, a repo with no commit or nothing tracked, the
+    # present tree is the artifact, so the finding is kept even if .gitignore matches the path.
+    from cpv_validation_common import VENDORED_DIR_NAMES, git_proves_tree  # noqa: PLC0415
+
+    try:
+        proven = git_proves_tree(gi.root)
+    except Exception:  # noqa: BLE001 - an unreadable git state proves nothing: keep the finding
+        return False
+    if proven is None:
+        return False
+    if rel in proven[0] or rel in proven[1] or rel in _git_tracked_relpaths(gi.root):
         # Tracked ⇒ ships ⇒ never suppressed, whatever .gitignore says.
         return False
+    # WHY: an UNTRACKED path under a vendored name (node_modules/, vendor/, .git ...) is not shipped either;
+    # the tracked case returned above, so the name skip never hides a tracked payload.
+    if any(part in VENDORED_DIR_NAMES for part in PurePath(rel).parts):
+        return True
     try:
         return bool(gi.is_ignored(gi.root / rel))
     except Exception:  # noqa: BLE001 — the gitignore filter must never crash a scan
@@ -2512,7 +2530,7 @@ _JS_REGEX_LITERAL_RE = re.compile(r"/[^/\n]+/[gimsuy]+")  # JS regex literal w/ 
 # discriminator regardless of raw-string shape (FN-unsafe to suppress).
 # Includes the always-shell sinks (run their arg through /bin/sh) plus
 # the generic exec/eval/spawn family. A bare raw-string prefix on one of
-# these lines (e.g. `os.system(r"curl … | sh")`) is real shell-exec, not
+# these lines (e.g. an `os.system` call on `r"curl … | sh"`) is real shell-exec, not
 # a regex body — the old `r"`/`r'` hint silenced exactly this class.
 _EXEC_SINK_MARKERS = (
     # Python always-shell sinks (no shell= kwarg; arg → /bin/sh -c).
@@ -3122,8 +3140,7 @@ def _is_bash_boolean_chain(line: str, match_start: int) -> bool:
     Detection: the `$VAR` match is followed (after at most one
     whitespace token) by `&&`, `||`, `;`, `then`, end-of-line, or
     `$VAR` (start of next chain link). The line's overall shape is a
-    boolean chain (contains `&&`, `||`, starts with `if `, or matches
-    `^$VAR(?:\\s+&&\\s+\\$VAR)+`).
+    boolean chain (starts with `if `/`while `/`elif `, or contains `&&`, `||` or `; then`).
 
     A real attacker pattern `$USER_INPUT --do-stuff` has ARGUMENTS
     after `$USER_INPUT` — not an `&&`/`||`/`;`/`then` token.
@@ -3230,7 +3247,10 @@ _SHELL_PATTERN_HINTS_RE = re.compile(
     # is NOT in the flag set because it disables regex; same for plain
     # `grep <pattern> <file>` which uses BRE but doesn't carry the
     # explicit regex-flag signal we want to anchor on.
-    r"(?:^|[\s|;&\$\(])(?:e?grep)\s+(?:-[A-Za-z]*[EePG][A-Za-z]*\s+)+"
+    # The flag run is `-` + a letters-only token holding an E/e/P/G: a lookahead plus
+    # `[A-Za-z]+`, NOT `[A-Za-z]*[EePG][A-Za-z]*`, whose two adjacent open-ended
+    # classes backtracked quadratically on a long `-EEEE...` token (5.9 s at 20k chars).
+    r"(?:^|[\s|;&\$\(])(?:e?grep)\s+(?:-(?=[A-Za-z]*[EePG])[A-Za-z]+\s+)+"
     # Bare `egrep` is regex by definition.
     r"|(?:^|[\s|;&\$\(])egrep\s+['\"]"
     # `grep <flags> '<quoted-pattern-with-regex-metachar>'` — when the
@@ -3397,8 +3417,16 @@ def _rc93_is_markdown_table_row(line: str) -> bool:
     inner = inner.strip("\"'`").strip()
     if inner.startswith("|") and inner.endswith("|") and inner.count("|") >= 2:
         return True
-    if re.match(r"^\s*\|\s*[-:]+\s*(?:\|\s*[-:]+\s*)+\|?\s*$", line):
-        return True
+    # Markdown separator row (`| --- | :-: |`): >= 2 cells made only of `-`/`:`,
+    # split on `|` — the former one-regex form backtracked quadratically on a long
+    # whitespace tail (about 1 s at 20k spaces, measured).
+    sep_cells = line.strip()
+    if sep_cells.startswith("|"):
+        cells = sep_cells[1:].split("|")
+        if cells[-1] == "":  # optional trailing pipe
+            cells.pop()
+        if len(cells) >= 2 and all(c.strip() and not c.strip().strip("-:") for c in cells):
+            return True
     return False
 
 
@@ -4439,7 +4467,7 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     # (`is_python_file and ('"' in stripped or "'" in stripped)`)
                     # skipped the ENTIRE pipe-to-shell check for any Python
                     # line that merely CONTAINED a quote anywhere — so a bare
-                    # `… | bash` on a line like `os.system("ok") ; foo URL | bash`
+                    # `… | bash` on a line like an `os.system` call on "ok" followed by `; foo URL | bash`
                     # (where the `| bash` is NOT inside any string) was silently
                     # suppressed. The span-precise helper below correctly only
                     # suppresses when the match itself lies inside a quoted span,
@@ -6425,7 +6453,8 @@ def check_permission_escalation(plugin_path: Path, report: ValidationReport) -> 
 def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
     """Check for presence of dangerous files in the plugin. Returns count found."""
     issues_found = 0
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6441,7 +6470,8 @@ def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
 def check_script_permissions(plugin_path: Path, report: ValidationReport) -> int:
     """Check script files for proper permissions. Returns count of issues found."""
     issues_found = 0
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6737,7 +6767,8 @@ def _collect_files_for_scan(plugin_path: Path) -> list[Path]:
     them. Centralising the walk lets us pre-count the file set for the
     parallel-vs-serial threshold decision.
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     files: list[Path] = []
     for root, _dirs, filenames in gi.walk(plugin_path):
         for filename in filenames:
@@ -7104,7 +7135,8 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
     """
     stats = {"files_scanned": 0, "files_skipped": 0, "secret_issues": 0}
 
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     # Deduplicate — glob patterns can overlap with literal filenames
     # (e.g. ".idea/*.xml" matches ".idea/workspace.xml").
     seen: set[Path] = set()
@@ -7219,6 +7251,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     try:
         # Auto-generate .cc-audit.yaml if not present (cc-audit requires it)
         if not config_file.exists():
+            # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is the fixed `launcher` ("cc-audit" or "npx --yes @cc-audit/cc-audit"), args are literals ["init", "."], plugin_path only reaches cwd=
             subprocess.run(
                 launcher + ["init", "."],
                 cwd=cc_cwd,
@@ -7228,6 +7261,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             )
             created_config = config_file.exists()
 
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is the fixed `launcher` ("cc-audit" or "npx --yes @cc-audit/cc-audit"), plugin_path only reaches cwd=
         result = subprocess.run(
             launcher
             + [
@@ -7435,7 +7469,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             # fired on is a detector body, not real-world payload. Same logic
             # as our internal gitleaks/trufflehog/credential-harvest skip.
             # FN-safe (RT1/G4): the predicate hard-refuses to suppress a line
-            # that ALSO carries an execution sink (`os.system(r"…")`,
+            # that ALSO carries an execution sink (an `os.system` call on `r"…"`,
             # `subprocess.run(r"…", shell=True)`, `eval`, bare `compile()`,
             # `child_process.exec`), so a raw-string prefix can no longer
             # silence an attacker-controllable shell/code-exec line.
@@ -7608,6 +7642,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
     else:
         probe_cmd = prefix + ["--version"]
     try:
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; probe_cmd is fixed literals (`docker run ... --version`) or prefix + ["--version"] from _resolve_tirith_runner()
         probe = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=_TIRITH_PROBE_TIMEOUT, check=False)
         probe_output = (probe.stdout or "") + "\n" + (probe.stderr or "")
         if _TIRITH_VERSION_RE.search(probe_output):
@@ -7652,6 +7687,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         cmd = prefix + ["scan", str(plugin_path), "--format", "json", "--ci"]
 
     try:
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is `docker` or the `prefix` literal from _resolve_tirith_runner(), plugin_path is a data argument only
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
     except subprocess.TimeoutExpired:
         report.warning(f"tirith ({mode}) timed out after 180s — scan aborted")
@@ -7992,7 +8028,8 @@ def _iter_scannable_files(plugin_path: Path):
     already validates these files; the security scanner re-emitting on
     them is duplicate noise.
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
             file_path = Path(root) / filename
@@ -8433,10 +8470,12 @@ def check_phase1_mcp_rules(plugin_path: Path, report: ValidationReport) -> int:
     # `/private` symlink prefix). Compute the relative path against
     # `gi.root`, NOT `plugin_path` — using `plugin_path` here would raise
     # ValueError on every file and silently skip the whole scan.
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for mcp_path in gi.rglob(".mcp.json"):
         rel_path = str(mcp_path.relative_to(gi.root))
-        if _is_vendored_dep_path(rel_path):
+        # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
+        if _vendored_name_skip(rel_path, gi.root):
             continue
         try:
             data = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -8708,19 +8747,28 @@ _VENDORED_DEP_DIR_PARTS = frozenset(
 )
 
 
-def _is_vendored_dep_path(file_path: str) -> bool:
+# TRDD-AQDK6633 WHY (scan evasion): when git proves nothing (no git, no commit, nothing tracked) the present tree is the
+# artifact, so these build-output names and `.git` are scanned instead of exempted; package caches stay exempt.
+_UNPROVEN_SCANNED_DIR_PARTS = frozenset({"dist", "build", ".git"})
+
+
+def _is_vendored_dep_path(file_path: str, skip_parts: frozenset[str] = frozenset()) -> bool:
     """True if any directory segment matches a vendored / cache / build dir.
 
     Used by the external-scanner post-filters (trufflehog, gitleaks,
     semgrep, cc-audit) so a transitive dep's bundled README that
     matches a credential-detector pattern doesn't surface as a
     plugin-author finding. Only top-level segment match — substring
-    matches like `node_modules-helper.py` stay scanned.
+    matches like `node_modules-helper.py` stay scanned. ``skip_parts`` names are not tested.
     """
     if not file_path:
         return False
     normalized = file_path.replace("\\", "/").lower()
-    return any(f"/{part}/" in normalized or normalized.startswith(f"{part}/") for part in _VENDORED_DEP_DIR_PARTS)
+    return any(
+        f"/{part}/" in normalized or normalized.startswith(f"{part}/")
+        for part in _VENDORED_DEP_DIR_PARTS
+        if part not in skip_parts
+    )
 
 
 def _plugin_relpath(file_ref: str, roots: tuple[Path, ...]) -> str | None:
@@ -8780,6 +8828,23 @@ class PathJudge:
         """Plugin-relative POSIX form of ``file_ref``, or None when it cannot be placed inside the plugin."""
         return _plugin_relpath(file_ref, self.roots)
 
+    def tracked_state(self, rel: str) -> bool | None:
+        """True/False = git PROVES the plugin-relative ``rel`` is tracked/untracked; None = nothing proven.
+
+        TRDD-AQDK6633: proof needs a real repository (commit + tracked file, ``git_proves_tree``). No git, no
+        commit, nothing tracked, an unplaceable root or any error proves nothing, so the answer is None.
+        """
+        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+        for root in self.roots:
+            try:
+                proven = git_proves_tree(root)
+            except Exception:  # noqa: BLE001 - an unreadable git state proves nothing
+                return None
+            if proven is not None:
+                return rel in proven[0] or rel in proven[1]
+        return None
+
     def exempt(self, file_ref: str, *, include_tests: bool = True) -> bool:
         """True iff the plugin-relative path is vendored or dev-scratch — or, by default, a test file.
 
@@ -8796,7 +8861,14 @@ class PathJudge:
         if rel is None:
             return False
         if _is_vendored_dep_path(rel) or _is_dev_scratch_path(rel):
-            return True
+            # TRDD-AQDK6633 WHY (scan evasion): a NAME exemption (node_modules/, vendor/, docs_dev/ ...) never drops a
+            # file git tracks: a tracked file ships whatever its folder is called, so it stays in the findings.
+            state = self.tracked_state(rel)
+            if state is not None:
+                return not state
+            # WHY: with nothing proven (no git, no commit, nothing tracked) the present tree is the artifact, so the
+            # build-output, dev-scratch and `.git` names are scanned; only the package-cache names stay exempt.
+            return _is_vendored_dep_path(rel, _UNPROVEN_SCANNED_DIR_PARTS)
         return include_tests and _is_test_file_path(rel)
 
     def is_fp_corpus(self, file_ref: str, content: str) -> bool:
@@ -8818,6 +8890,20 @@ def make_path_judge(plugin_root: Path | None) -> PathJudge:
     return PathJudge(roots=roots)
 
 
+def _vendored_name_skip(rel: str, plugin_root: Path) -> bool:
+    """True iff a vendored-dir NAME skip applies to the plugin-relative ``rel`` (TRDD-AQDK6633).
+
+    WHY (scan evasion): a tracked file ships whatever its folder is called, so a name skip never drops it
+    (git PROVES tracked => False). Proven untracked => the lexical name verdict. Nothing proven (no git, no commit,
+    nothing tracked) => the present tree is the artifact: build-output names and `.git` are scanned, only the
+    package-cache names stay skipped.
+    """
+    if not _is_vendored_dep_path(rel):
+        return False
+    state = make_path_judge(plugin_root).tracked_state(rel)
+    if state is not None:
+        return not state
+    return _is_vendored_dep_path(rel, _UNPROVEN_SCANNED_DIR_PARTS)
 
 
 def _rc76_is_source_code_file(rel_path: str) -> bool:
@@ -9485,10 +9571,12 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     # unresolved `plugin_path`). Compute relatives against `gi.root`, NOT
     # `plugin_path`, or every `relative_to` raises ValueError and the
     # whole RC-30/RC-33 scan silently skips.
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for manifest_path in list(gi.rglob("package.json")) + list(gi.rglob("requirements*.txt")):
         rel_parts = manifest_path.relative_to(gi.root).parts
-        if any(part in _VENDORED_DEP_DIR_PARTS for part in rel_parts):
+        # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
+        if _vendored_name_skip("/".join(rel_parts), gi.root):
             continue
         try:
             text = manifest_path.read_text(encoding="utf-8", errors="ignore")
@@ -10182,13 +10270,35 @@ def _trufflehog_exclude_args(plugin_path: Path, gi: object) -> list[str]:
     config is not — the failure must never remove coverage.
     """
     try:
-        from cpv_validation_common import gitignored_unshipped_paths  # noqa: PLC0415
+        from cpv_validation_common import git_proves_tree, gitignored_unshipped_paths  # noqa: PLC0415
 
+        # TRDD-AQDK6633 WHY (scan evasion): excludes come only from a REAL repository (commit + tracked file). With no
+        # git, a repo with no commit or nothing tracked, nothing is proven untracked and the present tree is the
+        # artifact, so trufflehog walks everything (a `.git` folder included).
+        if git_proves_tree(plugin_path) is None:
+            return []
         unshipped = gitignored_unshipped_paths(plugin_path)
     except Exception:  # noqa: BLE001 - any failure falls back to a full scan
         return []
-    if not unshipped:
+    # TRDD-AQDK6633 WHY: an EMPTY unshipped set must not skip the always-excluded `.git` and cache entries below,
+    # which are never shipped content of a real repository (None = git cannot enumerate: full scan).
+    if unshipped is None:
         return []
+    # TRDD-AQDK6633 WHY: an UNTRACKED, not-ignored path under a vendored name (node_modules/, vendor/ ...) is not
+    # shipped either, so it is excluded like the gitignored set; a TRACKED vendored file is never in this list.
+    try:
+        from cpv_validation_common import VENDORED_DIR_NAMES, _git_run  # noqa: PLC0415
+
+        others = _git_run(str(plugin_path), "ls-files", "--others", "--exclude-standard", "--directory", timeout=30)
+        if others is not None and others.returncode == 0:
+            extra = {
+                line.rstrip("/")
+                for line in others.stdout.decode("utf-8", "surrogateescape").splitlines()
+                if line.strip() and any(part in VENDORED_DIR_NAMES for part in line.rstrip("/").split("/"))
+            }
+            unshipped = set(unshipped) | extra
+    except Exception:  # noqa: BLE001 - a failure here only means fewer excludes (a full scan), never fewer findings
+        pass
     try:
         import re as _re  # noqa: PLC0415
         import tempfile as _tf  # noqa: PLC0415
@@ -11929,11 +12039,17 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
         if completed.returncode != 0:
             raise RuntimeError(f"gh api failed for {owner}/{repo}: {completed.stderr.strip()[:200]}")
         # Response is a JSON object with base64-encoded content
-        meta = json.loads(completed.stdout)
+        try:
+            meta = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"gh api answer for {owner}/{repo} is not valid JSON: {exc}") from exc
         import base64 as _b64  # noqa: PLC0415
 
         manifest_text = _b64.b64decode(meta["content"]).decode("utf-8")
-        manifest = json.loads(manifest_text)
+        try:
+            manifest = json.loads(manifest_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"marketplace.json of {owner}/{repo} is not valid JSON: {exc}") from exc
         cache_root = Path.home() / ".claude" / "plugins" / "cache" / repo
         for entry in manifest.get("plugins", []):
             name = entry.get("name") or entry.get("plugin") or "<unnamed>"
@@ -11960,7 +12076,10 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
 
     manifest_path = root / ".claude-plugin" / "marketplace.json"
     if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Marketplace manifest is not valid JSON: {manifest_path}: {exc}") from exc
         for entry in manifest.get("plugins", []):
             name = entry.get("name") or "<unnamed>"
             source = entry.get("source")
