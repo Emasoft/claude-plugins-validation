@@ -6,7 +6,8 @@ one INFO per module listing every literal `$.noun.method(` call, every hook even
 the module registers and every literal host passed to `$.http.fetch`, plus one finding
 for each of three risky shapes (MAJOR unless stated):
 
-- MOD-CAP-ENV-SET-LOADER: `$.env.set` of PATH, PYTHONPATH, NODE_OPTIONS, LD_* or DYLD_*
+- MOD-CAP-ENV-SET-LOADER: `$.env.set` of PATH, PYTHONPATH, NODE_OPTIONS, LD_*, DYLD_*, or one of the exec,
+  MITM and endpoint variables TRDD-G3G5IISL added (_LOADER_ENV_NAMES, _LOADER_ENV_PREFIXES)
   (names compared case-insensitively, because Windows spells PATH as Path);
 - MOD-CAP-GATE-FAILS-OPEN (see check_gate), owner decision 2026-12-07 ("V3: refusing handlers
   (Recommended)", TRDD-T9UFNXS8): MAJOR when a hook on one of Claude Code's 134 native gating events
@@ -25,7 +26,11 @@ for each of three risky shapes (MAJOR unless stated):
   A handler that cannot refuse keeps the older WARNING: an inline tool.call, tool.check or plugin.register
   handler that awaits work and holds no `catch` anywhere (a catch chained as `on(...).catch(h)` counts);
 - MOD-CAP-ASUSER-SUBMIT (WARNING by owner decision 2026-11-28, after the held-out sweep found it in
-  335 of 7418 accepted modules): `$.prompt.submit(..., { asUser: true })`.
+  335 of 7418 accepted modules): `$.prompt.submit(..., { asUser: true })`;
+- MOD-CAP-SHELL-STRING (TRDD-0Q430XTC step 1, see check_shell_string): `$.process.spawn` or `$.process.run`
+  whose argv starts a shell (sh, bash, cmd, pwsh, ...; also after env, sudo or nice) on a command string, or
+  a shell reading its script from `input`; CRITICAL when the string holds `$(` or a backtick or is a template
+  literal, WARNING otherwise (main-agent grades, re-askable). The request itself runs no shell.
 
 Fail-open contract (same as cpv_mod_register_scan): the module is only ever lexed,
 never executed, imported or evaluated. The gate rule alone also lexes the files of the
@@ -86,7 +91,7 @@ from cpv_mod_register_scan import (
     _Undecided,
 )
 
-Severity = Literal["info", "warning", "major"]
+Severity = Literal["info", "warning", "major", "critical"]
 
 RULE_INVENTORY = "MOD-CAP-INVENTORY"
 RULE_ENV_LOADER = "MOD-CAP-ENV-SET-LOADER"
@@ -95,6 +100,7 @@ RULE_ASUSER = "MOD-CAP-ASUSER-SUBMIT"
 RULE_SCAN_INCOMPLETE = "MOD-CAP-SCAN-INCOMPLETE"
 RULE_AUTO_APPROVE = "MOD-CAP-AUTO-APPROVE"
 RULE_ENV_CRED_READ = "MOD-CAP-ENV-SECRET-READ"
+RULE_SHELL_STRING = "MOD-CAP-SHELL-STRING"
 
 # Same 2 MiB bound validate_hook applies before it reads a hooks module.
 MAX_MODULE_BYTES = 2 * 1024 * 1024
@@ -281,6 +287,34 @@ _LOADER_ENV_NAMES = frozenset({
 })
 _LOADER_ENV_PREFIXES = ("LD_", "DYLD_", "GIT_CONFIG_", "ANTHROPIC_", "CLAUDE_CODE_")
 # fmt: on
+# TRDD-0Q430XTC (S3) MOD-CAP-SHELL-STRING. The Claude Code types (ProcessSpawnRequest) say $.process.spawn and
+# $.process.run take argv with "no shell", so `$(...)` in an argv item is literal text unless argv[0] is a
+# shell handed a command string. Programs that start the next argv item as a shell; wrappers that start a
+# later argv item as a program (`env`, `sudo -u x`, `nice -n 5`, `timeout 5`), so the first shell after a
+# wrapper counts. POSIX shell options that take a value (the value is not the script operand).
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "fish", "csh", "tcsh"})
+_CMD_SHELLS = frozenset({"cmd"})
+_PS_SHELLS = frozenset({"powershell", "pwsh"})
+_ALL_SHELLS = _POSIX_SHELLS | _CMD_SHELLS | _PS_SHELLS
+_SHELL_WRAPPERS = frozenset({"env", "busybox", "sudo", "doas", "nice", "nohup", "timeout", "stdbuf", "command", "exec"})
+_POSIX_VALUE_OPTIONS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
+_POSIX_COMMAND_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$|^--command$")
+# PowerShell options that take a value, so the value is not read as a command (lower case, with the usual
+# abbreviations).
+# fmt: off
+_PS_VALUE_OPTIONS = frozenset({
+    "-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-version", "-v", "-inputformat", "-if",
+    "-outputformat", "-of", "-o", "-configurationname", "-workingdirectory", "-wd", "-settingsfile",
+    "-custompipename", "-psconsolefile",
+})
+# fmt: on
+
+
+def _program_base(value: str) -> str:
+    """The program name of an argv item: no folder (either slash), lower case, no .exe."""
+    return value.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+
+
 _BOM = chr(0xFEFF)
 _MEMBER_DOTS = frozenset({".", "?."})
 _MAX_UNDECIDED_LISTED = 10
@@ -688,6 +722,8 @@ class _ModScan:
             self.check_submit(tk.line, args)
         elif name == "$.http.fetch":
             self.check_fetch(tk.line, args)
+        elif name in ("$.process.spawn", "$.process.run"):
+            self.check_shell_string(name, tk.line, args)
 
     def scan_renamed_dollars(self) -> None:
         """TRDD-MA7NYC6X (M1): only the literal `$` was read, so renaming the hook's first parameter (native
@@ -863,6 +899,137 @@ class _ModScan:
             self.sink.powers.add(f"fetches a URL it does not name ($.http.fetch at {self.loc(line)})")
         elif host not in self.hosts:
             self.hosts.append(host)
+
+    def check_shell_string(self, name: str, line: int, args: list[tuple[int, int]]) -> None:
+        """TRDD-0Q430XTC (S3) step 1: MOD-CAP-SHELL-STRING. The request is `{ argv: [...], input? }` and runs no
+        shell (Claude Code types, ProcessSpawnRequest), so only a shell in argv handed a command string, or
+        reading its script from `input`, can run a substitution. CRITICAL when that string holds `$(` or a
+        backtick, or is a template literal (its text is not lexed): the severity the security catalog gives a
+        spawn line today, kept as the card asks. WARNING for any other shell string, literal or not, and when
+        the string is missing. A request or argv item that cannot be read is a note, never silent."""
+        props = self.arg_ranges(args[0][0]) if args and self.is_object_literal(args[0]) else None
+        argv_rng: tuple[int, int] | None = None
+        input_rng: tuple[int, int] | None = None
+        for start, end in props or []:
+            tk = self.t[start]
+            if tk.kind in ("ident", "str") and self.is_p(start + 1, ":"):
+                if tk.value == "argv":
+                    argv_rng = (start + 2, end)
+                elif tk.value == "input":
+                    input_rng = (start + 2, end)
+        items = None
+        if argv_rng is not None and self.is_p(argv_rng[0], "[") and self.match.get(argv_rng[0]) == argv_rng[1] - 1:
+            items = self.arg_ranges(argv_rng[0])
+        single = self.literal(args[0]) if args and items is None else None
+        if single is not None:
+            # A bare string (probe fixture p37 has `$.process.run("ls")`): one word names a program and runs no
+            # shell. Several words: the types document no splitting, so the shell is not ruled out; a first word
+            # that is a shell is graded as a shell string (its text is the command), anything else is a note.
+            words = single.split()
+            if len(words) <= 1:
+                return
+            if _program_base(words[0]) in _ALL_SHELLS:
+                self.shell_string_finding(name, line, words[0], (args[0][0], args[0][1]))
+            else:
+                self.note(
+                    f"`{name}` at {self.loc(line)} takes one string of several words, which the types do not split, "
+                    "so a shell in it was not ruled out"
+                )
+            return
+        if items is None:
+            self.note(
+                f"`{name}` request at {self.loc(line)} has no literal argv array, so a shell in it was not ruled out"
+            )
+            return
+        values = [self.literal(rng) for rng in items]
+        shell_at: int | None = None
+        for k, value in enumerate(values):
+            if value is None:
+                self.note(
+                    f"`{name}` argv item {k} at {self.loc(line)} is not a string literal, so a shell in it was not ruled out"
+                )
+                return
+            if _program_base(value) in _ALL_SHELLS:
+                shell_at = k
+                break
+            if k == 0 and _program_base(value) not in _SHELL_WRAPPERS:
+                return
+        if shell_at is None:
+            return
+        shell = values[shell_at] or ""
+        base = _program_base(shell)
+        command: tuple[int, int] | None = None
+        found_flag = False
+        k = shell_at + 1
+        while k < len(items):
+            value = values[k]
+            if value is None:
+                self.note(
+                    f"`{name}` argv item {k} at {self.loc(line)} is not a string literal, "
+                    f"so a command string after `{shell}` was not ruled out"
+                )
+                return
+            low = value.lower()
+            if base in _POSIX_SHELLS:
+                if _POSIX_COMMAND_FLAG_RE.match(value):
+                    found_flag = True
+                elif value in _POSIX_VALUE_OPTIONS:
+                    k += 1
+                elif not value.startswith(("-", "+")) or value == "--":
+                    return  # a script file operand: the file is not a command string
+            elif base in _CMD_SHELLS:
+                if low in ("/c", "/k", "/r"):
+                    found_flag = True
+                elif not low.startswith("/"):
+                    return
+            else:
+                if len(low) >= 2 and ("-command".startswith(low) or "-encodedcommand".startswith(low) or low == "-ec"):
+                    found_flag = True
+                elif low in _PS_VALUE_OPTIONS:
+                    k += 1
+                elif low.startswith("-f"):
+                    return  # -File: a script file
+                elif not low.startswith("-"):
+                    if base == "powershell":
+                        command = items[k]  # Windows PowerShell 5 reads a bare first argument as -Command
+                    break
+            k += 1
+            if found_flag:
+                command = items[k] if k < len(items) else None
+                break
+        if not found_flag and command is None:
+            if base in _POSIX_SHELLS and input_rng is not None:
+                command = input_rng  # the shell reads its script from standard input
+            else:
+                return
+        self.shell_string_finding(name, line, shell, command)
+
+    def shell_string_finding(self, name: str, line: int, shell: str, command: tuple[int, int] | None) -> None:
+        severity: Severity = "warning"
+        if command is None:
+            why = "the command string is missing"
+        else:
+            toks = self.t[command[0] : command[1]]
+            texts = [tk.value.removeprefix(_ESCAPED_STRING_MARK) for tk in toks if tk.kind == "str"]
+            if any(tk.kind == "tmpl" for tk in toks):
+                severity, why = "critical", "built with a template literal, whose interpolated values reach the shell"
+            elif any("$(" in text or "`" in text for text in texts):
+                severity, why = "critical", "it holds a command substitution"
+            elif len(toks) == 1 and toks[0].kind == "str":
+                why = "a literal with no substitution"
+            else:
+                why = "a value that is not a literal, so what it runs is decided at run time"
+        self.sink.flagged.append(
+            Finding(
+                severity,
+                RULE_SHELL_STRING,
+                f"`{name}` at {self.loc(line)} runs the shell `{shell}` on a command string ({why}): the API itself "
+                "runs no shell (argv, no shell, per the Claude Code types), so this shell is where an injected "
+                "`$(...)`, backtick or interpolated value would execute; pass the program and its arguments as argv "
+                "items instead, or say in the README why a shell is needed (TRDD-0Q430XTC)",
+                line if self.sink is self else None,
+            )
+        )
 
     def on_names(self) -> set[str]:
         """The hook registration function name: `on` plus the first parameter of
