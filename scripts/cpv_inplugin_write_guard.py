@@ -735,6 +735,17 @@ _JS_SHEBANG_RE: Final[re.Pattern[str]] = re.compile(
 # JS line terminators besides LF: each ends a `//` comment, so text after one on
 # the same split line is code. The lexer does not split on them; it stops.
 _JS_EXTRA_LINE_TERMINATORS: Final[tuple[str, ...]] = ("\r", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}")
+# A27: a byte-order mark, named so the source holds no raw invisible character.
+_BOM: Final[str] = "\N{ZERO WIDTH NO-BREAK SPACE}"
+# A27 (review finding 2b): any mix of whitespace and BOMs before `#!` on line 1.
+# Such a line is no shebang at byte 0, for the kernel, node or a shell alike.
+_JUNK_BEFORE_SHEBANG_RE: Final[re.Pattern[str]] = re.compile(r"[\s" + _BOM + r"]+#!")
+# A04: a JSX-tag shape, `<` followed by optional whitespace and then a letter,
+# `_`, `$`, `/` or `>` (`[^\W\d]` is a Unicode letter or `_`). JSX allows that
+# whitespace (review finding 1: `< x>`, `< >`, a tab after `<`), so a comparison
+# `a < b` matches too and fails the file closed: cost accepted, security first.
+# `a < 2` (a digit after the space) stays benign.
+_JSX_TAG_SHAPE_RE: Final[re.Pattern[str]] = re.compile(r"<\s*(?:[^\W\d]|[$/>])")
 
 
 def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
@@ -744,9 +755,17 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
     when ALL hold:
 
     * the file suffix is in ``_JS_LINE_COMMENT_SUFFIXES`` and line 1 is not a
-      non-JS shebang (a shell would run the same line as a command);
-    * after indentation the line is ``//`` followed by whitespace or the end of
-      the line (``//bin/x`` is a command path to a shell);
+      non-JS shebang (a shell would run the same line as a command), nor
+      ``#!`` after any mix of leading whitespace and U+FEFF BOMs (any
+      interpreter: the junk before ``#!`` defeats it);
+    * after ASCII space or tab indentation the line is ``//`` followed by an
+      ASCII space, a tab or the end of the line (``//bin/x`` is a command path
+      to a shell). A non-ASCII space before or after ``//`` is not treated as
+      comment text (stricter);
+    * in a ``.js`` file, no code text holds a JSX-tag shape (``<`` followed by
+      optional whitespace and then a letter, ``_``, ``$``, ``/`` or ``>``), and
+      no code line ends with ``<`` (the name may sit on the next line): Bun
+      parses JSX there, and a ``//`` line inside an element is element text;
     * the lexer is in plain code where the line starts: NOT inside a block
       comment, a template literal (``${ }`` nesting tracked) or a quoted string
       continued by a trailing backslash. There the same text is content (a
@@ -760,10 +779,22 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
     findings stay (fail closed). Otherwise the rest of that line cannot change
     the carried state under either reading and is passed over. A CR, LINE
     SEPARATOR or PARAGRAPH SEPARATOR inside a line (JS line terminators the
-    caller does not split on) stops the lexer the same way.
+    caller does not split on) stops the lexer the same way. In a ``.js`` file a
+    stop drops every skip, earlier lines included.
     """
     if Path(rel_path).suffix.lower() not in _JS_LINE_COMMENT_SUFFIXES:
         return frozenset()
+    # A27: a BOM before `#!` defeats ANY shebang (the kernel returns ENOEXEC, and
+    # node or a shell no longer sees `#!` at byte 0), so the file runs only
+    # through a shell fallback or an explicit interpreter. Skip no line of it,
+    # whatever interpreter the shebang names. Review finding 2b: the same holds
+    # for any mix of whitespace and BOMs before `#!` (space then BOM, BOM then
+    # space, a tab), so all of them fail closed, not only a leading BOM.
+    if lines and not lines[0].startswith("#!") and _JUNK_BEFORE_SHEBANG_RE.match(lines[0]):
+        return frozenset()
+    # A04: Bun parses JSX in `.js` (not in `.mjs` / `.cjs`), where a `//` line
+    # inside an element is TEXT; a JSX-tag shape in code fails the file closed.
+    jsx_file = Path(rel_path).suffix.lower() == ".js"
     start = 0
     if lines and lines[0].startswith("#!"):
         if _JS_SHEBANG_RE.match(lines[0]) is None:
@@ -776,12 +807,24 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
     for idx in range(start, len(lines)):
         line = lines[idx].rstrip("\r")
         if any(t in line for t in _JS_EXTRA_LINE_TERMINATORS):
-            return frozenset(out)  # a second JS line hides here: fail closed
-        body = line.lstrip()
-        if not block and body.startswith("-->"):
+            # A04 finding 4: in `.js` a stop drops every skip, earlier ones too
+            # (a JSX element the lexer missed may hold them as text).
+            return frozenset() if jsx_file else frozenset(out)  # a second JS line hides here: fail closed
+        # A04: index just past the last non-space character, so a `<` that ends
+        # the line (its tag name may sit on the next line) is found in O(1).
+        tail = len(line.rstrip())
+        # The `-->` check keeps the full Unicode strip: narrowing it to ASCII
+        # (as A28 does for `//` below) would widen a skip.
+        if not block and line.lstrip().startswith("-->"):
             return frozenset()  # line-leading HTML-like comment closer: fail closed
+        # A28 (review finding 3): only an ASCII space or tab is indentation. A
+        # line starting with NBSP, U+001C or another non-ASCII space is lexed as
+        # code, never as a `//` comment (stricter).
+        body = line.lstrip(" \t")
         if not modes and not block and not quote and body.startswith("//"):
-            if len(body) == 2 or body[2].isspace():
+            # A28: a non-ASCII space after `//` (NBSP, U+2003, U+3000, U+001C) is
+            # not treated as comment text either (stricter).
+            if len(body) == 2 or body[2] in " \t":
                 out.add(idx)
             continue  # either way the rest of the line is comment text
         i, n = 0, len(line)
@@ -825,10 +868,21 @@ def _js_line_comment_lines(lines: list[str], rel_path: str) -> frozenset[int]:
                 rest = line[i + 1 :]
                 if "<!--" in rest:
                     return frozenset()  # HTML-like comment opener: fail closed
+                if jsx_file and (_JSX_TAG_SHAPE_RE.search(rest) or rest.rstrip().endswith("<")):
+                    # A04: a JSX tag in the passed-over rest, or a `<` ending it
+                    # (the tag name may sit on the next line): fail closed
+                    return frozenset()
                 if "`" in rest or "/*" in rest or rest.endswith("\\") or (modes and ("{" in rest or "}" in rest)):
-                    return frozenset(out)
+                    # A04 finding 4: in `.js` a stop drops every skip, earlier ones too
+                    return frozenset() if jsx_file else frozenset(out)
                 break
             else:
+                if jsx_file and _JSX_TAG_SHAPE_RE.match(line, i):
+                    return frozenset()  # A04: a JSX tag, so a later `//` line may be element text
+                if jsx_file and ch == "<" and i + 1 >= tail:
+                    # A04 (review finding 1): `<` ends the line, so the tag name,
+                    # `/` or `>` may sit on the next line: fail closed
+                    return frozenset()
                 if ch in '\x27"':
                     quote = ch
                 elif ch == "`":

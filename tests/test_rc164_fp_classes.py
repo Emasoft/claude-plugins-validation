@@ -497,3 +497,169 @@ class TestJsLineCommentIsNotAWrite:
     )
     def test_ordinary_comment_without_a_marker_is_still_skipped(self, root: Path, src: str) -> None:
         assert tiers(src, root, "hooks/x.cjs") == []
+
+
+# ════════════════════════════════════════════════════════════════════════
+# G5 holds A27, A28, A04 (lane-b holds section 5): STRICTER only. Each one
+# removes `//` skips and never adds one, so no attack can start to pass.
+# ════════════════════════════════════════════════════════════════════════
+
+_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"  # U+FEFF, named so the source holds no raw BOM
+_LT = "<"  # JSX tags are built from _LT / _GT like every other needle here
+
+
+class TestJsLexerStricterHolds:
+    """A27: whitespace or a BOM before `#!` defeats every shebang (kernel,
+    node, shell), so the file can only run through a shell fallback or an
+    explicit interpreter: no line of it is skipped. A28: a non-ASCII space
+    before or after `//` is not treated as comment text (stricter). A04: Bun
+    parses JSX in `.js`, where a `//` line inside an element is TEXT, so a
+    JSX-tag shape in code (whitespace after `<` allowed) or a lexer stop
+    fails the whole file closed."""
+
+    def test_bom_before_shell_shebang_fails_closed(self, root: Path) -> None:
+        src = _BOM + "#!/bin/sh\n// ; " + _WR + "\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    def test_bom_before_node_shebang_fails_closed(self, root: Path) -> None:
+        src = _BOM + "#!/usr/bin/env node\n// ; " + _WR + "\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        "space",
+        [
+            "\N{NO-BREAK SPACE}",
+            "\N{EM SPACE}",
+            "\N{IDEOGRAPHIC SPACE}",
+            "\N{INFORMATION SEPARATOR FOUR}",
+        ],
+        ids=["U+00A0", "U+2003", "U+3000", "U+001C"],
+    )
+    def test_unicode_space_after_slashes_is_not_a_comment_skip(self, root: Path, space: str) -> None:
+        src = "//" + space + _WR + "\n"
+        assert 1 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        ("src", "target"),
+        [
+            # element text: `<x>` opens an element, the `//` line is text in it
+            ("const e = " + _LT + "x" + _GT + "\n// ; " + _WR + "\n" + _LT + "/x" + _GT + ";\n", 2),
+            # a fragment `<>` alone
+            ("const e = " + _LT + _GT + "\n// ; " + _WR + "\n", 2),
+            # a closing `</` alone, AFTER the `//` line: the whole file fails closed
+            ("// ; " + _WR + "\nconst e = " + _LT + "/x" + _GT + ";\n", 1),
+            # a tag after a lone `/` (division or regex) on the same line
+            ("x = a / 2; e = " + _LT + "x" + _GT + "\n// ; " + _WR + "\n", 2),
+            # JSX names may start with `_` or `$` as well as a letter
+            ("const e = " + _LT + "_x" + _GT + "\n// ; " + _WR + "\n", 2),
+            ("const e = " + _LT + "$x" + _GT + "\n// ; " + _WR + "\n", 2),
+        ],
+    )
+    def test_jsx_tag_shape_in_js_fails_closed(self, root: Path, src: str, target: int) -> None:
+        assert target in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        ("src", "target"),
+        [
+            # A04 finding 1: JSX allows whitespace between `<` and the name,
+            # `/` or `>` (Bun jsx loader), so `< x>` and `< /x>` are tags too
+            ("const e = " + _LT + " x" + _GT + "\n// ; " + _WR + "\n" + _LT + " /x" + _GT + ";\n", 2),
+            # a fragment with a space inside
+            ("const e = " + _LT + " " + _GT + "\n// ; " + _WR + "\n", 2),
+            # a tab after `<`
+            ("const e = " + _LT + "\tx" + _GT + "\n// ; " + _WR + "\n" + _LT + "\t/x" + _GT + ";\n", 2),
+            # `<` ends the line and the name sits on the next one (both tags)
+            ("const e = " + _LT + "\nx" + _GT + "\n// ; " + _WR + "\n" + _LT + "\n/x" + _GT + ";\n", 3),
+            # the same, every `<` in the rest after a lone `/` (division or regex)
+            ("a = b / 2 " + _LT + "\nx" + _GT + "\n// ; " + _WR + "\nc = d / 2 " + _LT + "\n/x" + _GT + ";\n", 3),
+            # comment trivia between `<` and the name: the `/` of `//` or `/*`
+            # after optional whitespace is in the shape class, so both fail closed
+            ("const e = " + _LT + " // c\nx" + _GT + "\n// ; " + _WR + "\n", 3),
+            ("const e = " + _LT + " /* c */ x" + _GT + "\n// ; " + _WR + "\n", 2),
+        ],
+    )
+    def test_jsx_tag_with_whitespace_after_lt_fails_closed(self, root: Path, src: str, target: int) -> None:
+        assert target in _crit_lines(src, root, "hooks/x.js")
+
+    def test_comparison_with_an_identifier_fails_closed_in_js(self, root: Path) -> None:
+        """Cost accepted (security first): `a < b` has the shape of a JSX tag
+        with whitespace after `<`, so a .js file holding it skips no line."""
+        src = "const a = 1;\n// benign comment: " + _WR + "\nif (a " + _LT + " b) {}\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    def test_stop_line_after_a_whitespace_tag_fails_closed(self, root: Path) -> None:
+        """A04 finding 4: a lexer stop (here a lone `/` before a backtick) must
+        not keep the skips gathered before it in a .js file."""
+        head = "const e = " + _LT + " x" + _GT + "\n// ; " + _WR + "\n"
+        src = head + "a/" + _BT + "\n" + _BT + "\n" + _LT + "/x" + _GT + ";\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        ("rel", "expected"),
+        [
+            # .js: Bun parses JSX there, so a stop drops every skip
+            ("hooks/x.js", frozenset()),
+            # .mjs / .cjs / .ts keep the skips gathered before the stop
+            ("hooks/x.mjs", frozenset({0})),
+            ("hooks/x.cjs", frozenset({0})),
+            ("hooks/x.ts", frozenset({0})),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "stop_line",
+        [
+            "a / b + " + _BT,
+            "a / b /* c",
+            "x = 1\N{LINE SEPARATOR}y = 2",
+        ],
+        ids=["slash-backtick", "slash-block", "line-separator"],
+    )
+    def test_early_stop_drops_every_skip_only_in_js(self, rel: str, expected: frozenset[int], stop_line: str) -> None:
+        assert guard._js_line_comment_lines(["// note", stop_line, "// later"], rel) == expected
+
+    @pytest.mark.parametrize(
+        "line1",
+        [
+            " " + _BOM + "#!/bin/sh",
+            _BOM + " #!/bin/sh",
+            "\t#!/usr/bin/env node",
+        ],
+        ids=["space-bom", "bom-space", "tab"],
+    )
+    def test_junk_before_shebang_fails_closed(self, root: Path, line1: str) -> None:
+        """A27 finding 2b: any mix of whitespace and U+FEFF before `#!` means
+        line 1 is not a shebang at byte 0, so no line of the file is skipped."""
+        src = line1 + "\n// ; " + _WR + "\n"
+        assert 2 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize(
+        "src",
+        [
+            "// plain first line\n// " + _WR + "\n",
+            _BOM + "const a = 1;\n// " + _WR + "\n",
+        ],
+        ids=["plain-comment", "bom-without-shebang"],
+    )
+    def test_first_line_without_shebang_keeps_skips(self, root: Path, src: str) -> None:
+        assert tiers(src, root, "hooks/x.js") == []
+
+    @pytest.mark.parametrize(
+        "space",
+        ["\N{NO-BREAK SPACE}", "\N{INFORMATION SEPARATOR FOUR}"],
+        ids=["U+00A0", "U+001C"],
+    )
+    def test_unicode_space_before_slashes_is_not_a_comment_skip(self, root: Path, space: str) -> None:
+        """A28 finding 3: only ASCII space or tab is indentation; a line
+        starting with another space is lexed as code."""
+        src = space + "// ; " + _WR + "\n"
+        assert 1 in _crit_lines(src, root, "hooks/x.js")
+
+    @pytest.mark.parametrize("indent", ["  ", "\t"], ids=["spaces", "tab"])
+    def test_ascii_indentation_before_slashes_still_skips(self, root: Path, indent: str) -> None:
+        assert tiers(indent + "// " + _WR + "\n", root, "hooks/x.js") == []
+
+    def test_plain_js_comment_without_a_jsx_shape_is_still_skipped(self, root: Path) -> None:
+        """Control: the issue 317 FP fix survives in a .js file with no JSX shape
+        (a `<` followed by optional whitespace then a digit is a comparison)."""
+        src = "const a = 1;\n// benign comment: " + _WR + "\nif (a " + _LT + " 2) {}\n"
+        assert tiers(src, root, "hooks/x.js") == []
