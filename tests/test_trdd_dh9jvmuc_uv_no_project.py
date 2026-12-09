@@ -63,13 +63,17 @@ backend-path = ["."]
 
 
 class _Captured(Exception):
-    """Raised by the fake subprocess.run once argv and kwargs are recorded."""
+    """Raised by the fake process runner once argv and kwargs are recorded."""
 
 
 def _capture_run(
     monkeypatch: pytest.MonkeyPatch, root: Path, *, marketplace_only: bool = False
 ) -> tuple[list[str], dict[str, Any]]:
-    """Call the real _run_validate_plugin with subprocess.run faked; return (argv, kwargs)."""
+    """Call the real _run_validate_plugin with its process runner faked; return (argv, kwargs).
+
+    Issue #276: the validator now starts through _run_in_own_process_group (new session,
+    whole group killed on timeout), so that is the seam faked here, not subprocess.run.
+    """
     import cpv_pre_install_scan as scan
 
     seen: dict[str, Any] = {}
@@ -80,7 +84,7 @@ def _capture_run(
         raise _Captured
 
     with monkeypatch.context() as m:
-        m.setattr(scan.subprocess, "run", fake_run)
+        m.setattr(scan, "_run_in_own_process_group", fake_run)
         with pytest.raises(_Captured):
             scan._run_validate_plugin(root, marketplace_only=marketplace_only)
     return seen["argv"], seen["kwargs"]
@@ -163,13 +167,15 @@ def test_relative_root_is_made_absolute(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def _forbid_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make any subprocess.run call fail the test: the fail-closed paths must not start uv."""
+    """Make any process start fail the test: the fail-closed paths must not start uv."""
     import cpv_pre_install_scan as scan
 
     def boom(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("subprocess.run must not be called on a fail-closed path")
+        raise AssertionError("no process may be started on a fail-closed path")
 
     monkeypatch.setattr(scan.subprocess, "run", boom)
+    monkeypatch.setattr(scan.subprocess, "Popen", boom)
+    monkeypatch.setattr(scan, "_run_in_own_process_group", boom)
 
 
 def test_fail_closed_when_tempdir_and_home_are_inside_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

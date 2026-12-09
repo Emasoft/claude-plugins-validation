@@ -73,3 +73,41 @@ def test_vendored_windows_file_does_not_count(tmp_path: Path) -> None:
 
 def test_wired_into_main() -> None:
     assert "check_windows_ci_coverage" in inspect.getsource(vp.main)
+
+
+# RC-WINDOWS-CI-002: a Windows CI job exists, but CPV never reads run results, so a CPV pass
+# must say Windows is not verified by CPV itself (the #282 release had a failing Windows job).
+INFO_RULE = "[RC-WINDOWS-CI-002]"
+
+
+def _info_rows(root: Path) -> list[tuple[str, str]]:
+    report = ValidationReport()
+    vp.check_windows_ci_coverage(root, report)
+    return [(str(r.level), r.message) for r in report.results if INFO_RULE in r.message]
+
+
+def test_windows_job_without_windows_files_gets_the_limitation_info(tmp_path: Path) -> None:
+    """The #282 shape: a TypeScript plugin, no .ps1/.cmd, a windows-latest matrix job."""
+    rows = _info_rows(_plugin(tmp_path, {"src/a.ts": "export {}\n"}, MATRIX))
+    assert len(rows) == 1
+    assert rows[0][0].endswith("INFO")
+    assert ".github/workflows/ci.yml" in rows[0][1]
+    assert "does not read CI run results" in rows[0][1]
+
+
+def test_windows_job_with_windows_files_gets_info_not_warning(tmp_path: Path) -> None:
+    root = _plugin(tmp_path, {"hooks/run.cmd": "@echo off\n"}, MATRIX)
+    assert len(_info_rows(root)) == 1
+    assert _rows(root) == []
+
+
+def test_no_windows_job_gets_no_limitation_info(tmp_path: Path) -> None:
+    assert _info_rows(_plugin(tmp_path, {"scripts/install.ps1": "Write-Host hi\n"}, UBUNTU)) == []
+    other = tmp_path / "b"
+    other.mkdir()
+    assert _info_rows(_plugin(other, {"src/a.ts": "export {}\n"}, None)) == []
+
+
+def test_commented_windows_runner_gets_no_limitation_info(tmp_path: Path) -> None:
+    wf = "jobs:\n  test:\n    # runs-on: windows-latest\n    runs-on: ubuntu-latest\n"
+    assert _info_rows(_plugin(tmp_path, {"src/a.ts": "export {}\n"}, wf)) == []

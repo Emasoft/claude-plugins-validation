@@ -127,9 +127,10 @@ class TestPreInstallScanParseHardening:
         )
 
     def _invoke(self, fake_stdout: str, fake_stderr: str = "") -> tuple[int, dict[str, Any]]:
+        # Issue #276: the validator starts through _run_in_own_process_group, so that is the seam.
         with mock.patch.object(
-            cpv_pre_install_scan.subprocess,
-            "run",
+            cpv_pre_install_scan,
+            "_run_in_own_process_group",
             return_value=self._fake_completed(fake_stdout, fake_stderr),
         ):
             return cpv_pre_install_scan._run_validate_plugin(Path("/tmp/fake-plugin"))

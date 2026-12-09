@@ -55,11 +55,13 @@ Per CPV's pipeline convention.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import posixpath
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -517,6 +519,103 @@ def _python_environment_inside(root: Path) -> bool:
         return True
 
 
+# Issue #276 (same defect class, one level up): `subprocess.run(timeout=...)` kills only its
+# DIRECT child. Here that child is `uv`; the python it starts (remote_validation.py, then
+# validate_plugin, which starts the external scanners) kept running, reparented to PID 1,
+# after this scan had timed out. The child is therefore started as the leader of a new
+# session / process group, and on timeout or on ANY exception while waiting (KeyboardInterrupt
+# included) the WHOLE group is killed and the direct child reaped. A new session also detaches
+# the child from the caller's group, so on POSIX it starts under cpv_orphan_guard.py (as the
+# Cisco scanner does in cpv_skill_scanner.py): the guard holds the read end of a pipe whose
+# write end only this process holds, and when this process dies for ANY reason (SIGKILL and
+# SIGTERM included) the guard reads EOF and kills the group. The scanner, which leaves the
+# group on purpose, is covered by its own guard, which fires when validate_plugin dies.
+_VALIDATE_TIMEOUT_S = 600
+# After the group kill, how long to keep draining the pipes before giving up on a process that
+# left the group and still holds a pipe end (the direct child is dead by then either way).
+_REAP_AFTER_KILL_S = 10
+_ORPHAN_GUARD = SCRIPTS_DIR / "cpv_orphan_guard.py"
+_UNGUARDED_NOTICE = (
+    "cpv_pre_install_scan: orphan guard missing; the validator runs without protection against a killed scan"
+)
+
+
+def _kill_process_group(proc: subprocess.Popen[str]) -> None:
+    """Kill ``proc`` and every descendant still in its process group. Never raises."""
+    try:
+        if sys.platform == "win32":
+            # taskkill /T first, while the tree is intact; proc.kill() first would orphan it.
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
+            proc.kill()
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def _run_in_own_process_group(cmd: list[str], *, timeout: float, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Run ``cmd`` like ``subprocess.run(capture_output=True, text=True)``, killing its whole group on timeout.
+
+    Raises ``subprocess.TimeoutExpired`` (as ``subprocess.run`` does) only after the process
+    group is killed and the direct child reaped, so no validator process outlives the call.
+    On POSIX the group also dies when this process dies (cpv_orphan_guard.py).
+    """
+    write_fd: int | None = None
+    if sys.platform == "win32":
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=cwd,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    elif _ORPHAN_GUARD.is_file():
+        # The guard runs only an absolute path to an existing executable, so resolve it here; a
+        # missing binary still raises FileNotFoundError as a plain Popen would.
+        resolved = shutil.which(cmd[0])
+        if resolved is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), cmd[0])
+        read_fd, write_fd = os.pipe()  # os.pipe fds are close-on-exec: only the guard gets read_fd
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(_ORPHAN_GUARD), str(read_fd), "--", os.path.abspath(resolved), *cmd[1:]],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=cwd,
+                start_new_session=True,
+                pass_fds=(read_fd,),
+            )
+        except BaseException:
+            os.close(write_fd)
+            raise
+        finally:
+            os.close(read_fd)
+    else:
+        # Broken install (guard file missing): still run, with the timeout group kill, and say on
+        # stderr that the protection against a killed scan process is lost.
+        print(_UNGUARDED_NOTICE, file=sys.stderr)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd, start_new_session=True
+        )
+    try:
+        with proc:  # __exit__ closes the pipes and reaps the direct child
+            try:
+                stdout, stderr = proc.communicate(timeout=timeout)
+            except BaseException:
+                _kill_process_group(proc)
+                try:
+                    proc.communicate(timeout=_REAP_AFTER_KILL_S)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise
+    finally:
+        if write_fd is not None:
+            os.close(write_fd)  # a guard still running then kills its group
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
 def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple[int, dict[str, Any]]:
     # WHY (#230): a bare `uv run python validate_plugin.py` builds its venv from
     # whatever pyproject.toml `uv` discovers by walking UP from the current working
@@ -613,7 +712,15 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     ]
     if marketplace_only:
         cmd.append("--marketplace-only")
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False, cwd=uv_cwd)
+    try:
+        result = _run_in_own_process_group(cmd, timeout=_VALIDATE_TIMEOUT_S, cwd=uv_cwd)
+    except subprocess.TimeoutExpired:
+        # Issue #276: a timeout is never a verdict. The validator did not finish and its whole
+        # process group was killed; report the documented internal-error exit, never CLEAN.
+        return 2, {
+            "error": f"validate_plugin did not finish within {_VALIDATE_TIMEOUT_S} s; its process group was killed",
+            "raw_stderr": "",
+        }
 
     # validate_plugin.py has early-exit error paths (path-not-found, "this is a
     # marketplace not a plugin", SKILL.md-at-root, etc.) that print to stderr

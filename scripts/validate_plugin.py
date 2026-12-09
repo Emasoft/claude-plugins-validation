@@ -8908,14 +8908,37 @@ _WINDOWS_TARGET_WALK_CAP = 50_000
 
 
 def check_windows_ci_coverage(plugin_root: Path, report: ValidationReport) -> None:
-    """Advisory WARNING (NON-BLOCKING): a Windows-targeting plugin with no Windows CI runner (issue #282).
+    """Windows CI advisories (NON-BLOCKING, issue #282).
 
-    Windows targeting is read from shipped files only (.ps1/.psm1/.cmd/.bat/.exe,
-    vendored and VCS trees skipped). WARNING never changes the verdict or a --strict
-    outcome; it states a gap in what CI verifies, it does not claim the plugin is
-    broken on Windows. The walk stops after _WINDOWS_TARGET_WALK_CAP files (a miss
-    then only withholds this advisory).
+    INFO [RC-WINDOWS-CI-002] when a GitHub workflow runs on a Windows runner: CPV is a
+    static check and never reads CI run results, so a CPV pass must not read as "Windows
+    verified" (the #282 release passed CPV while its Windows job failed). Otherwise
+    WARNING [RC-WINDOWS-CI-001] when the plugin targets Windows and no workflow runs on a
+    Windows runner. Windows targeting is read from shipped files only
+    (.ps1/.psm1/.cmd/.bat/.exe, vendored and VCS trees skipped). Neither row changes the
+    verdict or a --strict outcome; they state a gap in what is verified, they do not claim
+    the plugin is broken on Windows. The walk stops after _WINDOWS_TARGET_WALK_CAP files (a
+    miss then only withholds the WARNING).
     """
+    windows_workflows: list[str] = []
+    workflows_dir = plugin_root / ".github" / "workflows"
+    if workflows_dir.is_dir():
+        for wf in sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]):
+            try:
+                text = wf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if _WINDOWS_RUNNER_RE.search(text):
+                windows_workflows.append(wf.relative_to(plugin_root).as_posix())
+    if windows_workflows:
+        listed = ", ".join(windows_workflows[:3])
+        report.info(
+            f"[RC-WINDOWS-CI-002] Windows CI job(s) in {listed}: CPV validates the "
+            "plugin statically and does not read CI run results, so this result does not show that the "
+            "Windows job passed. Check its latest run (gh run list --workflow <file>) before calling "
+            "Windows verified."
+        )
+        return
     evidence: list[str] = []
     seen = 0
     for dirpath, dirnames, filenames in os.walk(plugin_root):
@@ -8928,15 +8951,6 @@ def check_windows_ci_coverage(plugin_root: Path, report: ValidationReport) -> No
             break
     if not evidence:
         return
-    workflows_dir = plugin_root / ".github" / "workflows"
-    if workflows_dir.is_dir():
-        for wf in sorted([*workflows_dir.glob("*.yml"), *workflows_dir.glob("*.yaml")]):
-            try:
-                text = wf.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            if _WINDOWS_RUNNER_RE.search(text):
-                return
     shown = ", ".join(sorted(evidence)[:3])
     report.warning(
         f"[RC-WINDOWS-CI-001] Plugin targets Windows (ships {shown}) but no "
