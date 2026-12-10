@@ -2060,6 +2060,10 @@ def _git_tracked_sets(root_str: str, _index_stamp: tuple[int, int]) -> tuple[fro
 
 def _git_tracked_index(plugin_root: Path) -> tuple[frozenset[str], frozenset[str]] | None:
     """Tracked (files, dirs) for ``plugin_root``; None when it is not a usable work tree."""
+    # TRDD-AQDK6633 WHY (scan evasion): callers skip what this set does NOT list, so the attacker-written index of
+    # an unpacked archive must list nothing at all: None = skip nothing.
+    if git_is_distrusted(plugin_root):
+        return None
     root_str = str(plugin_root.resolve())
     index = _git_index_path(root_str)
     if index is None:
@@ -2111,6 +2115,21 @@ def distrust_git_in(root: Path) -> None:
 
 def _git_is_distrusted(root_str: str) -> bool:
     return any(root_str == d or root_str.startswith(d + os.sep) for d in _DISTRUSTED_GIT_ROOTS)
+
+
+def git_is_distrusted(root: Path) -> bool:
+    """True iff ``distrust_git_in`` marked ``root`` or a folder above it (in this process)."""
+    return _git_is_distrusted(str(root.resolve()))
+
+
+def distrusted_git_roots() -> tuple[str, ...]:
+    """Every marked root, to hand to a spawned worker: a new interpreter starts with an empty set."""
+    return tuple(sorted(_DISTRUSTED_GIT_ROOTS))
+
+
+def restore_distrusted_git_roots(roots: tuple[str, ...]) -> None:
+    """Worker-side half of ``distrusted_git_roots``. Only ever adds marks, so it can only tighten a scan."""
+    _DISTRUSTED_GIT_ROOTS.update(roots)
 
 
 def _git_proven_index_path(root_str: str) -> Path | None:
@@ -2283,6 +2302,9 @@ def _is_vendored_root_dir(dirname: str, plugin_root: Path) -> bool:
     """
     if dirname in VENDORED_DIR_NAMES:
         return True
+    # TRDD-AQDK6633: a gitlink in an unpacked archive index is forged at will, so it exempts nothing.
+    if git_is_distrusted(plugin_root):
+        return False
     root_str = str(plugin_root)
     if _git_index_path(root_str) is None:
         return False
@@ -6143,6 +6165,11 @@ def gitignored_unshipped_paths(plugin_root: Path) -> set[str] | None:
     to a single entry (a dir that still contains a tracked file is NOT collapsed,
     so a force-added tracked file under an ignored dir stays scannable).
     """
+    # TRDD-AQDK6633 WHY (scan evasion): a .git inside an unpacked archive is attacker-written, so it is not read:
+    # an EMPTY set, skip nothing. Not None: that means "no git", on which a caller (the preflight lint list)
+    # falls back to skips by folder name.
+    if git_is_distrusted(plugin_root):
+        return set()
     try:
         result = _git_run(
             str(plugin_root), "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", timeout=30

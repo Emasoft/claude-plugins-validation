@@ -80,8 +80,10 @@ from cpv_validation_common import (
     _git_run,
     _is_vendored_root_dir,
     check_remote_execution_guard,
+    distrust_git_in,
     emit_phase_done,
     emit_phase_start,
+    git_is_distrusted,
     gitignored_unshipped_paths,
     is_untracked_in_git,
     load_cpv_config,
@@ -6137,8 +6139,8 @@ def print_results(report: ValidationReport, verbose: bool = False, strict: bool 
         _print_fixer_recommendation(report, None)
 
 
-def print_json(report: ValidationReport) -> None:
-    """Print validation results as JSON."""
+def print_json(report: ValidationReport, *, git_distrusted: bool = False) -> None:
+    """Print validation results as JSON. ``git_distrusted`` adds that key (TRDD-AQDK6633 confirmation)."""
     output = {
         "exit_code": report.exit_code,
         "counts": {
@@ -6186,6 +6188,8 @@ def print_json(report: ValidationReport) -> None:
         "devitalize_recommended": "A" in _gate_buckets,
         "leaks_preventer_recommended": bool(_gate_buckets & {"B", "C"}),
     }
+    if git_distrusted:
+        output["git_distrusted"] = True
     print(json.dumps(output, indent=2))
 
 
@@ -10902,6 +10906,13 @@ def main() -> int:
         action="store_true",
         help="Skip plugin.json requirement (for strict=false marketplace distribution)",
     )
+    # TRDD-AQDK6633: set by the pre-install scan for an unpacked archive. A flag, not an environment variable:
+    # a dropped variable fails open silently, an unknown flag fails the scan. It can only ADD scanning.
+    parser.add_argument(
+        "--distrust-git",
+        action="store_true",
+        help="Do not believe any .git in the scanned tree (it came inside an archive): scan every file",
+    )
     parser.add_argument(
         "--skip-platform-checks",
         nargs="*",
@@ -10949,6 +10960,9 @@ def main() -> int:
     else:
         plugin_root = Path(__file__).resolve().parent.parent
 
+    # Before any file is looked at (and before plugin_root may narrow to a version subfolder, which stays covered).
+    if args.distrust_git:
+        distrust_git_in(plugin_root)
     if not plugin_root.is_dir():
         # Typo-tolerant hint: scan the parent for similarly-named folders
         # that DO exist, so a mistyped path gets a "did you mean" suggestion.
@@ -11329,7 +11343,8 @@ def main() -> int:
 
     # Output
     if args.json:
-        print_json(report)
+        # The confirmation reports the real state of this process, not the flag; the pre-install scan requires it.
+        print_json(report, git_distrusted=git_is_distrusted(plugin_root))
     else:
         if args.report:
             save_report_and_print_summary(

@@ -736,6 +736,12 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     ]
     if marketplace_only:
         cmd.append("--marketplace-only")
+    # TRDD-AQDK6633: the distrust mark set at extraction lives in THIS process only; the validator is a new one.
+    from cpv_validation_common import git_is_distrusted
+
+    distrusted = git_is_distrusted(root)
+    if distrusted:
+        cmd.append("--distrust-git")
     try:
         result = _run_in_own_process_group(cmd, timeout=_VALIDATE_TIMEOUT_S, cwd=uv_cwd)
     except subprocess.TimeoutExpired:
@@ -829,6 +835,13 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     ):
         return 2, {
             "error": "validate_plugin emitted invalid output (not a validation report)",
+            "raw_stderr": result.stderr.strip(),
+        }
+    # TRDD-AQDK6633: a report that does not confirm the mark may come from a run that believed the archived .git
+    # and skipped files. That is not a verdict: exit 2, never CLEAN.
+    if distrusted and raw.get("git_distrusted") is not True:
+        return 2, {
+            "error": "validate_plugin did not confirm that it ignored the .git inside the archive; files may be unscanned",
             "raw_stderr": result.stderr.strip(),
         }
     findings = [

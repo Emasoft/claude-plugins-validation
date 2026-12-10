@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence, TypeVar
 
 from cpv_fork_safety import safe_mp_context
+from cpv_validation_common import distrusted_git_roots, restore_distrusted_git_roots
 
 T = TypeVar("T")
 
@@ -231,7 +232,14 @@ def parallel_scan(
     # THREADS, so a default-context pool forks a multithreaded process and can
     # inherit a held stderr/logging lock into a child that then hangs forever
     # (v3.23.0 shipped exactly that). See scripts/cpv_fork_safety.py.
-    with ProcessPoolExecutor(max_workers=n_workers, mp_context=safe_mp_context()) as executor:
+    # TRDD-AQDK6633: a spawned worker is a new interpreter with an empty distrust set, so it is handed the marks;
+    # without them it would believe an unpacked archive's own .git and skip what it lists as ignored.
+    with ProcessPoolExecutor(
+        max_workers=n_workers,
+        mp_context=safe_mp_context(),
+        initializer=restore_distrusted_git_roots,
+        initargs=(distrusted_git_roots(),),
+    ) as executor:
         if chunk_size == 1:
             _run_one_per_file(
                 executor=executor,

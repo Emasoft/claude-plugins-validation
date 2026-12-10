@@ -143,6 +143,10 @@ def isolated_git_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 def _rel(rel_dir: str, name: str) -> str:
     return f"{rel_dir}/{name}" if rel_dir else name
 
+def worker_git_is_unproven(path: Path) -> list[bool]:
+    """Scan function for the spawn-worker test: lives here so a worker can import it by module name."""
+    return [cvc.git_proves_tree(path) is None]
+
 
 # ── probes: (root, rel_dir, monkeypatch) -> reported? ──────────────────────────
 

@@ -73,6 +73,7 @@ from cpv_pipeline_profile import (
     _gitmodules_submodule_paths,
     _load_manifest,
 )
+from cpv_validation_common import git_is_distrusted
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
@@ -457,13 +458,14 @@ def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_
     `verify_tracked_regenerable` must SEE those dirs in an installed copy, so it
     passes a VCS-only set.
     """
+    # TRDD-AQDK6633 WHY (scan evasion): the index of an unpacked archive is attacker-written, so there the tracked
+    # list and the walk are UNITED: the walk skips node_modules/ and vendor/, which the list may name, and the list
+    # may omit what the walk finds. Neither may drop a file.
     out = _run_git(plugin_root, "ls-files", "-z")
-    if out:
-        tracked = [name for name in out.split("\0") if name]
-        files = [name for name in tracked if (plugin_root / name).is_file()]
-        if files:
-            return sorted(files)
-    return sorted(_walk_files(plugin_root, skip_dirs))
+    files = [name for name in (out or "").split("\0") if name and (plugin_root / name).is_file()]
+    if files and not git_is_distrusted(plugin_root):
+        return sorted(files)
+    return sorted(set(files) | set(_walk_files(plugin_root, skip_dirs)))
 
 
 def _walk_files(plugin_root: Path, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:
