@@ -45,6 +45,7 @@ AST-like shape check, not a broad pattern allowlist.
 from __future__ import annotations
 
 import bisect
+import functools
 import re
 import warnings
 from collections.abc import Callable
@@ -3362,6 +3363,1063 @@ def _regex_has_catastrophic_shape(pattern: str, *, delimiter_anchored_ok: bool =
             continue
         return True
     return cleared and _regex_repeat_groups_are_ambiguous(wrapped)
+
+
+# Issue #264 (FN on clean HEAD: ``/^(\w+\s?)*$/`` drew no finding at all) and
+# issue #317 section D (``/^[a-z]+(?:[A-Z][a-z]+)*$/`` fired although every
+# iteration must start with a letter the loop body cannot hold). Catalog pattern
+# 2 only sees a group whose body ENDS in ``+`` or ``*``, so ``(\w+\s?)*``,
+# ``(a|a)*`` and ``(.*a){12}`` slipped past it, while the line-local delimiter
+# proof below only knows one punctuation lead. This is a STRUCTURAL proof over
+# ONE complete JS regex: it is parsed into atoms (character sets), sequences,
+# alternations and loops, turned into a position automaton (Glushkov) in which
+# every loop adds its OWN back edges (so ``(a*)*`` keeps two parallel ``a -> a``
+# edges, one per loop, as a backtracking engine does), and the automaton is
+# searched for the two shapes that make backtracking super-linear: EDA (one
+# state with two different loops on the same input: exponential) and IDA (two
+# states p != q with p->p, p->q and q->q on the same input: polynomial).
+# Neither present => the number of paths for any input is bounded, so the
+# backtracking work is linear. Character sets are SUPERSETS of what the engine
+# matches (ASCII exact; every non-ASCII char folded into a "space" or a
+# "non-space" bucket; ``i`` folds both cases plus the Unicode folds), anchors
+# and lookarounds are dropped (a superset language), and a counted loop
+# ``X{n,m}`` (m >= 2) is modelled as an unbounded loop: each approximation can
+# only ADD paths, so it can make a regex look ambiguous, never make an
+# ambiguous one look linear. Anything not parsed (back references, the ``v``
+# flag, modifiers, a bad escape), and any automaton over the size or work budget,
+# is NOT proven: the caller keeps the finding.
+_JSRE_OTHER_SPACE: Final[int] = 1 << 128
+_JSRE_OTHER_NONSPACE: Final[int] = 1 << 129
+_JSRE_OTHER: Final[int] = _JSRE_OTHER_SPACE | _JSRE_OTHER_NONSPACE
+_JSRE_ASCII: Final[int] = (1 << 128) - 1
+_JSRE_ALL: Final[int] = (1 << 130) - 1
+_JSRE_MAX_PATTERN: Final[int] = 4000
+_JSRE_MAX_POSITIONS: Final[int] = 400
+# ``^`` / ``$`` without the ``m`` flag are atoms on two pseudo characters that
+# no character set holds: a path through ``$`` cannot read on (a superset
+# model would let ``"[^"]*(?:"|$)`` end a quoted run anywhere and look
+# ambiguous), and ``^`` can only be read first.
+_JSRE_START: Final[int] = 1 << 130
+_JSRE_END: Final[int] = 1 << 131
+# Largest counted loop ``X{n,m}`` expanded copy by copy (beyond it the loop is
+# modelled as unbounded, a superset).
+_JSRE_MAX_EXPANDED_COUNT: Final[int] = 32
+# Counted loops over a body WITH a choice in it are expanded only up to this
+# count (the ambiguity of a few copies is a constant factor).
+_JSRE_SMALL_COUNT: Final[int] = 4
+_JSRE_WORK_BUDGET: Final[int] = 400_000
+_JSRE_REGEX_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {
+        "return",
+        "typeof",
+        "case",
+        "do",
+        "else",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "instanceof",
+        "yield",
+        "await",
+    }
+)
+
+
+def _jsre_mask(chars: str) -> int:
+    """Bit mask of ``chars``: bit ``ord(c)`` for ASCII, else one of the two buckets."""
+    m = 0
+    for c in chars:
+        o = ord(c)
+        if o < 128:
+            m |= 1 << o
+        elif c.isspace():
+            m |= _JSRE_OTHER_SPACE
+        else:
+            m |= _JSRE_OTHER_NONSPACE
+    return m
+
+
+_JSRE_DIGIT: Final[int] = _jsre_mask("0123456789")
+_JSRE_WORD: Final[int] = _jsre_mask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+_JSRE_SPACE: Final[int] = _jsre_mask("\t\n\v\f\r ") | _JSRE_OTHER_SPACE
+_JSRE_LETTERS: Final[int] = _jsre_mask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def _jsre_fold(mask: int, flags: str) -> int:
+    """Superset of ``mask`` under the ``i`` flag: both ASCII cases, the non-ASCII
+    bucket (Unicode case partners), and ``s``/``k`` reached from it (ſ, K)."""
+    if "i" not in flags:
+        return mask
+    for o in range(65, 91):
+        if mask & (1 << o) or mask & (1 << (o + 32)):
+            mask |= (1 << o) | (1 << (o + 32))
+    if mask & _JSRE_LETTERS:
+        mask |= _JSRE_OTHER_NONSPACE
+    if mask & _JSRE_OTHER_NONSPACE:
+        mask |= _jsre_mask("sSkK")
+    return mask
+
+
+def _jsre_class_escape(e: str, flags: str) -> tuple[int, int]:
+    """``(mask, fully_covered_buckets)`` of ``\\d \\D \\w \\W \\s \\S``."""
+    if e == "d":
+        return _JSRE_DIGIT, 0
+    if e == "D":
+        return _JSRE_ALL & ~_JSRE_DIGIT, _JSRE_OTHER
+    if e == "w":
+        return _JSRE_WORD | (_JSRE_OTHER_NONSPACE if "i" in flags else 0), 0
+    if e == "W":
+        return _JSRE_ALL & ~_JSRE_WORD, _JSRE_OTHER
+    if e == "s":
+        return _JSRE_SPACE, _JSRE_OTHER_SPACE
+    return _JSRE_ALL & ~_JSRE_SPACE, _JSRE_OTHER_NONSPACE
+
+
+def _jsre_escape(p: str, i: int, flags: str, in_class: bool) -> tuple[str, object, int] | None:
+    """Parse the escape at ``p[i] == "\\\\"``: ``("set", (mask, full, opaque), end)``,
+    ``("char", ch, end)``, ``("eps", None, end)``, or ``None`` (not proven:
+    back reference, octal, an escape whose meaning is in doubt)."""
+    n = len(p)
+    if i + 1 >= n:
+        return None
+    e = p[i + 1]
+    unicode_mode = "u" in flags or "v" in flags
+    if e in "dDwWsS":
+        mask, full = _jsre_class_escape(e, flags)
+        return "set", (mask, full, False), i + 2
+    if e in "bB":
+        if not in_class:
+            return "eps", None, i + 2
+        return ("char", "\x08", i + 2) if e == "b" else None
+    if e in "pP":
+        if not unicode_mode:
+            return "char", e, i + 2
+        close = p.find("}", i + 2)
+        if not p.startswith("{", i + 2) or close < 0:
+            return None
+        return "set", (_JSRE_ALL, 0, True), close + 1
+    if e.isdigit():
+        if e != "0" and not in_class:
+            j = i + 1
+            while j < n and p[j].isdigit():
+                j += 1
+            return "backref", int(p[i + 1 : j]), j
+        if e == "0" and not (i + 2 < n and p[i + 2].isdigit()):
+            return "char", "\x00", i + 2
+        return None
+    if e == "k":
+        close = p.find(">", i + 3)
+        if not in_class and p.startswith("<", i + 2) and close > 0:
+            return "named", p[i + 3 : close], close + 1
+        return None
+    simple = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
+    if e in simple:
+        return "char", simple[e], i + 2
+    if e == "c":
+        if i + 2 < n and p[i + 2].isascii() and p[i + 2].isalpha():
+            return "char", chr(ord(p[i + 2]) % 32), i + 3
+        return None
+    hexdigits = "0123456789abcdefABCDEF"
+    if e == "x":
+        if i + 3 < n and p[i + 2] in hexdigits and p[i + 3] in hexdigits:
+            return "char", chr(int(p[i + 2 : i + 4], 16)), i + 4
+        return ("char", "x", i + 2) if not unicode_mode else None
+    if e == "u":
+        if unicode_mode and p.startswith("{", i + 2):
+            close = p.find("}", i + 3)
+            digits = p[i + 3 : close] if close > 0 else ""
+            if not digits or any(d not in hexdigits for d in digits) or int(digits, 16) > 0x10FFFF:
+                return None
+            return "char", chr(int(digits, 16)), close + 1
+        if len(p[i + 2 : i + 6]) == 4 and all(d in hexdigits for d in p[i + 2 : i + 6]):
+            return "char", chr(int(p[i + 2 : i + 6], 16)), i + 6
+        return ("char", "u", i + 2) if not unicode_mode else None
+    if e.isascii() and e.isalnum() and unicode_mode:
+        return None  # an identity escape of a letter is a syntax error under u
+    return "char", e, i + 2
+
+
+def _jsre_range_mask(lo: str, hi: str) -> int:
+    """Mask of the class range ``lo-hi`` (ASCII part exact, any non-ASCII part
+    widened to both buckets)."""
+    a, b = ord(lo), ord(hi)
+    m = 0
+    for o in range(a, min(b, 127) + 1):
+        m |= 1 << o
+    if b >= 128:
+        m |= _JSRE_OTHER
+    return m
+
+
+def _jsre_class(p: str, i: int, flags: str) -> tuple[int, int] | None:
+    """``(mask, end)`` of the ``[...]`` class at ``p[i]``, or ``None`` on doubt.
+    JS-accurate on the ``-`` rules: ``[a-z-_]`` holds a literal ``-`` (a ``-``
+    right after a range, or next to a class escape, is literal)."""
+    if "v" in flags:
+        return None  # ``v``-mode class set syntax (nesting, ``&&``, ``--``) is not parsed
+    n = len(p)
+    j = i + 1
+    neg = j < n and p[j] == "^"
+    if neg:
+        j += 1
+    mask = full = 0
+    opaque = False
+
+    def item(k: int) -> tuple[str, object, int] | None:
+        if p[k] == "\\":
+            return _jsre_escape(p, k, flags, True)
+        return "char", p[k], k + 1
+
+    while j < n and p[j] != "]":
+        got = item(j)
+        if got is None or got[0] == "eps":
+            return None
+        kind, val, j = got
+        if kind == "set":
+            m, f, o = val  # type: ignore[misc]
+            mask |= m
+            full |= f
+            opaque = opaque or o
+            continue
+        lo = str(val)
+        if j + 1 < n and p[j] == "-" and p[j + 1] != "]":
+            nxt = item(j + 1)
+            if nxt is None or nxt[0] == "eps":
+                return None
+            if nxt[0] == "char":
+                hi = str(nxt[1])
+                if ord(hi) < ord(lo):
+                    return None
+                mask |= _jsre_range_mask(lo, hi)
+                j = nxt[2]
+                continue
+            # ``[a-\d]``: annex B reads the ``-`` and both sides literally.
+            m, f, o = nxt[1]  # type: ignore[misc]
+            mask |= _jsre_mask(lo + "-") | m
+            full |= f
+            opaque = opaque or o
+            j = nxt[2]
+            continue
+        mask |= _jsre_mask(lo)
+    if j >= n:
+        return None
+    if neg:
+        if opaque:
+            mask = _JSRE_ALL
+        else:
+            mask = (_JSRE_ASCII & ~mask) | (_JSRE_OTHER & ~full)
+    return _jsre_fold(mask, flags), j + 1
+
+
+_JSRE_BRACE_QUANT_RE: Final[re.Pattern[str]] = re.compile(r"\{(\d+)(?:(,)(\d*))?\}")
+
+
+def _jsre_count_captures(p: str) -> int:
+    """Number of capturing groups in ``p`` (escape and class aware)."""
+    count = 0
+    i = 0
+    in_class = False
+    while i < len(p):
+        ch = p[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = ch != "]"
+        elif ch == "[":
+            in_class = True
+        elif ch == "(" and (
+            not p.startswith("(?", i) or (p.startswith("(?<", i) and not p.startswith(("(?<=", "(?<!"), i))
+        ):
+            count += 1
+        i += 1
+    return count
+
+
+def _jsre_lengths(node: tuple) -> tuple[int, int | None]:
+    """``(min, max)`` length of the strings ``node`` matches (``None`` = unbounded)."""
+    kind = node[0]
+    if kind == "atom":
+        return 1, 1
+    if kind in ("eps", "look"):
+        return 0, 0
+    if kind in ("seq", "alt"):
+        parts = [_jsre_lengths(c) for c in node[1]]
+        if not parts:
+            return 0, 0
+        if kind == "seq":
+            hi_s: int | None = 0
+            for _lo, hi in parts:
+                hi_s = None if hi_s is None or hi is None else hi_s + hi
+            return sum(lo for lo, _ in parts), hi_s
+        his = [hi for _, hi in parts]
+        return min(lo for lo, _ in parts), None if None in his else max(h for h in his if h is not None)
+    _, child, lo, hi = node
+    clo, chi = _jsre_lengths(child)
+    return clo * lo, None if hi is None or chi is None else chi * hi
+
+
+def _jsre_union(node: tuple) -> int:
+    """Union of every atom mask in ``node``."""
+    kind = node[0]
+    if kind == "atom":
+        return node[1]
+    if kind in ("seq", "alt"):
+        m = 0
+        for c in node[1]:
+            m |= _jsre_union(c)
+        return m
+    if kind == "rep":
+        return _jsre_union(node[1])
+    return 0
+
+
+def _jsre_backref_node(group: tuple, skippable: bool = False) -> tuple:
+    """Superset model of a back reference to ``group``: one atom when the group
+    always matches exactly one character, else a loop over every character the
+    group can hold (the reference matches one fixed string of that alphabet).
+    ``skippable``: the group may not take part (inside an alternation branch, an
+    optional or ``*`` repeat, a lookaround), so the reference may match empty."""
+    lo, hi = _jsre_lengths(group)
+    union = _jsre_union(group)
+    if skippable:
+        lo = 0
+    if hi == 0 or not union:
+        return ("eps",)
+    if lo == 1 and hi == 1:
+        return ("atom", union)
+    if hi == 1:
+        return ("rep", ("atom", union), 0, 1)
+    return ("rep", ("atom", union), 0 if lo == 0 else 1, None)
+
+
+class _JsReParser:
+    """Recursive-descent parser of one JS regex into nested tuples:
+    ``("eps",)``, ``("atom", mask)``, ``("seq", [..])``, ``("alt", [..])``,
+    ``("rep", node, min, max_or_None)``, ``("look", node)``. ``None`` from
+    ``parse`` = not proven (syntax not understood)."""
+
+    def __init__(self, pattern: str, flags: str) -> None:
+        self.p = pattern
+        self.flags = flags
+        self.i = 0
+        self.total_captures = _jsre_count_captures(pattern)
+        self.next_capture = 0
+        self.closed: dict[int, tuple] = {}
+        self.names: dict[str, int] = {}
+        self.skippable: set[int] = set()
+
+    def parse(self) -> tuple | None:
+        try:
+            node = self.disjunction()
+        except ValueError:
+            return None
+        if node is None or self.i != len(self.p):
+            return None
+        return node
+
+    def disjunction(self) -> tuple | None:
+        cap_before = self.next_capture
+        alts = [self.alternative()]
+        while self.i < len(self.p) and self.p[self.i] == "|":
+            self.i += 1
+            alts.append(self.alternative())
+        if any(a is None for a in alts):
+            return None
+        if len(alts) > 1:
+            # A group in one branch may not take part in the match: a reference
+            # to it then matches the empty string.
+            self.skippable.update(range(cap_before + 1, self.next_capture + 1))
+            return ("alt", alts)
+        return alts[0]
+
+    def alternative(self) -> tuple | None:
+        items: list[tuple] = []
+        while self.i < len(self.p) and self.p[self.i] not in "|)":
+            term = self.term()
+            if term is None:
+                return None
+            items.append(term)
+        return ("seq", items)
+
+    def quantifier(self) -> tuple[int, int | None] | None:
+        p, i = self.p, self.i
+        if i >= len(p):
+            return None
+        if p[i] in "*+?":
+            q = {"*": (0, None), "+": (1, None), "?": (0, 1)}[p[i]]
+            self.i += 1
+        else:
+            m = _JSRE_BRACE_QUANT_RE.match(p, i)
+            if m is None:
+                return None
+            lo = int(m.group(1))
+            hi = lo if m.group(2) is None else (int(m.group(3)) if m.group(3) else None)
+            if hi is not None and hi < lo:
+                raise ValueError("bad range")
+            q = (lo, hi)
+            self.i = m.end()
+        if self.i < len(p) and p[self.i] == "?":
+            self.i += 1  # lazy: same language, same paths
+        if self.i < len(p) and (p[self.i] in "*+?" or _JSRE_BRACE_QUANT_RE.match(p, self.i)):
+            raise ValueError("double quantifier")
+        return q
+
+    def backref(self, num: int) -> tuple | None:
+        """Node for ``\\num``: modelled from a closed group, empty for a forward
+        or self reference (JS matches those as empty), ``None`` for a number
+        with no group (a legacy octal escape: not proven)."""
+        if num in self.closed:
+            return _jsre_backref_node(self.closed[num], num in self.skippable)
+        if num <= self.total_captures:
+            return ("eps",)
+        return None
+
+    def term(self) -> tuple | None:
+        p, i, flags = self.p, self.i, self.flags
+        cap_before = self.next_capture
+        c = p[i]
+        atom: tuple | None
+        if c in "^$":
+            self.i += 1
+            if "m" in flags:
+                atom = ("eps",)
+            else:
+                atom = ("atom", _JSRE_START if c == "^" else _JSRE_END)
+            quantifiable = False
+        elif c == "(":
+            look = p.startswith(("(?=", "(?!"), i)
+            lookbehind = p.startswith(("(?<=", "(?<!"), i)
+            capture: int | None = None
+            if p.startswith("(?:", i):
+                self.i += 3
+            elif look:
+                self.i += 3
+            elif lookbehind:
+                self.i += 4
+            elif p.startswith("(?<", i):
+                close = p.find(">", i + 3)
+                name = p[i + 3 : close] if close > 0 else ""
+                if not name or not all(ch.isalnum() or ch in "_$" for ch in name):
+                    return None
+                self.i = close + 1
+                self.next_capture += 1
+                capture = self.next_capture
+                self.names[name] = capture
+            elif p.startswith("(?", i):
+                return None  # modifiers ``(?i:...)`` and anything else unknown
+            else:
+                self.i += 1
+                self.next_capture += 1
+                capture = self.next_capture
+            inner = self.disjunction()
+            if inner is None or self.i >= len(p) or p[self.i] != ")":
+                return None
+            self.i += 1
+            if capture is not None:
+                self.closed[capture] = inner
+            if look or lookbehind:
+                self.skippable.update(range(cap_before + 1, self.next_capture + 1))
+                atom = ("look", inner)
+                quantifiable = False
+            else:
+                atom = inner
+                quantifiable = True
+        elif c == ".":
+            self.i += 1
+            atom = ("atom", _JSRE_ALL)
+            quantifiable = True
+        elif c == "[":
+            got = _jsre_class(p, i, flags)
+            if got is None:
+                return None
+            atom = ("atom", got[0])
+            self.i = got[1]
+            quantifiable = True
+        elif c == "\\":
+            esc = _jsre_escape(p, i, flags, False)
+            if esc is None:
+                return None
+            kind, val, self.i = esc
+            quantifiable = True
+            if kind == "eps":
+                atom = ("eps",)
+                quantifiable = False
+            elif kind == "set":
+                atom = ("atom", _jsre_fold(val[0], flags))  # type: ignore[index]
+            elif kind == "backref":
+                atom = self.backref(int(val))  # type: ignore[call-overload]
+            elif kind == "named":
+                if str(val) in self.names:
+                    atom = self.backref(self.names[str(val)])
+                elif self.total_captures:
+                    atom = ("eps",)  # a reference to a group not yet closed
+                else:
+                    return None
+            else:
+                atom = ("atom", _jsre_fold(_jsre_mask(str(val)), flags))
+            if atom is None:
+                return None
+        elif c in "*+?" or (c == "{" and _JSRE_BRACE_QUANT_RE.match(p, i)):
+            return None  # nothing to repeat
+        else:
+            self.i += 1
+            atom = ("atom", _jsre_fold(_jsre_mask(c), flags))
+            quantifiable = True
+        q = self.quantifier()
+        if q is not None and q[0] == 0:
+            self.skippable.update(range(cap_before + 1, self.next_capture + 1))
+        if q is None:
+            return atom
+        if not quantifiable:
+            return None
+        return ("rep", atom, q[0], q[1])
+
+
+class _JsReAutomaton:
+    """Glushkov position automaton with one edge per (construct, pair): a loop
+    adds its own back edges even when an inner loop already joined the same
+    two positions, which is what makes ``(a*)*`` two-path ambiguous."""
+
+    def __init__(self) -> None:
+        self.masks: list[int] = [0]  # position 0 = start
+        self.edges: list[tuple[int, int, int]] = []
+        self.looks: list[tuple] = []
+
+    def _link(self, srcs: list[int], dsts: list[int]) -> None:
+        for s in srcs:
+            for d in dsts:
+                self.edges.append((s, d, len(self.edges)))
+        if len(self.masks) > _JSRE_MAX_POSITIONS + 1 or len(self.edges) > _JSRE_WORK_BUDGET:
+            raise ValueError("too large")
+
+    def build(self, node: tuple) -> tuple[bool, list[int], list[int]]:
+        kind = node[0]
+        if kind == "eps":
+            return True, [], []
+        if kind == "look":
+            self.looks.append(node[1])
+            return True, [], []
+        if kind == "atom":
+            self.masks.append(node[1])
+            if len(self.masks) > _JSRE_MAX_POSITIONS + 1:
+                raise ValueError("too large")
+            pos = len(self.masks) - 1
+            return False, [pos], [pos]
+        if kind == "seq":
+            nullable, first, last = True, [], []
+            for child in node[1]:
+                cn, cf, cl = self.build(child)
+                self._link(last, cf)
+                if nullable:
+                    first = first + cf
+                last = cl + last if cn else cl
+                nullable = nullable and cn
+            return nullable, first, last
+        if kind == "alt":
+            nullable, first, last = False, [], []
+            for child in node[1]:
+                cn, cf, cl = self.build(child)
+                nullable = nullable or cn
+                first = first + cf
+                last = last + cl
+            return nullable, first, last
+        # rep
+        _, child, lo, hi = node
+        if hi == 0:
+            return True, [], []
+        counted = (hi is not None and hi >= 2) or (hi is None and lo >= 2)
+        top = lo if hi is None else hi
+        if counted and ((not _jsre_has_choice(child) and top <= _JSRE_MAX_EXPANDED_COUNT) or top <= _JSRE_SMALL_COUNT):
+            # A counted loop is expanded copy by copy (``X{3}`` = X X X; the
+            # optional tail ``X{1,3}`` = X (X (X)?)?, one path per count, as the
+            # engine counter has; ``X{2,}`` = X X X*), so ``(\d{3})+`` is not
+            # read as the nested loop ``(\d+)+``. Only for a body with no choice
+            # in it, or a count of at most _JSRE_SMALL_COUNT: copies of a body
+            # WITH a choice form no cycle, so ``(a|a){25}`` (2^25 paths, 3.9 s
+            # in node) would look linear. Every other count falls through to the
+            # unbounded model below (a superset that sees that ambiguity).
+            copies: list[tuple] = [child] * lo
+            if hi is None:
+                copies.append(("rep", child, 0, None))
+            elif hi > lo:
+                tail: tuple = ("rep", child, 0, 1)
+                for _ in range(hi - lo - 1):
+                    tail = ("rep", ("seq", [child, tail]), 0, 1)
+                copies.append(tail)
+            return self.build(("seq", copies))
+        cn, cf, cl = self.build(child)
+        if hi is None or hi >= 2:
+            if lo >= 2 and cn:
+                # At least two forced iterations of a body that can match empty:
+                # each may be empty or not, a choice the unbounded model hides.
+                raise ValueError("nullable counted body")
+            self._link(cl, cf)
+        return cn or lo == 0, cf, cl
+
+
+def _jsre_has_choice(node: tuple) -> bool:
+    """True iff ``node`` can match one input in more than one way locally: it
+    holds an alternation, a lookaround, or a quantifier with min != max."""
+    kind = node[0]
+    if kind in ("eps", "atom"):
+        return False
+    if kind == "look":
+        return True
+    if kind == "alt":
+        return True
+    if kind == "seq":
+        return any(_jsre_has_choice(c) for c in node[1])
+    _, child, lo, hi = node
+    return lo != hi or _jsre_has_choice(child)
+
+
+def _jsre_has_candidate(node: tuple, inside_loop: bool = False) -> bool:
+    """True iff a loop (max >= 2) holds a quantifier, an alternation or a
+    lookaround: the nested shapes this proof is asked to judge."""
+    kind = node[0]
+    if kind in ("eps", "atom"):
+        return False
+    if kind == "look":
+        return inside_loop or _jsre_has_candidate(node[1])
+    if kind == "alt":
+        if inside_loop and len(node[1]) > 1:
+            return True
+        return any(_jsre_has_candidate(c, inside_loop) for c in node[1])
+    if kind == "seq":
+        return any(_jsre_has_candidate(c, inside_loop) for c in node[1])
+    _, child, _lo, hi = node
+    if inside_loop:
+        return True
+    return _jsre_has_candidate(child, hi is None or hi >= 2)
+
+
+def _jsre_sccs(n: int, succ: list[list[int]]) -> list[int]:
+    """Iterative Tarjan: component id of every node ``0..n-1``."""
+    index = [0] * n
+    low = [0] * n
+    on_stack = [False] * n
+    comp = [-1] * n
+    seen = [False] * n
+    stack: list[int] = []
+    counter = 0
+    comps = 0
+    for root in range(n):
+        if seen[root]:
+            continue
+        work = [(root, 0)]
+        while work:
+            v, k = work.pop()
+            if k == 0:
+                seen[v] = True
+                index[v] = low[v] = counter
+                counter += 1
+                stack.append(v)
+                on_stack[v] = True
+            recursed = False
+            while k < len(succ[v]):
+                w = succ[v][k]
+                k += 1
+                if not seen[w]:
+                    work.append((v, k))
+                    work.append((w, 0))
+                    recursed = True
+                    break
+                if on_stack[w]:
+                    low[v] = min(low[v], index[w])
+            if recursed:
+                continue
+            if low[v] == index[v]:
+                while True:
+                    w = stack.pop()
+                    on_stack[w] = False
+                    comp[w] = comps
+                    if w == v:
+                        break
+                comps += 1
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[v])
+    return comp
+
+
+def _jsre_automaton_is_linear(auto: _JsReAutomaton) -> bool:
+    """True iff the automaton has neither EDA nor IDA (see the block comment)."""
+    m = len(auto.masks)
+    masks = auto.masks
+    out: list[list[tuple[int, int]]] = [[] for _ in range(m)]
+    for s, d, e in auto.edges:
+        out[s].append((d, e))
+    work = 0
+    # EDA: pair graph over positions 1..m-1, reached from the diagonal.
+    pid: dict[tuple[int, int], int] = {}
+    pairs: list[tuple[int, int]] = []
+    succ: list[list[int]] = []
+    off_edges: list[tuple[int, int]] = []
+    todo: list[int] = []
+    for p in range(1, m):
+        pid[(p, p)] = len(pairs)
+        pairs.append((p, p))
+        succ.append([])
+        todo.append(pid[(p, p)])
+    while todo:
+        u = todo.pop()
+        p, q = pairs[u]
+        for p1, e1 in out[p]:
+            for q1, e2 in out[q]:
+                work += 1
+                if work > _JSRE_WORK_BUDGET:
+                    return False
+                if not masks[p1] & masks[q1]:
+                    continue
+                key = (p1, q1)
+                v = pid.get(key)
+                if v is None:
+                    v = len(pairs)
+                    pid[key] = v
+                    pairs.append(key)
+                    succ.append([])
+                    todo.append(v)
+                succ[u].append(v)
+                if e1 != e2:
+                    off_edges.append((u, v))
+    comp = _jsre_sccs(len(pairs), succ)
+    diag_comps = {comp[pid[(p, p)]] for p in range(1, m)}
+    for u, v in off_edges:
+        if comp[u] == comp[v] and comp[u] in diag_comps:
+            return False
+    # IDA: p != q, both on a cycle, q reachable from p, and one word w with
+    # p->p, p->q and q->q (triple product from (p, p, q) to (p, q, q)).
+    nfa_succ = [[d for d, _ in out[p]] for p in range(m)]
+    ncomp = _jsre_sccs(m, nfa_succ)
+    sizes: dict[int, int] = {}
+    for c in ncomp:
+        sizes[c] = sizes.get(c, 0) + 1
+    cyclic = [sizes[ncomp[p]] > 1 or p in nfa_succ[p] for p in range(m)]
+    for p in range(1, m):
+        if not cyclic[p]:
+            continue
+        reach = {p}
+        stack = [p]
+        while stack:
+            x = stack.pop()
+            for y in nfa_succ[x]:
+                if y not in reach:
+                    reach.add(y)
+                    stack.append(y)
+        for q in reach:
+            # Same-SCC pairs need no search: with no EDA (checked above) paths
+            # inside one SCC are unique, and p->p, p->q, q->q on w plus a path
+            # q->p on u would give p two distinct loops on w w u (one through
+            # p, one through q after the first w), which is an EDA.
+            if q == p or q == 0 or not cyclic[q] or ncomp[q] == ncomp[p]:
+                continue
+            target = (p, q, q)
+            seen = {(p, p, q)}
+            frontier = [(p, p, q)]
+            while frontier:
+                x, y, z = frontier.pop()
+                for x1, _ in out[x]:
+                    for y1, _ in out[y]:
+                        mxy = masks[x1] & masks[y1]
+                        if not mxy:
+                            continue
+                        for z1, _ in out[z]:
+                            work += 1
+                            if work > _JSRE_WORK_BUDGET:
+                                return False
+                            if not mxy & masks[z1]:
+                                continue
+                            nxt = (x1, y1, z1)
+                            if nxt == target:
+                                return False
+                            if nxt not in seen:
+                                seen.add(nxt)
+                                frontier.append(nxt)
+    return True
+
+
+def _jsre_node_is_linear(node: tuple) -> bool:
+    """Build the automaton of ``node`` and prove it (and every lookaround body
+    in it, judged as its own regex) free of EDA and IDA."""
+    auto = _JsReAutomaton()
+    try:
+        _nullable, first, _last = auto.build(node)
+        auto._link([0], first)
+    except ValueError:
+        return False
+    if not _jsre_automaton_is_linear(auto):
+        return False
+    return all(_jsre_node_is_linear(look) for look in auto.looks)
+
+
+# Fail-closed shape for a regex the parser refuses: a repeated group, or a
+# repeated back reference (``(\w+)\1*`` is not modelled, so it is not proven).
+_JSRE_RAW_REPEATED_GROUP_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\)|\\[1-9]\d*|\\k<[^>]*>)\s*(?:[*+]|\{\d*,?\d*\})"
+)
+
+
+def js_regex_needs_redos_finding(pattern: str, flags: str) -> bool:
+    """True iff the JS regex ``pattern`` (with ``flags``) holds a loop over a
+    quantifier, an alternation or a lookaround that is NOT proven linear, or is
+    not parsed at all while showing a repeated group (fail closed)."""
+    return _js_regex_needs_redos_finding_cached(pattern, flags)
+
+
+@functools.lru_cache(maxsize=4096)
+def _js_regex_needs_redos_finding_cached(pattern: str, flags: str) -> bool:
+    if len(pattern) > _JSRE_MAX_PATTERN:
+        return bool(_JSRE_RAW_REPEATED_GROUP_RE.search(pattern))
+    try:
+        node = _JsReParser(pattern, flags).parse()
+        if node is None:
+            return bool(_JSRE_RAW_REPEATED_GROUP_RE.search(pattern))
+        if not _jsre_has_candidate(node):
+            return False
+        return not _jsre_node_is_linear(node)
+    except RecursionError:
+        # Absurdly deep nesting in untrusted source: not proven, so judged like an
+        # unparsed regex instead of crashing the scan of the whole file.
+        return bool(_JSRE_RAW_REPEATED_GROUP_RE.search(pattern))
+
+
+def _js_string_value(raw: str) -> str | None:
+    """Value of a JS string literal body ``raw`` (``"\\\\d"`` is ``\\d``,
+    ``"\\d"`` is ``d``), or ``None`` on a malformed escape."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    simple = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f", "b": "\x08", "0": "\x00"}
+    while i < n:
+        ch = raw[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            return None
+        e = raw[i + 1]
+        if e in simple and not (e == "0" and i + 2 < n and raw[i + 2].isdigit()):
+            out.append(simple[e])
+            i += 2
+        elif e == "x":
+            h = raw[i + 2 : i + 4]
+            if len(h) != 2 or not all(c in "0123456789abcdefABCDEF" for c in h):
+                return None
+            out.append(chr(int(h, 16)))
+            i += 4
+        elif e == "u":
+            if raw.startswith("{", i + 2):
+                close = raw.find("}", i + 3)
+                h = raw[i + 3 : close] if close > 0 else ""
+                if not h or not all(c in "0123456789abcdefABCDEF" for c in h) or int(h, 16) > 0x10FFFF:
+                    return None
+                out.append(chr(int(h, 16)))
+                i = close + 1
+            else:
+                h = raw[i + 2 : i + 6]
+                if len(h) != 4 or not all(c in "0123456789abcdefABCDEF" for c in h):
+                    return None
+                out.append(chr(int(h, 16)))
+                i += 6
+        elif e.isdigit():
+            return None  # legacy octal: doubt
+        else:
+            out.append(e)
+            i += 2
+    return "".join(out)
+
+
+def _js_scan_quoted(line: str, i: int) -> int | None:
+    """Index just past the string / template literal opening at ``line[i]``,
+    or ``None`` when it does not close on the line."""
+    quote = line[i]
+    j = i + 1
+    while j < len(line):
+        if line[j] == "\\":
+            j += 2
+            continue
+        if line[j] == quote:
+            return j + 1
+        j += 1
+    return None
+
+
+def _js_regexp_call_args(line: str, k: int) -> tuple[int, int, str, str | None, int] | None:
+    """Parse ``RegExp(`` arguments starting at ``line[k]`` (just past ``(``):
+    ``(span_start, span_end, pattern, flags_or_None, close_end)`` when the first
+    argument is string literals joined by ``+`` only (``String.raw`` allowed, no
+    ``${}``), else ``None``. ``flags`` is ``None`` when the second argument is
+    not a plain literal."""
+    n = len(line)
+    parts: list[str] = []
+    span_start = span_end = -1
+    j = k
+    while True:
+        while j < n and line[j].isspace():
+            j += 1
+        raw_prefix = line.startswith("String.raw`", j)
+        if raw_prefix:
+            j += len("String.raw")
+        if j >= n or line[j] not in '"\x27`':
+            return None
+        end = _js_scan_quoted(line, j)
+        if end is None:
+            return None
+        body = line[j + 1 : end - 1]
+        if line[j] == "`" and "${" in body:
+            return None
+        value = body if raw_prefix else _js_string_value(body)
+        if value is None:
+            return None
+        parts.append(value)
+        if span_start < 0:
+            span_start = j + 1
+        span_end = end - 1
+        j = end
+        while j < n and line[j].isspace():
+            j += 1
+        if j < n and line[j] == "+":
+            j += 1
+            continue
+        break
+    flags: str | None = ""
+    if j < n and line[j] == ",":
+        j += 1
+        while j < n and line[j].isspace():
+            j += 1
+        if j < n and line[j] in '"\x27':
+            end = _js_scan_quoted(line, j)
+            if end is None:
+                return None
+            flags = line[j + 1 : end - 1]
+            j = end
+        else:
+            flags = None
+            depth = 0
+            while j < n and not (line[j] == ")" and depth == 0):
+                depth += line[j] == "("
+                depth -= line[j] == ")"
+                j += 1
+        while j < n and line[j].isspace():
+            j += 1
+    if j >= n or line[j] != ")":
+        return None
+    return span_start, span_end, "".join(parts), flags, j + 1
+
+
+def js_line_regexes(line: str) -> tuple[list[tuple[int, int, str, str | None, str, bool]], bool]:
+    """Every complete regex on one JS/TS ``line``: ``(span_start, span_end,
+    pattern, flags, text, escapes)`` for each slash literal in regex position
+    and each ``RegExp(...)`` / ``new RegExp(...)`` whose first argument is
+    string literals only (``span`` = the pattern text inside the line,
+    ``escapes`` = the literal is turned back into text by ``.source`` /
+    ``toString``). Strings and comments are skipped. The flag is ``False`` on
+    any doubt (an unterminated literal, a ``${}`` template, a RegExp call with a
+    dynamic argument): callers that CLEAR must then clear nothing."""
+    found: list[tuple[int, int, str, str | None, str, bool]] = []
+    ok = True
+    i = 0
+    n = len(line)
+    prev = ""
+    prev_word = ""
+    while i < n:
+        ch = line[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if line.startswith("//", i):
+            break
+        if line.startswith("/*", i):
+            close = line.find("*/", i + 2)
+            if close < 0:
+                break
+            i = close + 2
+            continue
+        if ch in '"\x27`':
+            end = _js_scan_quoted(line, i)
+            if end is None:
+                ok = False
+                break
+            if ch == "`" and "${" in line[i:end]:
+                ok = False
+            prev, prev_word = '"', ""
+            i = end
+            continue
+        if ch == "/":
+            if prev == "" or prev in _JS_REGEX_POSITION_CHARS or (prev == "w" and prev_word in _JSRE_REGEX_KEYWORDS):
+                j = i + 1
+                in_class = False
+                while j < n:
+                    c = line[j]
+                    if c == "\\":
+                        j += 2
+                        continue
+                    if c == "[":
+                        in_class = True
+                    elif c == "]":
+                        in_class = False
+                    elif c == "/" and not in_class:
+                        break
+                    j += 1
+                if j >= n:
+                    ok = False
+                    break
+                k = j + 1
+                while k < n and (line[k].isalnum() or line[k] in "_$"):
+                    k += 1
+                escapes = bool(re.match(r"\s*(?:\.\s*source\b|\.\s*toString\b)", line[k:]))
+                found.append((i + 1, j, line[i + 1 : j], line[j + 1 : k], line[i:k], escapes))
+                prev, prev_word = ")", ""
+                i = k
+                continue
+            prev, prev_word = "/", ""
+            i += 1
+            continue
+        if ch.isalnum() or ch in "_$":
+            j = i
+            while j < n and (line[j].isalnum() or line[j] in "_$"):
+                j += 1
+            word = line[i:j]
+            # ``globalThis.RegExp(`` / ``window.RegExp(`` is the same constructor.
+            if word == "RegExp":
+                k = j
+                while k < n and line[k].isspace():
+                    k += 1
+                if k < n and line[k] == "(":
+                    args = _js_regexp_call_args(line, k + 1)
+                    if args is None:
+                        ok = False
+                    else:
+                        s0, s1, pattern, flags, close = args
+                        if flags is None:
+                            ok = False
+                        found.append((s0, s1, pattern, flags, line[i:close], False))
+                        prev, prev_word = ")", ""
+                        i = close
+                        continue
+            prev, prev_word = "w", word
+            i = j
+            continue
+        prev, prev_word = ch, ""
+        i += 1
+    return found, ok
+
+
+def js_regex_redos_matches(line: str) -> list[str]:
+    """Source text of every regex on the JS/TS ``line`` that needs a REGEX_DOS
+    finding (see ``js_regex_needs_redos_finding``). A RegExp call whose flags
+    are not a plain literal is judged under ``iu`` (the widest folding)."""
+    found, _ok = js_line_regexes(line)
+    return [
+        text
+        for _s0, _s1, pattern, flags, text, _esc in found
+        if js_regex_needs_redos_finding(pattern, "iu" if flags is None else flags)
+    ]
 
 
 # Split a first-argument expression into its string-literal parts (contents)

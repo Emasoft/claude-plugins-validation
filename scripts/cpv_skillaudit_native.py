@@ -3311,6 +3311,61 @@ def _detect_repeated_token_padding(lines: list[str]) -> list[dict[str, Any]]:
     return findings
 
 
+# Issue #264 (FN on clean HEAD): catalog REGEX_DOS pattern 2 only sees a group
+# whose body ENDS in ``+`` or ``*``, so ``/^(\w+\s?)*$/``, ``/^(a|aa)*$/``,
+# ``/^(.*a){12}$/`` and ``new RegExp("^(\\w+\\s?)*$")`` drew no finding at all.
+# This scanner parses every complete regex of a JS/TS line (slash literal in
+# regex position, or a ``RegExp(...)`` call whose first argument is string
+# literals only) and reports REGEX_DOS for each one whose loop over a
+# quantifier, alternation or lookaround is not PROVEN linear by the structural
+# proof in ``_skillaudit_typescript_context`` (fail closed: unparsed means
+# reported). It only adds findings; the per-file classifier then judges them
+# like any other REGEX_DOS row.
+_JS_TS_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+_JS_REPEAT_SIGNATURE_RE: re.Pattern[str] = re.compile(r"\)\s*[*+{]|\\[1-9k]")
+
+
+def _detect_js_regex_redos(lines: list[str], file_path: str) -> list[dict[str, Any]]:
+    """REGEX_DOS findings for JS/TS regexes the catalog patterns cannot see."""
+    if not file_path.lower().endswith(_JS_TS_SUFFIXES):
+        return []
+    try:
+        from _skillaudit_typescript_context import js_regex_redos_matches  # type: ignore[import-not-found]
+    except ImportError:
+        return []
+    rule = next((r for r in _get_rules() if r.get("id") == "REGEX_DOS"), None)
+    if rule is None:
+        return []
+    findings: list[dict[str, Any]] = []
+    for i, line in enumerate(lines):
+        # Cheap gate: every shape the proof is asked to judge needs a repeated
+        # group (``)`` then ``*``, ``+`` or a brace) or a back reference.
+        if ("/" not in line and "RegExp" not in line) or not _JS_REPEAT_SIGNATURE_RE.search(line):
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith(("//", "/*", "*")):
+            continue
+        searched = line if len(line) <= _MAX_SCAN_LINE else line[:_MAX_SCAN_LINE]
+        hits = js_regex_redos_matches(searched)
+        if not hits:
+            continue
+        findings.append(
+            {
+                "ruleId": "REGEX_DOS",
+                "severity": rule.get("severity", "medium"),
+                "category": rule.get("category", "denial_of_service"),
+                "name": rule.get("name", "REGEX_DOS"),
+                "description": rule.get("description", ""),
+                "line": i + 1,
+                "lineContent": line.strip()[:200],
+                "match": hits[0][:200],
+                "suppressed": False,
+                "demoted": False,
+            }
+        )
+    return findings
+
+
 # ────────────────────────────────────────────────────────────────────────
 # Intent patterns (natural language)
 # ────────────────────────────────────────────────────────────────────────
@@ -4329,6 +4384,7 @@ def scan_content(content: str, file_path: str = "") -> list[dict[str, Any]]:
     secondary_findings.extend(_detect_concatenated_launchd_dir(lines))
     secondary_findings.extend(_detect_invisible_unicode(lines))
     secondary_findings.extend(_detect_repeated_token_padding(lines))
+    secondary_findings.extend(_detect_js_regex_redos(lines, file_path))
     secondary_findings.extend(_decode_and_scan_base64(lines))
     secondary_findings.extend(_decode_and_scan_escapes(lines))
 
