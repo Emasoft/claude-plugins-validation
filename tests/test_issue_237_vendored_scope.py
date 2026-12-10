@@ -64,11 +64,15 @@ def test_plugin_inside_unrelated_parent_repo_scans_vendored_dir(tmp_path: Path) 
     parent.mkdir()
     _git(parent, "init", "-q")
     _write(parent, "README.md", "x\n")
-    _git(parent, "add", "README.md")
-    _commit(parent)
     plug = _plugin(parent / "plug")
+    # WHY plug/NOTES.md: with no file tracked under the plugin git proves nothing and every file is scanned before the
+    # manifest gate is reached; one committed non-manifest file makes the tree proven, so only the gate decides.
+    _write(plug, "NOTES.md", "x\n")
+    _git(parent, "add", "README.md", "plug/NOTES.md")
+    _commit(parent)
     _write(plug, "external/x.md", f"see {_LEAK}\n")
-    # plugin.json is NOT tracked by the parent: the parent index proves nothing.
+    # plugin.json is NOT tracked by the parent: the manifest gate rejects the parent index, so nothing is vendored.
+    assert cvc.git_proves_tree(plug) is not None
     assert "external/x.md" in _abs_findings(plug)
     assert not cvc.is_vendored_path(Path("external/x.md"), plug)
 
@@ -96,10 +100,14 @@ def test_git_index_file_env_is_ignored(tmp_path: Path, monkeypatch: pytest.Monke
     _write(root, "external/x.md", "x\n")
     _git(root, "add", "external/x.md")
     _commit(root)
+    # Untracked control: vendored ONLY while CPV reads the real index. WHY: an honoured GIT_INDEX_FILE (empty index)
+    # lists nothing, so git proves nothing and nothing is vendored; the x.md assertion alone passes either way.
+    _write(root, "external/y.md", "y\n")
     empty = tmp_path / "empty.idx"
     _git(root, "read-tree", "--empty", f"--index-output={empty}")
     monkeypatch.setenv("GIT_INDEX_FILE", str(empty))
     assert not cvc.is_vendored_path(Path("external/x.md"), root)
+    assert cvc.is_vendored_path(Path("external/y.md"), root)
 
 
 # ── 4d: absolute and parent-relative paths are never vendored ────────────────
