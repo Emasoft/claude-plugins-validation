@@ -84,6 +84,7 @@ from cpv_validation_common import (
     emit_phase_done,
     emit_phase_start,
     git_is_distrusted,
+    git_proves_tree,
     gitignored_unshipped_paths,
     is_untracked_in_git,
     load_cpv_config,
@@ -3636,7 +3637,8 @@ def _iter_declared_component_symlinks(
     # A LOCAL filter, not the module global: tests call this directly with
     # `_gi` unset, and the `if _gi else os.walk` convention would silently
     # degrade to a blind walk in exactly that case.
-    gi = _gi or GitignoreFilter(plugin_root)
+    # TRDD-AQDK6633: .gitignore may hide a symlink only in a repository git proves; else nothing is ignored.
+    gi = GitignoreFilter(plugin_root, tracked_safe=True) if git_proves_tree(plugin_root) is None else _gi or GitignoreFilter(plugin_root)
     for dirpath, dirnames, filenames in os.walk(plugin_root, followlinks=False):
         current = Path(dirpath)
         # Prune BEFORE descending — os.walk honours in-place dirnames edits.
@@ -4987,6 +4989,9 @@ def _claude_dir_has_tracked_content(plugin_root: Path) -> bool:
     git repo or git is unavailable, so the genuine "un-ignored, un-tracked cache
     dir" case still fires.
     """
+    # TRDD-AQDK6633: an index with no commit proves no intent to ship, so it clears no finding.
+    if git_proves_tree(plugin_root) is None:
+        return False
     try:
         result = _git_run(str(plugin_root), "ls-files", "--", ".claude/", timeout=15)
     except (OSError, subprocess.SubprocessError):
@@ -5884,7 +5889,9 @@ def validate_gitignore(plugin_root: Path, report: ValidationReport) -> None:
     for pattern_glob, desc in artifact_patterns.items():
         # Use gitignore-aware rglob — only find artifacts NOT covered by .gitignore
         if _gi:
-            matches = [p for p in _gi.rglob(pattern_glob)]
+            # TRDD-AQDK6633: this asks what .gitignore COVERS, so it reads .gitignore even where the shared filter
+            # ignores nothing; otherwise an ignored file would be reported as not ignored.
+            matches = list(GitignoreFilter(plugin_root).rglob(pattern_glob))
         else:
             matches = list(plugin_root.rglob(pattern_glob))
         if matches:
@@ -11086,7 +11093,8 @@ def main() -> int:
 
     # Initialize gitignore filter — all scan functions use this to skip ignored files
     global _gi  # noqa: PLW0603
-    _gi = GitignoreFilter(plugin_root)
+    # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+    _gi = GitignoreFilter(plugin_root, tracked_safe=git_proves_tree(plugin_root) is None)
 
     # Run validation
     report = ValidationReport()

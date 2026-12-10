@@ -21,7 +21,7 @@ ELF = b"\x7fELF\x02\x01\x01\x00"
 
 
 def _repo(tmp_path: Path, files: dict[str, bytes]) -> Path:
-    """A real git repo with every file staged, so `git ls-files` defines what ships."""
+    """A real git repo with every file committed, so `git ls-files` defines what ships."""
     root = tmp_path / "plug"
     for rel, data in files.items():
         target = root / rel
@@ -29,6 +29,8 @@ def _repo(tmp_path: Path, files: dict[str, bytes]) -> Path:
         target.write_bytes(data)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run(["git", "-C", str(root), *identity, "commit", "-qm", "c"], check=True)
     return root
 
 

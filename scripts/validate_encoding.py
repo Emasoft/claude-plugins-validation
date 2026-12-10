@@ -26,6 +26,7 @@ from pathlib import Path
 from cpv_validation_common import (
     ValidationReport,
     get_gitignore_filter,
+    git_proves_tree,
     is_binary_file,
     print_report_summary,
     print_results_by_level,
@@ -451,7 +452,8 @@ def validate_encoding(plugin_path: Path) -> EncodingValidationReport:
     report.info(f"Starting encoding scan of: {plugin_path}")
 
     # Use gitignore-aware walker to skip ignored paths
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=git_proves_tree(plugin_path) is None)
 
     # Walk through all files
     for root, dirs, files in gi.walk(plugin_path):

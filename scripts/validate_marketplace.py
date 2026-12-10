@@ -3700,6 +3700,7 @@ def validate_marketplace_private_info(
             PRIVATE_USERNAMES,
             absolute_path_match_text,
             build_private_path_patterns,
+            git_proves_tree,
             is_scannable_text_file,
         )
         from gitignore_filter import GitignoreFilter
@@ -3799,7 +3800,8 @@ def validate_marketplace_private_info(
         Uses GitignoreFilter to fully respect .gitignore patterns
         (wildcards, negations, directory-only rules, etc.).
         """
-        gi = GitignoreFilter(root_dir)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(root_dir, tracked_safe=git_proves_tree(root_dir) is None)
         files_scanned = 0
         for dirpath, _dirnames, filenames in gi.walk(root_dir):
             for filename in filenames:

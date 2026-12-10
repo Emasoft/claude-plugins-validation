@@ -47,6 +47,7 @@ from cpv_validation_common import (
     ValidationReport,
     _strip_fenced_blocks,
     get_gitignore_filter,
+    git_proves_tree,
     is_test_path,
     save_report_and_print_summary,
 )
@@ -472,7 +473,8 @@ def validate_broken_links(plugin_path: Path, report: DocumentationValidationRepo
         plugin_path: Path to the plugin directory
         report: Validation report to add results to
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=git_proves_tree(plugin_path) is None)
     plugin_root_resolved = plugin_path.resolve()
 
     for md_file in gi.rglob("*.md"):
@@ -860,7 +862,8 @@ def validate_image_references(plugin_path: Path, report: DocumentationValidation
         plugin_path: Path to the plugin directory
         report: Validation report to add results to
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=git_proves_tree(plugin_path) is None)
     plugin_root_resolved = plugin_path.resolve()
 
     for md_file in gi.rglob("*.md"):

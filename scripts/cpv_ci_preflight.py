@@ -883,17 +883,19 @@ def _tracked_snapshot(root: Path) -> Iterator[Path | None]:
     instead also walk gitignored untracked scratch (`reports_dev/`, `scripts_dev/`,
     `.pytest_cache/`) and fail on findings CI never sees. Scanning this snapshot is
     parity with CI, not a weaker scan: every tracked file is scanned as it is on disk.
-    Yields None when `root` is not a git work tree (or git is unavailable): there the
-    tree IS the artifact, so the caller scans `root` as before. Tracked paths missing
+    Yields None when `root` is not a git work tree, git is unavailable, or git proves nothing (no commit,
+    nothing tracked): there the tree IS the artifact, so the caller scans `root` as before. Tracked paths missing
     on disk (deleted, not yet committed) and directories (gitlinks / submodules) are skipped.
     """
     try:
-        from cpv_validation_common import _git_run  # noqa: PLC0415
+        from cpv_validation_common import _git_run, git_proves_tree  # noqa: PLC0415
 
         # WHY the hardened helper (TRDD-HD4ANIV5): the target tree can carry its own
         # .git whose config turns a plain git call into code execution. It returns
         # BYTES; -z output is NUL-separated, so decode without touching the separators.
-        proc = _git_run(str(root), "ls-files", "-z", "--cached", timeout=60)
+        # TRDD-AQDK6633: with no commit or nothing tracked the index is not what ships (after a bare `git init`
+        # the snapshot was empty and the linters scanned nothing), so the tree itself is scanned.
+        proc = _git_run(str(root), "ls-files", "-z", "--cached", timeout=60) if git_proves_tree(root) else None
     except ImportError:
         proc = None
     if proc is None:

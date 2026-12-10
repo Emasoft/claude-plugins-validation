@@ -72,7 +72,7 @@ from cpv_pipeline_profile import (
     _gitmodules_submodule_paths,
     _load_manifest,
 )
-from cpv_validation_common import _git_run, git_is_distrusted
+from cpv_validation_common import _git_run, git_proves_tree
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
@@ -449,23 +449,20 @@ def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_
     and `git ls-files` still lists it — matching CPV's standing anti-evasion
     invariant (a .gitignore entry does not untrack an already-tracked file).
 
-    With no usable git answer (not a repo, git absent, nothing staged yet) the
-    filesystem walk is the fallback, which is the right behaviour for the
-    downloaded-tarball / pre-install-scan case. `skip_dirs` only prunes that walk:
-    the default drops dependency/cache dirs (right for build-role inference), but
-    `verify_tracked_regenerable` must SEE those dirs in an installed copy, so it
-    passes a VCS-only set.
+    When git does not prove what ships (not a repo, git absent, no commit, nothing
+    tracked, a distrusted archive `.git`) the filesystem walk is united with any
+    tracked list, and only the VCS folders of `skip_dirs` are pruned from it.
     """
-    # TRDD-AQDK6633 / TRDD-HD4ANIV5 WHY (scan evasion): the `.git` of an unpacked archive is attacker-written and is
-    # treated as ABSENT (`_git_run` does not start git there), so no tracked list exists to name the files under
-    # node_modules/ or vendor/ that the default walk skips. There the walk keeps every folder except the VCS ones:
-    # nothing may be dropped because a forged repository could have shipped it.
-    distrusted = git_is_distrusted(plugin_root)
+    # TRDD-AQDK6633 / TRDD-HD4ANIV5 WHY (scan evasion): the tracked list is the shipped surface only when git proves
+    # it. With no git, a repository with no commit or nothing tracked, or the attacker-written `.git` of an unpacked
+    # archive, nothing names the files under node_modules/ or vendor/ that the default walk skips, so the walk keeps
+    # every folder except the VCS ones and the result is united with whatever git did list.
+    unproven = git_proves_tree(plugin_root) is None
     out = _run_git(plugin_root, "ls-files", "-z")
     files = [name for name in (out or "").split("\0") if name and (plugin_root / name).is_file()]
-    if files and not distrusted:
+    if files and not unproven:
         return sorted(files)
-    walk_skip = skip_dirs & _VCS_ONLY_SKIP if distrusted else skip_dirs
+    walk_skip = skip_dirs & _VCS_ONLY_SKIP if unproven else skip_dirs
     return sorted(set(files) | set(_walk_files(plugin_root, walk_skip)))
 
 

@@ -2103,9 +2103,10 @@ def _git_tracked_sets(root_str: str, _index_stamp: tuple[int, int]) -> tuple[fro
 
 def _git_tracked_index(plugin_root: Path) -> tuple[frozenset[str], frozenset[str]] | None:
     """Tracked (files, dirs) for ``plugin_root``; None when it is not a usable work tree."""
-    # TRDD-AQDK6633 WHY (scan evasion): callers skip what this set does NOT list, so the attacker-written index of
-    # an unpacked archive must list nothing at all: None = skip nothing.
-    if git_is_distrusted(plugin_root):
+    # TRDD-AQDK6633 WHY (scan evasion): callers skip what this set does NOT list, so it is believed only when git
+    # proves what ships. An unpacked archive index is attacker-written, and a repository with no commit or no
+    # tracked file lists nothing meaningful (owner ruling 2026-11-29): None = skip nothing.
+    if git_proves_tree(plugin_root) is None:
         return None
     root_str = str(plugin_root.resolve())
     index = _git_index_path(root_str)
@@ -2345,8 +2346,9 @@ def _is_vendored_root_dir(dirname: str, plugin_root: Path) -> bool:
     """
     if dirname in VENDORED_DIR_NAMES:
         return True
-    # TRDD-AQDK6633: a gitlink in an unpacked archive index is forged at will, so it exempts nothing.
-    if git_is_distrusted(plugin_root):
+    # TRDD-AQDK6633: a gitlink in an unpacked archive index is forged at will, and one in a repository with no
+    # commit proves nothing, so neither exempts a directory.
+    if git_proves_tree(plugin_root) is None:
         return False
     root_str = str(plugin_root)
     if _git_index_path(root_str) is None:
@@ -6221,6 +6223,10 @@ def gitignored_unshipped_paths(plugin_root: Path) -> set[str] | None:
         return None
     if result is None or result.returncode != 0:
         return None
+    # TRDD-AQDK6633 WHY (owner ruling 2026-11-29): a .git with no commit or no tracked file proves nothing about
+    # what ships, so nothing is unshipped. Tested after the git call so a tree with no git still answers None.
+    if git_proves_tree(plugin_root) is None:
+        return set()
     return {
         line.rstrip("/")
         for line in result.stdout.decode("utf-8", "surrogateescape").splitlines()
@@ -9066,7 +9072,8 @@ def scan_directory_for_private_info(
     # non-git tree cannot prove anything, so nothing there is pruned by name.
     caller_skip = set(skip_dirs or ())
     if respect_gitignore:
-        gi = GitignoreFilter(root_path)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None)
         walker = gi.walk(root_path, skip_dirs={".git"} | caller_skip)
     else:
 
@@ -9547,7 +9554,8 @@ def validate_no_absolute_paths(
     # non-git tree cannot prove anything, so nothing there is pruned by name.
     caller_skip = set(skip_dirs or ())
     if respect_gitignore:
-        gi = GitignoreFilter(root_path)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None)
         walker = gi.walk(root_path, skip_dirs={".git"} | caller_skip)
     else:
 

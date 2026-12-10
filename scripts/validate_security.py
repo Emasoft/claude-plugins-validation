@@ -11561,7 +11561,11 @@ def validate_security(
         """
         if "merkle" in _tree_merkle_cache:
             return _tree_merkle_cache["merkle"]
-        gi = get_gitignore_filter(plugin_path)
+        # TRDD-AQDK6633: when git proves nothing the scanners read the gitignored files too, so the key must cover
+        # them, or a changed file would replay a stale cached result.
+        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+        gi = get_gitignore_filter(plugin_path, tracked_safe=git_proves_tree(plugin_path) is None)
         files: list[Path] = []
         for dirpath_s, _dirs, filenames in gi.walk():
             dp = Path(dirpath_s) if isinstance(dirpath_s, str) else dirpath_s

@@ -103,6 +103,7 @@ from cc_scope_rules import (
 from cpv_validation_common import (
     ValidationReport,
     check_remote_execution_guard,
+    git_proves_tree,
     print_results_by_level,
     save_report_and_print_summary,
 )
@@ -985,7 +986,10 @@ def validate_local_scope(project_root: Path, report: ValidationReport) -> None:
         ("output-styles", validate_local_output_styles),
     ):
         folder = claude_dir / subfolder
-        if classify_folder_scope(folder, git_repo) in ("local", "no-git"):
+        scope = classify_folder_scope(folder, git_repo)
+        # TRDD-AQDK6633: with no commit one staged file made the folder "project", so its untracked siblings were
+        # validated by neither scope. The validators here already leave tracked files to project scope.
+        if scope in ("local", "no-git") or (scope == "project" and git_proves_tree(repo_root) is None):
             if folder.exists():
                 validator(folder, repo_root, project_root, report)
 

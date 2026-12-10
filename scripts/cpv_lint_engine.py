@@ -62,6 +62,7 @@ from cpv_scanner_cache import (
 from cpv_validation_common import (
     ValidationReport,
     ValidationResult,
+    git_proves_tree,
     normalize_level,
     resolve_tool_command,
 )
@@ -860,7 +861,8 @@ def detect_languages(
     each nested .git/ as a separate root and ignore the parent .gitignore.
     """
     if gi is None:
-        gi = GitignoreFilter(plugin_root)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(plugin_root, tracked_safe=git_proves_tree(plugin_root) is None)
 
     languages: dict[str, list[Path]] = {}
 
