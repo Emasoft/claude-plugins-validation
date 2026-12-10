@@ -26,7 +26,16 @@ _LEAK = "/" + "/".join(("Users", "alicedev", "secret", "notes.txt"))
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    # Global excludes and hooks off on every call, as in _aqdk6633_fixtures.git: the machine config must not decide
+    # what a fixture stages or commits.
+    base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run([*base, *args], cwd=root, check=True, capture_output=True, text=True)
+
+
+def _commit(root: Path) -> None:
+    """TRDD-AQDK6633 WHY: git proves what ships only with a commit; with none every file is scanned, nothing is
+    vendored or untracked, so a fixture meant as a real repository commits."""
+    _git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "x")
 
 
 def _plugin(root: Path) -> Path:
@@ -56,6 +65,7 @@ def test_plugin_inside_unrelated_parent_repo_scans_vendored_dir(tmp_path: Path) 
     _git(parent, "init", "-q")
     _write(parent, "README.md", "x\n")
     _git(parent, "add", "README.md")
+    _commit(parent)
     plug = _plugin(parent / "plug")
     _write(plug, "external/x.md", f"see {_LEAK}\n")
     # plugin.json is NOT tracked by the parent: the parent index proves nothing.
@@ -69,6 +79,7 @@ def test_plugin_tracked_inside_parent_repo_uses_its_index(tmp_path: Path) -> Non
     _git(parent, "init", "-q")
     plug = _plugin(parent / "plug")
     _git(parent, "add", "plug/.claude-plugin/plugin.json")
+    _commit(parent)
     _write(plug, "external/x.md", f"see {_LEAK}\n")
     # Accepted repo (manifest tracked): untracked external/ content is skipped.
     assert cvc.is_vendored_path(Path("external/x.md"), plug)
@@ -84,6 +95,7 @@ def test_git_index_file_env_is_ignored(tmp_path: Path, monkeypatch: pytest.Monke
     _git(root, "init", "-q")
     _write(root, "external/x.md", "x\n")
     _git(root, "add", "external/x.md")
+    _commit(root)
     empty = tmp_path / "empty.idx"
     _git(root, "read-tree", "--empty", f"--index-output={empty}")
     monkeypatch.setenv("GIT_INDEX_FILE", str(empty))
@@ -97,6 +109,8 @@ def test_git_index_file_env_is_ignored(tmp_path: Path, monkeypatch: pytest.Monke
 def test_abs_and_dotdot_never_vendored(tmp_path: Path, rel: str) -> None:
     root = _plugin(tmp_path / "p")
     _git(root, "init", "-q")
+    _git(root, "add", ".claude-plugin/plugin.json")
+    _commit(root)
     assert not cvc.is_vendored_path(Path(rel), root)
     assert not cvc.is_untracked_in_git(Path(rel), root)
     assert cvc.is_untracked_in_git(Path("research"), root)  # control: untracked, relative
@@ -106,6 +120,8 @@ def test_abs_and_dotdot_never_vendored(tmp_path: Path, rel: str) -> None:
 def test_toc_reference_reanchored_on_plugin_root(tmp_path: Path) -> None:
     root = _plugin(tmp_path / "p")
     _git(root, "init", "-q")
+    _git(root, "add", ".claude-plugin/plugin.json")
+    _commit(root)
     skill = root / "skills" / "s"
     skill.mkdir(parents=True)
     # A reference inside the skill dir to an untracked vendored subtree is skipped;
@@ -134,6 +150,8 @@ def test_security_entry_points_never_call_is_vendored_path(tmp_path: Path, monke
     monkeypatch.setattr(cvc, "is_vendored_path", _boom)
     root = _plugin(tmp_path / "p")
     _git(root, "init", "-q")
+    _git(root, "add", ".claude-plugin/plugin.json")
+    _commit(root)
     _write(root, "external/leak.md", f"path {_LEAK}\n")  # untracked vendored dir
     report = cvc.ValidationReport()
     cvc.scan_directory_for_private_info(root, report, respect_gitignore=False)
@@ -203,6 +221,7 @@ def test_gitignored_root_dir_skips_only_untracked(tmp_path: Path, track: bool) -
     _git(root, "add", ".claude-plugin/plugin.json", ".gitignore")
     if track:
         _git(root, "add", "-f", "research/n.md")
+    _commit(root)
     report = cvc.ValidationReport()
     vp.validate_structure(root, report)
     hits = [r for r in report.results if "RC-NONSTD-DIR-001" in r.message and "'research/'" in r.message]

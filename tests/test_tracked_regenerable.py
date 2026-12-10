@@ -30,9 +30,16 @@ def _git_repo(tmp_path: Path, files: dict[str, str], *, track: list[str] | None 
     root = tmp_path / "plug"
     root.mkdir()
     _write(root, files)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    # Global excludes and hooks off and a fixed identity on every call, as in _aqdk6633_fixtures.git: the machine
+    # config must not decide what the fixture stages or commits.
+    git = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    git += ["-c", "user.email=t@t.t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd=root, check=True)
     names = track if track is not None else sorted(files)
-    subprocess.run(["git", "add", "--", *names], cwd=root, check=True)
+    subprocess.run([*git, "add", "--", *names], cwd=root, check=True)
+    # TRDD-AQDK6633 WHY: git proves what ships only with a commit; with none every file on disk is scanned, so the
+    # fixture commits to stay a real repository.
+    subprocess.run([*git, "commit", "-qm", "x"], cwd=root, check=True, capture_output=True)
     return root
 
 
