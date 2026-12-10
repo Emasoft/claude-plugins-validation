@@ -66,6 +66,29 @@ _current_phase: str | None = None
 _phase_started_at: float = 0.0
 _armed = False
 _timer: threading.Timer | None = None
+# Files the budget abort must remove before os._exit (which skips atexit). Paths only, never callables:
+# a callable run on the abort path could stall the abort this module exists to guarantee.
+_cleanup_paths: list[str] = []
+
+
+def register_cleanup_path(path: str) -> None:
+    """Have the budget abort unlink the file ``path`` just before ``os._exit`` (issue #319).
+
+    ``os._exit`` skips atexit, so a temp file a process would normally remove at exit was left behind
+    by every budget abort. Registering the path fixes that without any callback on the abort path.
+    """
+    with _lock:
+        if path not in _cleanup_paths:
+            _cleanup_paths.append(path)
+
+
+def _unlink_cleanup_paths() -> None:
+    """Best-effort unlink of the registered files; an error never stops the abort."""
+    for path in list(_cleanup_paths):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass  # already gone, or not removable: the abort goes on either way
 
 
 def note_phase_start(name: str) -> None:
@@ -201,6 +224,7 @@ def _fire(budget_s: float, started_at: float) -> None:
         pass
     _dump_thread_stacks()
     _reap_children()
+    _unlink_cleanup_paths()
     # NOT sys.exit: that raises SystemExit in THIS thread, which the stuck main
     # thread would never observe, and the process would hang on regardless.
     os._exit(EXIT_BUDGET_EXCEEDED)
@@ -253,3 +277,4 @@ def _reset() -> None:
             _timer.cancel()
         _armed = False
         _timer = None
+        _cleanup_paths.clear()  # test isolation: registered paths never leak into the next in-process run

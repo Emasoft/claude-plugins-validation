@@ -8757,23 +8757,48 @@ def save_report_and_print_summary(
     # never reach print_compact_summary (its receipt names a report that does not
     # exist). SystemExit, not a return value: every caller would otherwise have to
     # learn a new signal, and one that ignored it would print a clean verdict.
-    tmp_path = report_path.with_suffix(report_path.suffix + ".tmp")
+    # H2 hardening of #315: a fixed `<report>.tmp` name is predictable, and write_text on it follows a
+    # symlink planted there (the victim file was overwritten with the report). The report goes to a
+    # tempfile.mkstemp file instead: a NEW file with an unpredictable name (O_EXCL, mode 0600) in the
+    # same directory, so os.replace stays atomic. os.replace replaces a symlink at the TARGET path
+    # itself and never follows it. The temp is removed on EVERY failure path, not only OSError.
+    import tempfile
+
+    tmp_name: str | None = None
     try:
         report_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path.write_text(buffer.getvalue())
-        os.replace(tmp_path, report_path)
-    except OSError as exc:
+        fd, tmp_name = tempfile.mkstemp(dir=report_path.parent, prefix=report_path.name + ".", suffix=".tmp")
         try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass  # best effort; the run is failing closed either way
+            tmp_file = os.fdopen(fd, "w")
+        except BaseException:
+            os.close(fd)  # fdopen failed: the descriptor is still ours to close
+            raise
+        with tmp_file:
+            tmp_file.write(buffer.getvalue())
+        os.replace(tmp_name, report_path)
+        tmp_name = None
+    except OSError as exc:
         import errno as _errno
 
         reason = _errno.errorcode.get(exc.errno, type(exc).__name__) if exc.errno else type(exc).__name__
         # Fixed text, never `title`: several callers put the validated file path in the title
         # ("Hook Validation: <path>", "Agent Validation: <file>"), and the path must not be printed.
+        # The output-error findings already recorded on the report (for example a denied cache-audit
+        # sibling, `_run_cache_audit_separate`) are printed too: the main report is not written, so
+        # stderr is the only place they can be seen. Only messages that start with the rule tag, as
+        # fixed text with an errno name and no path, and escaped so they stay on one line.
+        for finding in report.results:
+            message = str(getattr(finding, "message", ""))
+            if message.startswith("[RC-REPORT-OUTPUT-001]"):
+                print(ascii(message[:300])[1:-1], file=sys.stderr)
         print(f"[RC-REPORT-OUTPUT-001] detailed report could not be written: {reason}", file=sys.stderr)
         raise SystemExit(EXIT_CRITICAL) from None
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass  # best effort; the run is failing either way
 
     # Print compact summary to real stdout
     print_compact_summary(

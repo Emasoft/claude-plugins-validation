@@ -535,9 +535,10 @@ _VALIDATE_TIMEOUT_S = 600
 # left the group and still holds a pipe end (the direct child is dead by then either way).
 _REAP_AFTER_KILL_S = 10
 _ORPHAN_GUARD = SCRIPTS_DIR / "cpv_orphan_guard.py"
-_UNGUARDED_NOTICE = (
-    "cpv_pre_install_scan: orphan guard missing; the validator runs without protection against a killed scan"
-)
+
+
+class _OrphanGuardMissing(FileNotFoundError):
+    """The orphan-guard file is not there, so the validator was not started."""
 
 
 def _kill_process_group(proc: subprocess.Popen[str]) -> None:
@@ -553,12 +554,39 @@ def _kill_process_group(proc: subprocess.Popen[str]) -> None:
         pass
 
 
+def _resolve_executable(name: str) -> str:
+    """Resolve ``name`` to an absolute executable path from ABSOLUTE ``PATH`` entries only.
+
+    ``shutil.which`` (and a plain ``Popen``) treat an empty or relative ``PATH`` entry as the current
+    directory, so a ``uv`` planted in a working directory would run (#276 hardening). Empty and
+    relative entries are skipped, and a ``name`` that contains a separator must itself be absolute.
+    Raises ``FileNotFoundError`` when nothing qualifies, as a plain ``Popen`` would.
+    """
+    if os.sep in name or (os.altsep is not None and os.altsep in name):
+        found = shutil.which(name) if os.path.isabs(name) else None
+    else:
+        absolute_entries = [
+            entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry and os.path.isabs(entry)
+        ]
+        found = shutil.which(name, path=os.pathsep.join(absolute_entries)) if absolute_entries else None
+    if found is None or not os.path.isabs(found):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
+    return found
+
+
 def _run_in_own_process_group(cmd: list[str], *, timeout: float, cwd: Path) -> subprocess.CompletedProcess[str]:
     """Run ``cmd`` like ``subprocess.run(capture_output=True, text=True)``, killing its whole group on timeout.
 
     Raises ``subprocess.TimeoutExpired`` (as ``subprocess.run`` does) only after the process
     group is killed and the direct child reaped, so no validator process outlives the call.
-    On POSIX the group also dies when this process dies (cpv_orphan_guard.py).
+    On POSIX the group also dies when this process dies (cpv_orphan_guard.py). If that guard
+    file is missing, ``cmd`` is not started and ``_OrphanGuardMissing`` is raised.
+
+    Known limit: a descendant that leaves the group on purpose (``setsid``) is not reached by the
+    group kill. If it also closes the pipes this call returns normally and the descendant keeps
+    running; if it keeps a pipe open this call returns only after ``_REAP_AFTER_KILL_S`` more
+    seconds, as a timeout, with the descendant still alive. The scanner that leaves the group
+    on purpose is covered by its own guard (cpv_skill_scanner.py).
     """
     write_fd: int | None = None
     if sys.platform == "win32":
@@ -570,16 +598,19 @@ def _run_in_own_process_group(cmd: list[str], *, timeout: float, cwd: Path) -> s
             cwd=cwd,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
         )
-    elif _ORPHAN_GUARD.is_file():
-        # The guard runs only an absolute path to an existing executable, so resolve it here; a
-        # missing binary still raises FileNotFoundError as a plain Popen would.
-        resolved = shutil.which(cmd[0])
-        if resolved is None:
-            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), cmd[0])
+    else:
+        # Resolve in THIS process, from absolute PATH entries only: a bare name would otherwise
+        # search the parent cwd for an empty or relative PATH entry. A missing binary still
+        # raises FileNotFoundError.
+        argv = [_resolve_executable(cmd[0]), *cmd[1:]]
+        # Fail closed (#276): without the guard, a killed scan would leave the validator running
+        # on untrusted input, so the validator is not started at all.
+        if not _ORPHAN_GUARD.is_file():
+            raise _OrphanGuardMissing(errno.ENOENT, "orphan guard missing", str(_ORPHAN_GUARD))
         read_fd, write_fd = os.pipe()  # os.pipe fds are close-on-exec: only the guard gets read_fd
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-I", str(_ORPHAN_GUARD), str(read_fd), "--", os.path.abspath(resolved), *cmd[1:]],
+                [sys.executable, "-I", str(_ORPHAN_GUARD), str(read_fd), "--", *argv],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -592,13 +623,6 @@ def _run_in_own_process_group(cmd: list[str], *, timeout: float, cwd: Path) -> s
             raise
         finally:
             os.close(read_fd)
-    else:
-        # Broken install (guard file missing): still run, with the timeout group kill, and say on
-        # stderr that the protection against a killed scan process is lost.
-        print(_UNGUARDED_NOTICE, file=sys.stderr)
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd, start_new_session=True
-        )
     try:
         with proc:  # __exit__ closes the pipes and reaps the direct child
             try:
@@ -721,6 +745,36 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
             "error": f"validate_plugin did not finish within {_VALIDATE_TIMEOUT_S} s; its process group was killed",
             "raw_stderr": "",
         }
+    except _OrphanGuardMissing:
+        # Broken install: the guard file is gone. Its own message, so it is not read as "uv missing".
+        return 2, {
+            "error": "the orphan guard (scripts/cpv_orphan_guard.py) is missing; the scan did not run",
+            "raw_stderr": "",
+        }
+    except FileNotFoundError:
+        # uv was not found in any ABSOLUTE PATH entry (_resolve_executable): the scan did not run.
+        return 2, {
+            "error": "uv could not be resolved from an absolute PATH entry (or the working directory is missing); the scan did not run",
+            "raw_stderr": "",
+        }
+    except UnicodeDecodeError:
+        # The validator printed bytes that are not UTF-8. Fixed text: the bytes are not echoed.
+        return 2, {"error": "validate_plugin emitted invalid output (not UTF-8)", "raw_stderr": ""}
+
+    # Only the documented finding codes of `--strict` (0 clean, 1 CRITICAL, 2 MAJOR, 3 MINOR, 4 NIT)
+    # can come with a verdict. A negative code is death by a signal (SIGKILL, SIGTERM, ...); anything
+    # else is a crash, the watchdog (124) or a missing interpreter. None of those is CLEAN (#276
+    # hardening): the validator did not finish, whatever its stdout says.
+    if result.returncode not in (0, 1, 2, 3, 4):
+        how = (
+            f"was killed by signal {-result.returncode}"
+            if result.returncode < 0
+            else f"exited with the undocumented code {result.returncode}"
+        )
+        return 2, {
+            "error": f"validate_plugin did not finish: it {how}",
+            "raw_stderr": result.stderr.strip(),
+        }
 
     # validate_plugin.py has early-exit error paths (path-not-found, "this is a
     # marketplace not a plugin", SKILL.md-at-root, etc.) that print to stderr
@@ -741,7 +795,7 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     # gracefully below; we never mask a real failure, only a preamble.
     try:
         raw = json.loads(result.stdout)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):  # JSONDecodeError is a ValueError; absurd nesting raises RecursionError
         candidate = _extract_json_object(result.stdout)
         if candidate is None:
             return 2, {
@@ -751,7 +805,7 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
             }
         try:
             raw = json.loads(candidate)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return 2, {
                 "error": "validate_plugin emitted unparseable JSON",
                 "raw_stdout": result.stdout,
@@ -764,7 +818,19 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     # renders the inline top-5 findings for plugin/marketplace targets exactly
     # as it does for the native-skillaudit skill/loose path. Without this, the
     # BLOCKED report for a plugin would silently list zero findings.
-    counts = raw.get("counts", {}) if isinstance(raw.get("counts"), dict) else {}
+    counts = raw.get("counts") if isinstance(raw, dict) else None
+    # The real report (validate_plugin.print_json) always has a `counts` dict with integer
+    # critical/major and a `results` list. A missing or wrongly typed key must never read as zero
+    # findings, and a non-object top level (`[]`, `null`) has no counts at all: exit 2, never CLEAN.
+    if not (
+        isinstance(counts, dict)
+        and isinstance(raw.get("results"), list)
+        and all(type(counts.get(key)) is int and counts[key] >= 0 for key in ("critical", "major"))
+    ):
+        return 2, {
+            "error": "validate_plugin emitted invalid output (not a validation report)",
+            "raw_stderr": result.stderr.strip(),
+        }
     findings = [
         {
             "severity": str(r.get("level", "")).lower(),
@@ -786,8 +852,16 @@ def _run_validate_plugin(root: Path, *, marketplace_only: bool = False) -> tuple
     # passing it through verbatim would mis-report a MAJOR plugin as exit 2
     # ("usage error") and a NIT-only plugin as a non-zero "blocked". The
     # install decision is purely about CRITICAL/MAJOR, matching the native path.
-    crit = int(counts.get("critical", 0) or 0)
-    major = int(counts.get("major", 0) or 0)
+    crit = counts["critical"]
+    major = counts["major"]
+    # The child's exit code is only a cross-check that can make the result WORSE (#276 hardening):
+    # a code that claims findings (1 = CRITICAL, 2 = MAJOR) which the counts do not show means the
+    # output is not that validator's real report (planted or truncated JSON), so it is exit 2.
+    if (result.returncode == 1 and crit == 0) or (result.returncode == 2 and crit == 0 and major == 0):
+        return 2, {
+            "error": f"validate_plugin exited {result.returncode} but its JSON reports no such finding (invalid output)",
+            "raw_stderr": result.stderr.strip(),
+        }
     rc = 0 if (crit == 0 and major == 0) else 1
     return rc, summary
 

@@ -263,12 +263,32 @@ def test_control_old_call_shape_leaves_the_validator_tree_on_sigkill(tmp_path: P
 
 
 @posix_only
-def test_missing_guard_still_runs_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    """Broken install: no guard file. The command still runs, with one fixed stderr line."""
+def test_missing_guard_never_starts_the_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Broken install: no guard file. Fail closed: the command is not started."""
     monkeypatch.setattr(scan, "_ORPHAN_GUARD", tmp_path / "missing_guard.py")
-    result = scan._run_in_own_process_group([sys.executable, "-c", "print(7)"], timeout=30, cwd=tmp_path)
-    assert result.returncode == 0 and result.stdout.strip() == "7"
-    assert capsys.readouterr().err.strip() == scan._UNGUARDED_NOTICE
+    marker = tmp_path / "started.txt"
+    child = f'open({str(marker)!r}, "w").write("x")'
+    with pytest.raises(scan._OrphanGuardMissing):
+        scan._run_in_own_process_group([sys.executable, "-c", child], timeout=30, cwd=tmp_path)
+    assert not marker.exists(), "the command ran without the orphan guard"
+
+
+@posix_only
+def test_missing_guard_is_exit_2_with_its_own_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan reports that it did not run, and names the guard, not a missing uv."""
+    monkeypatch.setattr(scan, "_ORPHAN_GUARD", tmp_path / "missing_guard.py")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    marker = tmp_path / "started.txt"
+    (fake_bin / "uv").write_text(f"#!/bin/sh\necho x > {marker}\n", encoding="utf-8")
+    (fake_bin / "uv").chmod(0o755)
+    monkeypatch.setenv("PATH", str(fake_bin))
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    rc, info = scan._run_validate_plugin(plugin)
+    assert rc == 2
+    assert "orphan guard" in info["error"]
+    assert not marker.exists()
 
 
 @posix_only
