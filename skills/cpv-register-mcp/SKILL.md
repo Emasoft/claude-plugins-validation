@@ -63,19 +63,19 @@ Copy this checklist and track your progress:
 
 ```bash
 # Node.js MCP server (stdio)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
   --type mcp --name todo \
   --command 'node "${CLAUDE_PLUGIN_ROOT}/servers/todo/index.js"'
 
 # Python MCP server (stdio) — `--with mcp` injects the MCP SDK from PyPI into
 # the ephemeral env. Do NOT pass `--with sqlite3`: sqlite3 ships in the Python
 # stdlib and has no PyPI distribution, so `--with sqlite3` fails to resolve.
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
   --type mcp --name db \
   --command 'uv run --with mcp python "${CLAUDE_PLUGIN_ROOT}/servers/db/server.py"'
 
 # HTTP transport (uncommon — only for remote services)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
   --type mcp --name api --http-url "https://api.example.com/mcp"
 ```
 

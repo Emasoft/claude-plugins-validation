@@ -59,12 +59,12 @@ newlines from copy-paste), and runs verification automatically.
 
 ```bash
 # One call, both repos, atomic — this is the canonical form
-uv run python scripts/set_marketplace_pat.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py \
   "<PLUGIN_OWNER>/<PLUGIN_REPO>" \
   "<MARKETPLACE_OWNER>/<MARKETPLACE_REPO>"
 
 # Verification without exposing the value
-uv run python scripts/set_marketplace_pat.py --verify-only \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py --verify-only \
   "<PLUGIN_OWNER>/<PLUGIN_REPO>" \
   "<MARKETPLACE_OWNER>/<MARKETPLACE_REPO>"
 ```

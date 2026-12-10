@@ -230,7 +230,7 @@ jq . hooks/hooks.json && echo "✓ Valid JSON"
 
 ```bash
 # Validate with this plugin's script
-uv run python scripts/validate_skill.py /path/to/skill
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_skill.py /path/to/skill
 
 # Or with OpenSpec validator (ignores Claude Code fields)
 skills-ref validate /path/to/skill
@@ -295,7 +295,7 @@ skills-ref validate /path/to/skill
 ### MCP Validation Command
 
 ```bash
-uv run python scripts/validate_mcp.py /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_mcp.py /path/to/plugin
 ```
 
 ---
@@ -398,7 +398,7 @@ uv run python scripts/validate_mcp.py /path/to/plugin
 ### Marketplace Validation Command
 
 ```bash
-uv run python scripts/validate_marketplace.py /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py /path/to/marketplace --verbose
 ```
 
 ---
@@ -500,7 +500,7 @@ chmod +x scripts/*.sh
 - [ ] Verify validate_plugin.py passes (it owns repo-wide lint via cpv_lint_engine since v2.64.0)
 
 ```bash
-uv run python scripts/validate_plugin.py /path/to/plugin --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/plugin --verbose
 ```
 
 ### Version Consistency
@@ -517,19 +517,19 @@ uv run python scripts/validate_plugin.py /path/to/plugin --verbose
 
 ```bash
 # Validate entire plugin
-uv run python scripts/validate_plugin.py /path/to/plugin --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/plugin --verbose
 
 # Validate hooks only
-uv run python scripts/validate_hook.py /path/to/hooks.json
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_hook.py /path/to/hooks.json
 
 # Validate skills only
-uv run python scripts/validate_skill.py /path/to/skill
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_skill.py /path/to/skill
 
 # Validate MCP only
-uv run python scripts/validate_mcp.py /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_mcp.py /path/to/plugin
 
 # Validate marketplace
-uv run python scripts/validate_marketplace.py /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py /path/to/marketplace --verbose
 
 # OpenSpec skill validation
 skills-ref validate /path/to/skill
@@ -549,7 +549,7 @@ skills-ref validate /path/to/skill
 For CI/CD integration, use `--json` flag:
 
 ```bash
-uv run python scripts/validate_plugin.py /path/to/plugin --json > results.json
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/plugin --json > results.json
 ```
 
 ---

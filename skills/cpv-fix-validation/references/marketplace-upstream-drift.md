@@ -254,7 +254,7 @@ Three escape hatches, in order of granularity:
 3. **Per-CI-run** (air-gapped pipeline):
    ```bash
    export CPV_SKIP_UPSTREAM_CROSS_CHECK=1
-   uv run python scripts/validate_marketplace.py <path> --strict
+   uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py <path> --strict
    ```
 
 Do NOT use the env-var bypass in `publish.py` — Gate 0 explicitly rejects

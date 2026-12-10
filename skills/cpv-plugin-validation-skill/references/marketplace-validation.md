@@ -598,7 +598,7 @@ The validator checks:
 ### Validation Command
 
 ```bash
-uv run python scripts/validate_marketplace.py /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py /path/to/marketplace --verbose
 ```
 
 ---
@@ -755,7 +755,7 @@ The validator checks:
 ### Validation Command
 
 ```bash
-uv run python scripts/validate_marketplace.py /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py /path/to/marketplace --verbose
 ```
 
 Example output:
@@ -1103,7 +1103,7 @@ The `repo` field is required for `github` sources and must be in `owner/repo` fo
 ### Validation Command
 
 ```bash
-uv run python scripts/validate_marketplace.py /path/to/marketplace
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py /path/to/marketplace
 ```
 
 ### Testing Installation

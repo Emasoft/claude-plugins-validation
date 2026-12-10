@@ -87,12 +87,12 @@ LEDGER_JSON="$REPORT_DIR/${TS}-${SLUG}.ledger.json"
 LEDGER_TXT="$REPORT_DIR/${TS}-${SLUG}.ledger.txt"
 # ALWAYS go through the launcher — direct invocation of validate_cache.py
 # from the plugin cache will fail with "remote location" environment-isolation error.
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   cache "<plugin_or_project_path>" --json "$FINDINGS_JSON"
 # Build the compact ledger — groups findings by file, splits into mech/intel buckets,
 # pre-tags each WARNING BLOCKING/advisory. Read ledger.txt, never the full JSON.
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_ledger.py" build \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_ledger.py" build \
   --json "$FINDINGS_JSON" --out "$LEDGER_JSON" --text "$LEDGER_TXT"
 ```
 
@@ -105,13 +105,13 @@ Read `<ledger.txt>` — NEVER the full JSON findings. The ledger groups findings
 **Reset the oscillation state ONCE** before the first fix batch (all modes enter Phase 2, so this is the single reset point regardless of `from_report` skipping Phase 1):
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py" reset --state <loopstate.json>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py" reset --state <loopstate.json>
 ```
 
 **MECH first — zero-LLM set.** Run the deterministic codemod on every `mech`-bucket finding (`fixable:true` in the ledger) before touching any file:
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" apply \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" apply \
   --json <findings.json> --apply
 ```
 
@@ -132,12 +132,12 @@ Re-run the validator against the same target, rebuild the compact delta ledger, 
 
 ```bash
 # One Bash call — substitute actual <findings.json>/<ledger.*> paths from Phase 1.
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   cache "<plugin_or_project_path>" --json <findings.json>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_ledger.py" build \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_ledger.py" build \
   --json <findings.json> --out <ledger.json> --text <ledger.txt>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py" \
   record --state <loopstate.json> --findings <findings.json>  # → CONVERGED | PROGRESS | CYCLE
 ```
 

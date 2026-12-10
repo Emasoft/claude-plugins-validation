@@ -574,8 +574,19 @@ def run_snyk_agent_scan(
             exit_code=-1,
         )
 
+    # TRDD-DH9JVMUC: the scanner runs in a temp dir, not the caller cwd, so every target
+    # must be ABSOLUTE (os.path.abspath, not resolve(), to keep the path the caller named):
+    # a relative plugin path such as "." would point at that temp dir once the cwd moves.
+    abs_plugin_path = Path(os.path.abspath(plugin_path))
+    if _path_is_inside(tempfile.gettempdir(), abs_plugin_path):
+        # TMPDIR points inside the target: the staging tree and the launch cwd would both
+        # land inside it. Checked BEFORE anything is created.
+        return _skipped(
+            "the temp dir is inside the scanned plugin; set TMPDIR outside it to run Snyk Agent Scan",
+            exit_code=-1,
+        )
     try:
-        staging_root, manifest = build_staged_tree(plugin_path)
+        staging_root, manifest = build_staged_tree(abs_plugin_path)
     except OSError as exc:
         # build_staged_tree already tore down its partial tree; a staging
         # failure is a VISIBLE skip (invariant 3), never a silent gap or crash.
@@ -584,7 +595,7 @@ def run_snyk_agent_scan(
             exit_code=-4,
         )
     try:
-        targets: list[Path] = [*native_skill_targets(plugin_path)]
+        targets: list[Path] = [*native_skill_targets(abs_plugin_path)]
         if staging_root is not None:
             targets.append(staging_root)
 
@@ -596,24 +607,31 @@ def run_snyk_agent_scan(
             )
 
         cmd = build_scan_command(targets)
-
-        try:
-            completed = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_seconds,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            return _skipped(
-                f"Snyk Agent Scan timed out after {timeout_seconds}s (override CPV_SNYK_SCAN_TIMEOUT_S)",
-                exit_code=-2,
-                raw_stdout=_decode(exc.stdout),
-                raw_stderr=_decode(exc.stderr),
-            )
-        except (FileNotFoundError, OSError) as exc:
-            return _skipped(f"snyk-agent-scan invocation failed: {exc}", exit_code=-3, raw_stderr=str(exc))
+        # TRDD-DH9JVMUC: `uv run` discovers project files (pyproject.toml, uv.toml,
+        # .python-version, .venv) from its working directory (it was reported executing a
+        # planted .venv interpreter on uv 0.13.9; not reproduced here); uvx was measured ignoring
+        # a planted uv.toml and .python-version. Either way, never let the plugin under scan be
+        # the launcher cwd: run it in a fresh empty temp dir (not the staging root, which holds plugin text).
+        # ignore_cleanup_errors: a surviving grandchild must not turn a skip into a crash.
+        with tempfile.TemporaryDirectory(prefix="cpv-snyk-cwd-", ignore_cleanup_errors=True) as run_cwd:
+            try:
+                completed = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                    cwd=run_cwd,
+                )
+            except subprocess.TimeoutExpired as exc:
+                return _skipped(
+                    f"Snyk Agent Scan timed out after {timeout_seconds}s (override CPV_SNYK_SCAN_TIMEOUT_S)",
+                    exit_code=-2,
+                    raw_stdout=_decode(exc.stdout),
+                    raw_stderr=_decode(exc.stderr),
+                )
+            except (FileNotFoundError, OSError) as exc:
+                return _skipped(f"snyk-agent-scan invocation failed: {exc}", exit_code=-3, raw_stderr=str(exc))
 
         stdout = completed.stdout or ""
 
@@ -773,4 +791,18 @@ def _relativise(file_path: str, plugin_root: Path) -> str:
     try:
         return str(Path(file_path).relative_to(plugin_root))
     except ValueError:
+        pass
+    # TRDD-DH9JVMUC: the scanner now gets absolute targets, so it reports absolute
+    # paths even when the caller named the plugin relatively (e.g. "."). Retry against
+    # the absolute root so the report keeps the plugin-relative path, not a host path.
+    try:
+        return str(Path(file_path).relative_to(os.path.abspath(plugin_root)))
+    except ValueError:
         return file_path
+
+
+def _path_is_inside(child: str | Path, parent: str | Path) -> bool:
+    """True when ``child`` is ``parent`` or below it, after resolving symlinks on both."""
+    c = os.path.realpath(child)
+    p = os.path.realpath(parent)
+    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)

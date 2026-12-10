@@ -43,7 +43,7 @@ A single line printed to stdout in the form `manage_plugin.py v<TOOL_VERSION>`, 
 ## Examples
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --version
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --version
 ```
 
 ## Resources

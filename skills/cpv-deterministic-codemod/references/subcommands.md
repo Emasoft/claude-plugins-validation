@@ -35,19 +35,19 @@ The former `external-skip-list` subcommand was REMOVED (issue #237): CPV no long
 
 ```bash
 # 1. Audit first — capture baseline finding counts
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   plugin /path/to/plugin --report /tmp/before.md
 
 # 2. Dry-run codemod — review the proposed diff
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" all \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" all \
   --plugin /path/to/plugin
 
 # 3. Apply
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" all \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" all \
   --plugin /path/to/plugin --apply
 
 # 4. Re-audit — confirm finding counts dropped
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   plugin /path/to/plugin --report /tmp/after.md
 
 # 5. Diff the two reports to see what was actually fixed

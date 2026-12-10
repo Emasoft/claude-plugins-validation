@@ -67,15 +67,17 @@ downstream security agents triage these for verification.
 ## Execution
 
 ```bash
-uv run --isolated --no-project --no-config python "$CLAUDE_PLUGIN_ROOT/scripts/cpv_pre_install_scan.py" "$ARGUMENTS"
+uvx --python '>=3.12' --with pyyaml --with pathspec python "$CLAUDE_PLUGIN_ROOT/scripts/cpv_pre_install_scan.py" "$ARGUMENTS"
 ```
 
 On exit:
 
 * On exit 0, report no blocking findings; review static mod capabilities
   before deciding whether to install.
-* Blocked → list the top 5 most severe findings inline and tell the
-  user **NOT** to install; the report file path is printed for the
+* Blocked → list the top 5 most severe findings inline, relay the
+  "Mod capabilities:" block the script prints (each capability line, or its
+  "No mod capabilities reported." line), and tell the user **NOT** to
+  install; the report file path is printed for the
   user to share with the plugin author or the security agent.
 
 The sandbox is cleaned up automatically (use `--keep-sandbox` to

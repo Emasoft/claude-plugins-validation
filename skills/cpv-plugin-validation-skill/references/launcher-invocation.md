@@ -29,7 +29,7 @@ fi
 mkdir -p "$MAIN_ROOT/reports_dev/validate_<component>"
 REPORT_FILE="$MAIN_ROOT/reports_dev/validate_<component>/$(date +%Y%m%d_%H%M%S%z)-<slug>.md"
 
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   <alias> "$TARGET_PATH" --report "$REPORT_FILE"
 ```
@@ -76,7 +76,7 @@ If you have the CPV source tree at hand (a development checkout, NOT the
 plugin cache), you may invoke validators directly:
 
 ```bash
-uv run --with pyyaml python scripts/validate_plugin.py /path/to/plugin --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/plugin --strict
 ```
 
 The remote-execution guard fires only when the script lives under the

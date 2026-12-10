@@ -54,12 +54,12 @@ Copy this checklist and track your progress:
 
 ```bash
 # Cross-platform Python delegation (recommended)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
   --type hook --event PostToolUse \
   --command 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/post_tool.py"'
 
 # Cross-platform Node delegation
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/my-plugin \
   --type hook --event SessionStart \
   --command 'node "${CLAUDE_PLUGIN_ROOT}/scripts/init.js"'
 ```

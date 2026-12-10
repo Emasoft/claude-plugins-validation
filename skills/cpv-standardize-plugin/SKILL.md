@@ -24,13 +24,13 @@ Audits existing plugin or marketplace repositories against CPV standards and aut
 
 1. **Audit a Plugin**:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize <plugin-path> [--report report.md]
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize <plugin-path> [--report report.md]
    ```
    Checks: 190+ validation rules, pipeline readiness, file inventory, .gitignore, README badges.
 
 2. **Fix a Plugin** (generates missing files, does NOT modify existing code):
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize <plugin-path> --fix [--dry-run]
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize <plugin-path> --fix [--dry-run]
    ```
 
 3. **After --fix**, manually fix remaining issues:
@@ -59,7 +59,7 @@ Copy this checklist and track your progress:
 
 4. **Audit/Fix a Marketplace**:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize_marketplace <path> [--fix] [--dry-run]
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize_marketplace <path> [--fix] [--dry-run]
    ```
 
 ## Output
@@ -74,19 +74,19 @@ Copy this checklist and track your progress:
 |-------|------------|
 | `standardize exit code 1` | Expected after --fix if warnings remain — fix manually |
 | Missing `plugin.json` | Target is not a plugin — check path |
-| `ModuleNotFoundError: yaml` | Use `uv run --with pyyaml python` |
+| `ModuleNotFoundError: yaml` | Use `uvx --python '>=3.12' --with pyyaml --with pathspec python` |
 
 ## Examples
 
 **Audit:**
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize ./my-plugin/
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize ./my-plugin/
 ```
 
 **Fix and re-validate:**
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize ./my-plugin/ --fix
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin ./my-plugin/ --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" standardize ./my-plugin/ --fix
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin ./my-plugin/ --strict
 ```
 
 ## Resources

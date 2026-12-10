@@ -92,16 +92,16 @@ and short-circuit when the answer is unambiguous. The helper:
 ### How to use the prefilter
 
 ```bash
-uv run python -c "
+uvx --python '>=3.12' --with pyyaml --with pathspec python -I - "${CLAUDE_PLUGIN_ROOT}" '<plugin_root>' <<'PY'
 from pathlib import Path
 import sys
-sys.path.insert(0, 'scripts')
+sys.path.insert(0, sys.argv[1] + "/scripts")
 from cpv_channel_source_predicate import classify_channel_source
-verdict = classify_channel_source(Path('<plugin_root>'))
+verdict = classify_channel_source(Path(sys.argv[2]))
 print('in_scope:', verdict.in_scope)
 for f in verdict.findings:
     print(f.severity, f.rule, f'{f.file}:{f.line}', f.message)
-"
+PY
 ```
 
 ### When to skip the Opus call

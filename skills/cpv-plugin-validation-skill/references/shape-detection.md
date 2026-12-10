@@ -95,7 +95,7 @@ AskUserQuestion. NEVER auto-pick option 1.
 
 When the user picks option 1, the agent invokes:
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
     "<source>" --list-only
 ```
 to enumerate detected components, presents the per-type list, asks the

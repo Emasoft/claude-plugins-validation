@@ -34,7 +34,7 @@ release automatically.
 3. **(Layout C only) Add self-marketplace**: also create the marketplace manifest with a single self-entry, source `"./"`. Both manifests share the same `name` and `version`.
 4. **Install workflows**: copy `ci.yml` and `release.yml` from plugin-workflows. Skip `notify-marketplace.yml` for Layout B/C (no separate marketplace repo).
 5. **Install git hooks**: `uv run python scripts/publish.py --install-hook`
-6. **Configure marketplace** (Layout A only): `uv run python scripts/set_marketplace_pat.py <owner>/<repo>`. Skip for B/C.
+6. **Configure marketplace** (Layout A only): `uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py <owner>/<repo>`. Skip for B/C.
 7. **Validate**: `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin . --strict`. Layout C also runs `validate_marketplace.py --strict` for name/version sync.
 8. **Commit and push**: stage, commit "Initial plugin scaffold", push to `main`
 

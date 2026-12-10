@@ -57,11 +57,11 @@ Copy this checklist and track your progress:
 
 ```bash
 # Explicit single dep, version-pinned
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --add dev-browser@@~1.2.0
 
 # Always preview first with --dry-run
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --add dev-browser \
   --dry-run
 ```

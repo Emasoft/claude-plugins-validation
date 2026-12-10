@@ -58,11 +58,11 @@ Copy this checklist and track your progress:
 
 ```bash
 # Discover what's there (no writes)
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
   /path/to/source-folder --list-only
 
 # Pack EVERY discovered component into a new plugin
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
   /path/to/source-folder /path/to/new-plugin \
   --name my-plugin --description "What the plugin does" \
   --author "Alice" --author-email "alice@example.com" \
@@ -70,7 +70,7 @@ uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.p
   --all
 
 # Pack only a subset (multi-select via --include)
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
   /path/to/source-folder /path/to/new-plugin \
   --name my-plugin \
   --author "Alice" --author-email "alice@example.com" \
@@ -78,7 +78,7 @@ uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.p
   --include "agent=my-agent"
 
 # JSON / remote-API mode
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
   /path/to/source /path/to/target --name my-plugin --all --json
 ```
 

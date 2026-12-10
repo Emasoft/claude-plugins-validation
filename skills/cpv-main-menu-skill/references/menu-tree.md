@@ -559,7 +559,7 @@ on the resolved path, then drill in. Per-leaf recipes:
 - **arg-prompt**: `Path to the plugin? (e.g. ~/Code/my-plugin/ — or just the plugin name for auto-discovery)`
 - **execution**:
   ```bash
-  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
     python "$LAUNCHER" plugin "$TARGET_PATH" --report "$MAIN_ROOT/reports_dev/validate_plugin/$TS-$SLUG.md"
   ```
 
@@ -596,7 +596,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the skill directory? (e.g. ./skills/my-skill/)`
 - **execution**:
   ```bash
-  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
     python "$LAUNCHER" skill "$TARGET_PATH" --report "$MAIN_ROOT/reports_dev/validate_skill/$TS-$SLUG.md"
   ```
 
@@ -605,7 +605,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the agent .md file? (e.g. ./agents/my-agent.md)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" agent "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" agent "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_agent/$TS-$SLUG.md"
   ```
 
@@ -614,7 +614,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the command .md file? (e.g. ./commands/my-command.md)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" command "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" command "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_command/$TS-$SLUG.md"
   ```
 
@@ -623,7 +623,7 @@ END THE TURN.
 - **arg-prompt**: `Path to hooks.json (or to the plugin root containing hooks/hooks.json)?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" hook "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" hook "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_hook/$TS-$SLUG.md"
   ```
 
@@ -632,7 +632,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin (or to .mcp.json directly)?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" mcp "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" mcp "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_mcp/$TS-$SLUG.md"
   ```
 
@@ -641,7 +641,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" lsp "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" lsp "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_lsp/$TS-$SLUG.md"
   ```
 
@@ -672,7 +672,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the project root? (validates .claude/output-styles/*.md frontmatter via the project-scope alias)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" project-scope "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" project-scope "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_project_scope/$TS-$SLUG.md"
   ```
 - **note**: there is no dedicated `validate_output_style.py`; output-style
@@ -683,7 +683,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin (or directly to a .claude/rules/ folder)?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" rules "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" rules "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_rules/$TS-$SLUG.md"
   ```
 
@@ -699,7 +699,7 @@ scored a clean 100/100 before this row existed.
 - **arg-prompt**: `Path to the agent .md file? (e.g. ./agents/my-agent.md)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" agent "$TARGET_PATH" --closure \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" agent "$TARGET_PATH" --closure \
     --report "$MAIN_ROOT/reports_dev/validate_agent/$TS-$SLUG-closure.md"
   ```
 - **note**: pass `--skills-root PATH` (repeatable) to pin the search roots
@@ -737,7 +737,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the marketplace folder? (containing .claude-plugin/marketplace.json)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" marketplace "$TARGET_PATH" --strict \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" marketplace "$TARGET_PATH" --strict \
     --report "$MAIN_ROOT/reports_dev/validate_marketplace/$TS-$SLUG.md"
   ```
 
@@ -746,7 +746,7 @@ END THE TURN.
 - **arg-prompt**: `GitHub spec? (owner/repo or https://github.com/owner/repo)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" github --marketplace "$REPO" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" github --marketplace "$REPO" \
     --report "$MAIN_ROOT/reports_dev/validate_github_marketplace/$TS-$(echo "$REPO" | tr '/' '_').md"
   ```
 
@@ -760,7 +760,7 @@ END THE TURN.
   i=0; until git -c http.lowSpeedLimit=100 -c http.lowSpeedTime=300 clone --depth 1 "$GIT_URL" "$TMPDIR_X/repo"; do
     i=$((i+1)); [ $i -ge 30 ] && exit 1; sleep 6
   done
-  uv run --with pyyaml python "$LAUNCHER" marketplace "$TMPDIR_X/repo" --strict \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" marketplace "$TMPDIR_X/repo" --strict \
     --report "$MAIN_ROOT/reports_dev/validate_marketplace/$TS-$(basename "$GIT_URL" .git).md"
   ```
 - **note**: respects `~/.claude/rules/github-timeouts.md` retry pattern. The
@@ -772,7 +772,7 @@ END THE TURN.
 - **arg-prompt**: `Path to settings.json containing the inline marketplaces block?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" settings-marketplace "$TARGET_PATH" --strict \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" settings-marketplace "$TARGET_PATH" --strict \
     --report "$MAIN_ROOT/reports_dev/validate_settings_marketplace/$TS-$SLUG.md"
   ```
 
@@ -803,7 +803,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the project root? (validates git-tracked elements: settings.json, agents/skills/commands/rules/output-styles, .mcp.json)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" project-scope "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" project-scope "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_project_scope/$TS-$SLUG.md"
   ```
 
@@ -812,7 +812,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the project root? (validates non-git-tracked elements: settings.local.json, gitignored components, ~/.claude.json per-project state)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" local-scope "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" local-scope "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_local_scope/$TS-$SLUG.md"
   ```
 
@@ -857,7 +857,7 @@ the same workflow directly from top-level row 3.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" xref "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" xref "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_xref/$TS-$SLUG.md"
   ```
 
@@ -866,7 +866,7 @@ the same workflow directly from top-level row 3.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" docs "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" docs "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_documentation/$TS-$SLUG.md"
   ```
 
@@ -875,7 +875,7 @@ the same workflow directly from top-level row 3.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" encoding "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" encoding "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_encoding/$TS-$SLUG.md"
   ```
 
@@ -884,7 +884,7 @@ the same workflow directly from top-level row 3.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" lint "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" lint "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/lint/$TS-$SLUG.md"
   ```
 
@@ -916,7 +916,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" enterprise "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" enterprise "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_enterprise/$TS-$SLUG.md"
   ```
 
@@ -925,7 +925,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" scoring "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" scoring "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_scoring/$TS-$SLUG.md"
   ```
 
@@ -934,7 +934,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" telemetry "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" telemetry "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_telemetry/$TS-$SLUG.md"
   ```
 
@@ -967,13 +967,13 @@ END THE TURN.
   2. `Run security --audit too? (yes/no)`
 - **execution** (without audit):
   ```bash
-  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
     python "$LAUNCHER" github --plugin "$REPO" --report "$MAIN_ROOT/reports_dev/validate_github_plugin/$TS-$(echo "$REPO" | tr '/' '_').md"
   ```
 - **execution** (with audit): append `--audit` before `--report`.
 - **fallback** (security-only direct URL ingestion, v2.48+):
   ```bash
-  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
     python "$LAUNCHER" security "https://github.com/$REPO" --report "$REPORT_FILE"
   ```
 
@@ -982,7 +982,7 @@ END THE TURN.
 - **arg-prompts**: same as 3.1.6.1
 - **execution**:
   ```bash
-  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
     python "$LAUNCHER" github --marketplace "$REPO" --report "$MAIN_ROOT/reports_dev/validate_github_marketplace/$TS-$(echo "$REPO" | tr '/' '_').md"
   ```
 
@@ -1236,9 +1236,9 @@ END THE TURN.
   2. `One-line description (what does the skill do)?`
 - **execution**:
   ```bash
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
     --type skill --name "$NAME" --description "$DESC"
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$PLUGIN_PATH"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$PLUGIN_PATH"
   ```
 - **post-execution**: auto-run `validate_plugin --strict` on the parent plugin so any drift is caught immediately. Print summary + report path.
 
@@ -1251,9 +1251,9 @@ END THE TURN.
   3. `Tools whitelist (comma-separated, e.g. "Read, Bash, Grep" — leave blank for default sonnet+all)?`
 - **execution**:
   ```bash
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
     --type agent --name "$NAME" --description "$DESC" --tools "$TOOLS"
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$PLUGIN_PATH"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$PLUGIN_PATH"
   ```
 - **post-execution**: auto-run `validate_plugin --strict`.
 
@@ -1266,9 +1266,9 @@ END THE TURN.
   3. `Allowed tools (e.g. "Bash(uv:*)" — leave blank to allow all)?`
 - **execution**:
   ```bash
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
     --type command --name "$NAME" --description "$DESC" --allowed-tools "$TOOLS"
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$PLUGIN_PATH"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$PLUGIN_PATH"
   ```
 - **post-execution**: auto-run `validate_plugin --strict`.
 
@@ -1281,7 +1281,7 @@ END THE TURN.
 - **pre-execution**: validate the command via `check_hook_command_cross_platform`. If it contains bash-only constructs (`set -euo pipefail`, `[[ ]]`, `$(<file)`, process substitution, brace expansion) OR POSIX-only tools (`jq`, `sed`, `awk`, `shellcheck`) — REJECT with the conversion-cheat-sheet from `pipeline-migration.md §3b` and re-prompt for the command.
 - **execution**:
   ```bash
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
     --type hook --event "$EVENT" --command "$COMMAND"
   ```
 - **post-execution**: auto-run `validate_plugin --strict` (will re-validate the new hook command).
@@ -1298,10 +1298,10 @@ END THE TURN.
 - **execution**:
   ```bash
   # stdio
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
     --type mcp --name "$NAME" --command "$COMMAND"
   # http
-  uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$PLUGIN_PATH" \
     --type mcp --name "$NAME" --http-url "$URL"
   ```
 - **post-execution**: auto-run `validate_plugin --strict` AND `validate_mcp --strict` (catches cross-source server-name shadowing).
@@ -1321,7 +1321,7 @@ The recovery path for "Phase 0 plugin-shape detection refused" — converts a fo
 
 - **discovery + selection** (BEFORE scaffolding):
   ```bash
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
       "$SOURCE" --list-only
   ```
   The script prints a table grouping discovered components by type. The menu agent then offers a multi-select prompt:
@@ -1347,7 +1347,7 @@ The recovery path for "Phase 0 plugin-shape detection refused" — converts a fo
 
 - **execution**:
   ```bash
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
       "$SOURCE" "$TARGET" \
       --name "$NAME" --description "$DESC" \
       --author "$AUTHOR" --author-email "$AUTHOR_EMAIL" \
@@ -1376,7 +1376,7 @@ Adds plugin dependencies to a target plugin's `plugin.json::dependencies` array 
 
 - **execution**:
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" "$TARGET" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" "$TARGET" \
       --add NAME[@MARKETPLACE[@VERSION]]   # repeat for each
       --from PATH-OR-URL                   # repeat for each
   ```
@@ -1449,7 +1449,7 @@ skill stays shared and is edited once:
   2. `Target architecture (1=all-in-one / 2=one-for-all / 3=plugin-omni)?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/convert_agent.py" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/convert_agent.py" \
     "$TARGET_PATH" --to "$MODE"
   ```
 - **note**: `one-for-all` reaches the per-skill fork by adding `context: fork`
@@ -1473,7 +1473,7 @@ driver captured per run — it never simulates one, and reports UNKNOWN instead.
   2. `Which variant files to compare? (any subset of all-in-one / one-for-all / plugin-omni)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" agent-eval "$ORIGINAL" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" agent-eval "$ORIGINAL" \
     --all-in-one "$AIO" --plugin-omni "$OMNI" --skills-root "$PLUGIN/skills" \
     --report "$MAIN_ROOT/reports_dev/cpv-agent-eval/$TS-$SLUG.md"
   ```
@@ -1528,7 +1528,7 @@ END THE TURN.
 
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" registry --list
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" registry --list
   ```
 
 #### 3.8.2 Install / update / enable / disable
@@ -1543,7 +1543,7 @@ END THE TURN.
   3. `Auto-fix orphaned entries? (yes/no — passes --fix)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" doctor [--quick] [--verbose] [--fix]
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" doctor [--quick] [--verbose] [--fix]
   ```
 - **note**: `--quick` is `manage_doctor.py`'s sub-second triage mode (skip the
   full sweep). It is mutually informative with the §3.7 migration table's
@@ -1555,7 +1555,7 @@ END THE TURN.
 - **arg-prompt**: `This will install cc-audit, tirith, trufflehog, semgrep, Cisco AI Defense skill-scanner, fclones, AND the optional google-re2 accelerator via brew/snap/pipx/cargo (silent, idempotent, per-platform). (SkillAudit is NOT installed here — it is a native in-process Python check that always runs, no external tool needed.) Proceed? (yes/no)`
 - **execution**: ALWAYS confirm first, then:
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --install-scanners
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --install-scanners
   ```
 - **note**: This is the ONLY direct invocation of `manage_doctor.py` for this leaf — `--install-scanners` is a one-shot bootstrap that doesn't need the launcher's environment isolation.
 
@@ -1567,11 +1567,11 @@ END THE TURN.
   3. After dry-run preview prints: `Proceed with actual deletion? (yes/no)`
 - **execution** (dry-run preview):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --prune-dry-run --prune-keep $KEEP_N
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --prune-dry-run --prune-keep $KEEP_N
   ```
 - **execution** (actual delete):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --prune-old-versions --prune-keep $KEEP_N
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --prune-old-versions --prune-keep $KEEP_N
   ```
 - **note**: The active version (whichever Claude Code's `enabledPlugins` references) is always kept, even if older than another cached version.
 
@@ -1580,7 +1580,7 @@ END THE TURN.
 - **arg-prompt**: `Bump type? (patch / minor / major)`
 - **execution** (TRDD-bbff5bc5: publish.py is the canonical entry point):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --$BUMP_TYPE
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --$BUMP_TYPE
   ```
 - **note**: This runs the FULL pipeline — bump + manifest refresh +
   CHANGELOG + commit + push + GitHub release. For a local-only bump
@@ -1599,7 +1599,7 @@ END THE TURN.
 - **path-source**: per §3.0a (its row 1 = "current project folder $PWD")
 - **execution**:
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$TARGET"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" "$TARGET"
   ```
 - **note**: Adds `<!-- BEGIN AUTO-COMPONENTS -->` block on first run;
   subsequent runs preserve placement and only update the body.
@@ -1610,12 +1610,12 @@ END THE TURN.
 - **arg-prompt**: `Run in --check mode first? (yes/no — recommended yes)`
 - **execution** (check mode):
   ```bash
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
     standardize "$TARGET" --fix --dry-run --force-templates
   ```
 - **execution** (apply):
   ```bash
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
     standardize "$TARGET" --fix --force-templates
   ```
 - **note**: OVERWRITES infrastructure files (publish.py, ci/release/notify
@@ -1634,7 +1634,7 @@ END THE TURN.
   5. `(if mcp)` `Stdio command OR HTTP URL?`
 - **execution**:
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$TARGET" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" "$TARGET" \
     --type "$TYPE" --name "$NAME" --description "$DESC" [--allowed-tools ...]
   ```
 
@@ -1644,11 +1644,11 @@ END THE TURN.
 - **arg-prompt**: `Mode? (dry-run / check / auto)`
 - **execution** (dry-run, no destructive ops):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" "$TARGET" --dry-run
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" "$TARGET" --dry-run
   ```
 - **execution** (auto — DESTRUCTIVE):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" "$TARGET" --auto
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" "$TARGET" --auto
   ```
 - **note**: --auto creates a `<owner>/<plugin>-tests` private GitHub repo,
   filters its history into the new repo, replaces the tests/ dir with a
@@ -1662,11 +1662,11 @@ END THE TURN.
 - **arg-prompt**: `Run in --check mode first? (yes/no — recommended yes)`
 - **execution** (check mode — exits 1 if migrations would change file):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/migrate_marketplace.py" "$TARGET" --check
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/migrate_marketplace.py" "$TARGET" --check
   ```
 - **execution** (apply atomically):
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/migrate_marketplace.py" "$TARGET"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/migrate_marketplace.py" "$TARGET"
   ```
 - **note**: Probes each plugin entry's GitHub repo via `gh api` (retry-wrapped).
   Dead 404 entries are surfaced but NOT removed automatically — user decides.
@@ -1736,7 +1736,7 @@ END THE TURN.
   2. (after detection prints `cached: vX.Y.Z, latest: vA.B.C, N versions behind`) — `Run \`claude plugin update <name>@<marketplace>\` now? (yes/no)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --check-cache-sync "<plugin-name>"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --check-cache-sync "<plugin-name>"
   # if user says yes:
   claude plugin update <name>@<marketplace>
   ```
@@ -1768,7 +1768,7 @@ END THE TURN.
   grep -rnE "os\.path\.|shell=True|\"/tmp/|os\.system|os\.geteuid" scripts/ --include="*.py" 2>/dev/null
   echo
   echo "=== Bash-only hook commands ==="
-  uv run --isolated --no-project --no-config --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook . --strict 2>&1 | grep -E "bash-only|POSIX-only" || echo "(none)"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook . --strict 2>&1 | grep -E "bash-only|POSIX-only" || echo "(none)"
   ```
 - **post**: queue the §3.99 "do something else?" spec via `print_menu.py` and end the turn.
 
@@ -1892,7 +1892,7 @@ END THE TURN.
   full publish pipeline — bump, manifest refresh, CHANGELOG, commit, push,
   GitHub release, marketplace notify.
   ```bash
-  uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --$BUMP_TYPE
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --$BUMP_TYPE
   ```
 - **note**: Same canonical entry point as §3.8.6. Listed here for proximity
   to the linking + branch-rules workflow most plugin authors run together
@@ -2024,7 +2024,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the plugin?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" security "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" security "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_security/$TS-$SLUG.md"
   ```
 
@@ -2033,7 +2033,7 @@ END THE TURN.
 - **arg-prompt**: `GitHub URL? (https://github.com/owner/repo or owner/repo)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" security "https://github.com/$REPO" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" security "https://github.com/$REPO" \
     --report "$MAIN_ROOT/reports_dev/validate_security/$TS-$(echo "$REPO" | tr '/' '_').md"
   ```
 
@@ -2047,7 +2047,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the .zip / .tar.gz / .tgz / .tar.bz2 / .tar.xz / .tar archive?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" security "$ARCHIVE_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" security "$ARCHIVE_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_security/$TS-$(basename "$ARCHIVE_PATH").md"
   ```
 
@@ -2056,7 +2056,7 @@ END THE TURN.
 - **arg-prompt**: `Marketplace spec? (local path, github:owner/repo, or arbitrary git URL)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" security --marketplace "$SPEC" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" security --marketplace "$SPEC" \
     --report "$MAIN_ROOT/reports_dev/validate_security/$TS-marketplace-$(echo "$SPEC" | tr '/:' '_').md"
   ```
 
@@ -2065,7 +2065,7 @@ END THE TURN.
 - **arg-prompt**: `Path to the flat skill pack? (folder of SKILL_*.md / *.md files without .claude-plugin/)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" security "$TARGET_PATH" --loose \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" security "$TARGET_PATH" --loose \
     --report "$MAIN_ROOT/reports_dev/validate_security/$TS-loose-$SLUG.md"
   ```
 
@@ -2079,7 +2079,7 @@ this when they pick one.
 - **execution** (identical for all five rows — substitute `<scanner>` only in
   the report filename):
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" security "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" security "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_security/$TS-<scanner>-$SLUG.md"
   ```
 - **note**: there is **no single-scanner isolation flag** — by design the
@@ -2106,7 +2106,7 @@ telling you which agent owns the risk.
 - **arg-prompt**: `Path to the agent .md file? (e.g. ./agents/my-agent.md)`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" agent-security "$TARGET_PATH" --strict \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" agent-security "$TARGET_PATH" --strict \
     --report "$MAIN_ROOT/reports_dev/cpv_agent_security/$TS-$SLUG.md"
   ```
 - **note**: a narrow scan must never read cleaner than the plugin-wide one on
@@ -2165,7 +2165,7 @@ END THE TURN.
 - **arg-prompt**: `Path to plugin or project root?`
 - **execution**:
   ```bash
-  uv run --with pyyaml python "$LAUNCHER" cache "$TARGET_PATH" \
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "$LAUNCHER" cache "$TARGET_PATH" \
     --report "$MAIN_ROOT/reports_dev/validate_cache/$TS-$SLUG.md"
   ```
 

@@ -45,7 +45,7 @@ Run the detector first — it is a plain script, costs zero model tokens, and
 takes well under a second for a few dozen agents:
 
 ```bash
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_preflight.py" [<plugin-root>] --json
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_preflight.py" [<plugin-root>] --json
 ```
 
 Pass `<plugin-root>` when the request targets a specific plugin. The script
@@ -164,7 +164,7 @@ cpv-plugin-creator-agent to scaffold the repo + CI/CD, publish, and register it]
 
 When a `--strict` validation reports ANY blocking finding (CRITICAL, MAJOR, MINOR or NIT, including `(demoted, needs review)` NITs), stopping to report is NOT a valid outcome while edits are allowed:
 
-1. **Edits allowed (the default).** Dispatch `cpv-plugin-fixer-agent` on the blocking findings — it is the ONLY editor; you never edit a plugin file yourself. Track the loop with `uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py" reset --state <loopstate.json>` once, then `... record --state <loopstate.json> --findings <report.json>` after every fresh `--strict` scan (read the verdict it prints). Re-scan after each fixer pass.
+1. **Edits allowed (the default).** Dispatch `cpv-plugin-fixer-agent` on the blocking findings — it is the ONLY editor; you never edit a plugin file yourself. Track the loop with `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py" reset --state <loopstate.json>` once, then `... record --state <loopstate.json> --findings <report.json>` after every fresh `--strict` scan (read the verdict it prints). Re-scan after each fixer pass.
 2. **Caller forbids edits.** Do not dispatch the fixer. Return `[BLOCKED]` listing EACH blocking finding (rule id, file:line) with its CPV-internal remedy, one of: (a) a CPV code fix (a detector precision bug is fixed in CPV, with a two-sided test); (b) a mechanical edit the fixer would make once edits are allowed. There is NO in-file lever: the audit-consent sentence and the `.cpv-audit-consent.json` registry are inert and cannot lower a finding (owner policy; TRDD-X5C04JIC, TRDD-9F4VMVF3) — the run reports each marker as an ignored-marker INFO row. State up front which constraint (the edit ban) to lift and what it would clear.
 3. **Never call a finding "unexemptable"** while a CPV-defined route above exists; say which route applies. If none applies, say "no CPV-defined route" and name the finding as a CPV issue to file.
 4. **Never suggest** skip/bypass environment variables, relaxing `--strict`, `exclude_paths`, or plugin-side configuration as a route — CPV exceptions live only in CPV code.

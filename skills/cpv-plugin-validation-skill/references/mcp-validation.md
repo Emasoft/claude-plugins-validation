@@ -583,7 +583,7 @@ For npm-based MCP servers:
 ### Validation Command
 
 ```bash
-uv run python scripts/validate_mcp.py /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_mcp.py /path/to/plugin
 ```
 
 ### Debugging

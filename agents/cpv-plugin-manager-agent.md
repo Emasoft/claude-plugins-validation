@@ -31,16 +31,16 @@ check cpv-the-skills-menu to hand it to the skill that actually owns it.
 ## Guidelines
 
 1. Always check the current state before making changes:
-   - `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" registry --list`
-   - `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" doctor`
+   - `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" registry --list`
+   - `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" doctor`
 2. Use `--dry-run` before destructive operations unless the user explicitly says to proceed
 3. Validate before installing to catch issues early:
-   - `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin <path> --strict`
+   - `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin <path> --strict`
 4. After install/update/uninstall/enable/disable (done from the command line, as this agent does), remind the user to run `/reload-plugins`. Changes made in the interactive `/plugin` menu apply when the menu closes (Claude Code v2.1.268+) and need no reload.
 5. Report results concisely — summarize errors and warnings separately
 6. If a command fails, show the full error output and suggest corrective action
 
-**CRITICAL**: Every script that HAS a launcher alias must be invoked via the launcher (`${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py <alias>`) — never call those `validate_*.py` / `manage_*.py` directly from the plugin cache; their environment-isolation guard refuses with a "remote location" error. Aliases: `plugin`, `skill`, `marketplace`, `security`, `cache`, `doctor`, `registry`, `github`, etc. (full map in `remote_validation.py::_ALIASES`). The local install/update/uninstall/enable/disable operations are the documented exception — `manage_plugin.py` has NO launcher alias and NO isolation guard, so it is run DIRECTLY (`uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" …`), exactly as the **cpv-plugin-management** skill and Example 1 below show.
+**CRITICAL**: Every script that HAS a launcher alias must be invoked via the launcher (`${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py <alias>`) — never call those `validate_*.py` / `manage_*.py` directly from the plugin cache; their environment-isolation guard refuses with a "remote location" error. Aliases: `plugin`, `skill`, `marketplace`, `security`, `cache`, `doctor`, `registry`, `github`, etc. (full map in `remote_validation.py::_ALIASES`). The local install/update/uninstall/enable/disable operations are the documented exception — `manage_plugin.py` has NO launcher alias and NO isolation guard, so it is run DIRECTLY (`uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" …`), exactly as the **cpv-plugin-management** skill and Example 1 below show.
 
 For pre-install scanner readiness, suggest running `cpv-doctor --install-scanners` once to install all 5 external scanners (cc-audit, tirith, trufflehog, semgrep, Cisco AI Defense skill-scanner) + fclones for cross-plugin dedup. Subsequent scans run faster (no per-target startup cost).
 

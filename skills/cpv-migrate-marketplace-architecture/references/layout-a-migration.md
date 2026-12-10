@@ -131,7 +131,7 @@ scripts/validate_plugin.py symlinks, README badges).
 for plugin in plugins/*/; do
   name=$(basename "$plugin")
   git clone "https://github.com/$owner/$name.git" "/tmp/$name"
-  uv run --with pyyaml python scripts/standardize_plugin.py "/tmp/$name" --fix
+  uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/standardize_plugin.py "/tmp/$name" --fix
 done
 ```
 
@@ -184,7 +184,7 @@ For each extracted plugin repo at `<owner>/<plugin-repo>`:
    ```bash
    if [ -n "${MARKETPLACE_PAT:-}" ]; then
      echo "reusing env PAT (${#MARKETPLACE_PAT} chars)"
-     uv run python scripts/set_marketplace_pat.py "<owner>/<plugin-repo>"
+     uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py "<owner>/<plugin-repo>"
    else
      echo "MARKETPLACE_PAT not set — see pat-secret-setup.md"
      # Walk the user through creating a classic PAT with `repo` scope,
@@ -231,7 +231,7 @@ For each extracted plugin repo at `<owner>/<plugin-repo>`:
 4. **Verify the secret** is set on the plugin repo using the helper:
 
    ```bash
-   uv run python scripts/set_marketplace_pat.py --verify-only "<owner>/<plugin-repo>"
+   uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py --verify-only "<owner>/<plugin-repo>"
    ```
 
 5. **Trigger a dry-run** to confirm the dispatch fires. Push a no-op commit
@@ -315,10 +315,10 @@ Run validation against the cleaned marketplace AND every new plugin repo.
 Every report must be VALID with zero MAJOR findings.
 
 ```bash
-uv run --with pyyaml python scripts/validate_marketplace.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py . --strict
 for plugin in plugins/*/; do
   name=$(basename "$plugin")
-  uv run --with pyyaml python scripts/validate_plugin.py "/tmp/$name" --strict
+  uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py "/tmp/$name" --strict
 done
 ```
 

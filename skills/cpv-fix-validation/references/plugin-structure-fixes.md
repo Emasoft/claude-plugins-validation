@@ -1913,7 +1913,7 @@ The full list of built-in names CPV checks against is `cpv_validation_common::BU
 3. **Pass `--marketplace-context PATH`** when validating in CI / outside the production marketplace tree:
 
    ```bash
-   uv run python scripts/validate_plugin.py \
+   uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py \
      --marketplace-context /path/to/host-marketplace/ \
      /path/to/plugin/
    ```

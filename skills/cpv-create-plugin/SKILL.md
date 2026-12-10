@@ -25,7 +25,7 @@ CPV supports three layouts: **A** (hub-and-spoke), **B** (nested), **C** (market
 
 1. **Create a Plugin Repository**:
    ```bash
-   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py" <target-dir> \
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py" <target-dir> \
      --name <plugin-name> --description "<description>" \
      --author "<author>" --author-email "<email>" \
      --github-owner <github-username> [--marketplace <name>]
@@ -33,7 +33,7 @@ CPV supports three layouts: **A** (hub-and-spoke), **B** (nested), **C** (market
 
 2. **Create a Marketplace Hub** (HUBS ONLY — no plugin code inside):
    ```bash
-   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/generate_marketplace_repo.py" <target-dir> \
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/generate_marketplace_repo.py" <target-dir> \
      --name <marketplace-name> --owner-name "<display-name>" \
      --description "<description>" --github-owner <github-username>
    ```
@@ -57,8 +57,8 @@ Copy this checklist and track your progress:
 
 4. **Standardize existing repos**:
    ```bash
-   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" <path> [--fix]
-   uv run "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_marketplace.py" <path> [--fix]
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" <path> [--fix]
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_marketplace.py" <path> [--fix]
    ```
 
 ## Output
@@ -74,7 +74,7 @@ Copy this checklist and track your progress:
 | Target directory exists | Choose a different name or remove the existing directory |
 | Missing required arguments | Provide all mandatory flags (`--name`, `--github-owner`) |
 | Validation fails after generation | Run `standardize --fix`, then fix remaining issues manually |
-| `ModuleNotFoundError: yaml` | Use `uv run --with pyyaml python` when outside CPV venv |
+| `ModuleNotFoundError: yaml` | Use `uvx --python '>=3.12' --with pyyaml --with pathspec python` when outside CPV venv |
 
 ## Resources
 

@@ -32,7 +32,7 @@ Pillars validation applies **only** to skills with names that:
 Use the `--pillars` flag to enable:
 
 ```bash
-uv run python scripts/validate_skill_comprehensive.py ./skills/lang-rust-dev/ --pillars
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_skill_comprehensive.py ./skills/lang-rust-dev/ --pillars
 ```
 
 ---

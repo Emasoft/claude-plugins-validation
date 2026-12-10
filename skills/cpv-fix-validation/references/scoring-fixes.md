@@ -125,7 +125,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run plugin validation via the launcher to see the full error (NEVER call `validate_plugin.py` directly from the cache — environment-isolation guard refuses):
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin path/to/plugin --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin path/to/plugin --verbose
    ```
 2. Common causes:
    - `plugin.json` is missing or contains invalid JSON
@@ -141,7 +141,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run security validation via the launcher:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" security path/to/plugin --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" security path/to/plugin --verbose
    ```
 2. Common causes:
    - File permissions preventing scanning
@@ -157,7 +157,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run hook validation via the launcher:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook path/to/plugin/hooks/hooks.json --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook path/to/plugin/hooks/hooks.json --verbose
    ```
 2. Common causes:
    - `hooks.json` is invalid JSON
@@ -172,7 +172,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run MCP validation via the launcher:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" mcp path/to/plugin --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" mcp path/to/plugin --verbose
    ```
 2. Common causes:
    - `.mcp.json` is invalid JSON
@@ -187,7 +187,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run agent validation via the launcher:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" agent path/to/plugin/agents/my-agent.md --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" agent path/to/plugin/agents/my-agent.md --verbose
    ```
 2. Common causes:
    - Agent `.md` file has encoding issues (not valid UTF-8)
@@ -202,7 +202,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run skill validation via the launcher:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" skill path/to/plugin/skills/my-skill --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" skill path/to/plugin/skills/my-skill --verbose
    ```
 2. Common causes:
    - `SKILL.md` has encoding issues
@@ -217,7 +217,7 @@ These CRITICAL messages appear when a sub-validator raises an unexpected excepti
 **How to fix**:
 1. Run command validation via the launcher:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" command path/to/plugin/commands/my-command.md --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" command path/to/plugin/commands/my-command.md --verbose
    ```
 2. Common causes:
    - Command `.md` file has encoding issues

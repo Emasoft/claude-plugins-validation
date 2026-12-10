@@ -141,7 +141,7 @@ measured.
 Static comparison of the original against two generated variants:
 
 ```bash
-uv run python scripts/cpv_agent_eval.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_agent_eval.py \
   --original agents/my-agent.md \
   --all-in-one agents/my-agent-all-in-one.md \
   --one-for-all agents/my-agent-one-for-all.md \
@@ -151,7 +151,7 @@ uv run python scripts/cpv_agent_eval.py \
 Same comparison as JSON, with explicit skill roots and a 200-turn projection:
 
 ```bash
-uv run python scripts/cpv_agent_eval.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_agent_eval.py \
   --original agents/my-agent.md \
   --plugin-omni agents/my-agent-plugin-omni.md \
   --skills-root skills --turns 1 --turns 200 --json
@@ -160,7 +160,7 @@ uv run python scripts/cpv_agent_eval.py \
 Live A/B/C over captured runs:
 
 ```bash
-uv run python scripts/cpv_agent_eval.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_agent_eval.py \
   --original agents/my-agent.md \
   --all-in-one agents/my-agent-all-in-one.md \
   --variants original,all-in-one \

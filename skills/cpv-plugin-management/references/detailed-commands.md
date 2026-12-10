@@ -26,10 +26,10 @@
 ## Local Install / Update / Uninstall
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" ./plugin/ my-mkt
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" plugin.tar.gz my-mkt
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --update ./plugin-v2/ my-mkt
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --uninstall name@mkt
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" ./plugin/ my-mkt
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" plugin.tar.gz my-mkt
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --update ./plugin-v2/ my-mkt
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --uninstall name@mkt
 ```
 
 ## Enable / Disable (with smart name resolution and scope)
@@ -41,14 +41,14 @@ Smart plugin name resolution — accepts 3 formats:
 
 ### User level (default — `~/.claude/settings.json`)
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --enable <plugin>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --disable <plugin>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --enable <plugin>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --disable <plugin>
 ```
 
 ### Project-local (`<project>/.claude/settings.local.json`)
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --enable <plugin> --scope local
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --disable <plugin> --scope local
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --enable <plugin> --scope local
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --disable <plugin> --scope local
 ```
 
 ### Scope Precedence
@@ -63,35 +63,35 @@ The script checks that the plugin is installed before enabling/disabling. Exits 
 ## Validate (190+ rules)
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" ./plugin/
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" ./plugin/
 ```
 
 For GitHub repos without installing:
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --plugin owner/repo
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --marketplace owner/repo
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --plugin owner/repo
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --marketplace owner/repo
 ```
 
 ## Security Audit
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --audit-plugin owner/repo
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --audit-marketplace owner/repo
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_security.py" ./plugin/ -v
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --audit-plugin owner/repo
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_github_validate.py" --audit-marketplace owner/repo
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_security.py" ./plugin/ -v
 ```
 
-The local audit is CPV's NATIVE scanner (`validate_security.py`, which runs the in-process skillaudit Check 27 plus the full security validator) — CPV deliberately replaced the old external `skill-audit` pip tool, which silently skipped the scan when absent. From the plugin cache, use the launcher form instead: `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" security ./plugin/ -v`.
+The local audit is CPV's NATIVE scanner (`validate_security.py`, which runs the in-process skillaudit Check 27 plus the full security validator) — CPV deliberately replaced the old external `skill-audit` pip tool, which silently skipped the scan when absent. From the plugin cache, use the launcher form instead: `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" security ./plugin/ -v`.
 
 Checks: prompt injection, secrets (TruffleHog), shell issues (ShellCheck), code vulnerabilities (Semgrep).
 
 ## List / Search / Doctor
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_registry.py" --list
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_registry.py" --search <query>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_registry.py" --marketplace <name|owner/name>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" [--verbose] [--fix]
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --version
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_registry.py" --list
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_registry.py" --search <query>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_registry.py" --marketplace <name|owner/name>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" [--verbose] [--fix]
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --version
 ```
 
 - `--list`: All locally installed plugins with version and enabled status
@@ -101,30 +101,30 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" --version
 ## Marketplace
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" add owner/repo
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" remove <name>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" list [--json]
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" update [name]
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" add owner/repo
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" remove <name>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" list [--json]
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_marketplace.py" update [name]
 ```
 
 ## Remote Plugins (GitHub marketplaces)
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" install <plugin>@<mkt>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" update <plugin>@<mkt>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" uninstall <plugin>@<mkt>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" enable <plugin>@<mkt>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" disable <plugin>@<mkt>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" list [--available] [--json]
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" install <plugin>@<mkt>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" update <plugin>@<mkt>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" uninstall <plugin>@<mkt>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" enable <plugin>@<mkt>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" disable <plugin>@<mkt>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_remote.py" list [--available] [--json]
 ```
 
 ## Version Bump
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --patch
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --minor
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --major
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --set 2.0.0
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --patch
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --minor
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --major
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --set 2.0.0
 ```
 
 Updates plugin.json + pyproject.toml.
@@ -132,10 +132,10 @@ Updates plugin.json + pyproject.toml.
 ## Creation & Publishing
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py" <target> --name <n> --description <d> --author <a> --author-email <e> --github-owner <o>
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/generate_marketplace_repo.py" <target> --name <n> --owner-name <o> --github-owner <o> [--add-plugin owner/repo]
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" <path> --fix [--marketplace owner/repo]
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_marketplace.py" <path> --fix
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py" <target> --name <n> --description <d> --author <a> --author-email <e> --github-owner <o>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/generate_marketplace_repo.py" <target> --name <n> --owner-name <o> --github-owner <o> [--add-plugin owner/repo]
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" <path> --fix [--marketplace owner/repo]
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_marketplace.py" <path> --fix
 ```
 
 Interactive entry point: `/cpv-main-menu` → **Create** (scaffold plugin / marketplace / skill / agent / command / hook / MCP) and the publishing flows route through it (it dispatches the cpv-plugin-creator-agent agent). The individual `/cpv-create-*` / `/cpv-publish-*` / `/cpv-standardize` slash commands were consolidated into `/cpv-main-menu` and no longer exist.

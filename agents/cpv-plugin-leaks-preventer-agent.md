@@ -39,13 +39,13 @@ Confirm the target IS a plugin per the `cpv-plugin-validation-skill` shape-detec
 
 ## Phase 1 — scan → COMPACT ledger (read the ledger, NEVER the full report)
 
-**One-time setup (before the FIRST pass only):** reset the oscillation guard — `uv run scripts/cpv_fix_loop_state.py reset --state <loopstate.json>`.
+**One-time setup (before the FIRST pass only):** reset the oscillation guard — `uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_fix_loop_state.py reset --state <loopstate.json>`.
 
 **The repeatable scan (steps 1-3 — Phase 3's delta re-scan re-runs THESE, not the reset):** run the security scan via the LAUNCHER — NEVER call `validate_security.py` directly (the isolation guard refuses with a "remote location" error). Emit the findings as JSON and DISTILL them to a compact surface; do NOT ingest the full `.md` report each iteration (re-reading the whole report every pass is a top token sink — cost approximates turns times per-turn-context, since each raw report rides forward and is re-charged on every later turn):
 
 1. `remote_validation.py security <plugin-root> --strict --json > <findings.json>` — `--json` is a BOOLEAN flag, so JSON goes to STDOUT (the isolation guard still applies; do not add `--report`).
-2. Build the compact ledger `uv run scripts/cpv_fix_ledger.py build --json <findings.json> --out <ledger.json> --text <ledger.txt>` and read `<ledger.txt>` — it groups findings BY FILE (`L<line> <LEVEL> [<category>]` plus the inline `suggestion`) so you never re-read the full report. **If a security JSON shape does not fit the ledger builder, read `<findings.json>` compactly instead** (group by file; keep only `file:line` / `level` / `rule_id` / `message`). Either way, NEVER the `.md` report.
-3. Record the verdict `uv run scripts/cpv_fix_loop_state.py record --state <loopstate.json> --findings <findings.json>`.
+2. Build the compact ledger `uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_fix_ledger.py build --json <findings.json> --out <ledger.json> --text <ledger.txt>` and read `<ledger.txt>` — it groups findings BY FILE (`L<line> <LEVEL> [<category>]` plus the inline `suggestion`) so you never re-read the full report. **If a security JSON shape does not fit the ledger builder, read `<findings.json>` compactly instead** (group by file; keep only `file:line` / `level` / `rule_id` / `message`). Either way, NEVER the `.md` report.
+3. Record the verdict `uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_fix_loop_state.py record --state <loopstate.json> --findings <findings.json>`.
 
 **MECH auto-fix does NOT apply in this agent.** Leak and missing-safeguard findings are never `fixable:true`, so the ledger's `mech` bucket is empty and every finding lands in `intel` (needs security judgement) — there is NO zero-LLM `cpv_codemod.py` step here. The ledger is used ONLY to read the finding surface compactly and to drive the read-once, file-centric fix pass (Phase 3).
 

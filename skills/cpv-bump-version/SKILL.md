@@ -59,16 +59,16 @@ Copy this checklist and track your progress:
 
 ```bash
 # Patch bump (1.2.0 -> 1.2.1)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --patch
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --patch
 
 # Minor bump (1.2.0 -> 1.3.0)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --minor
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --minor
 
 # Major bump (1.2.0 -> 2.0.0)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --major
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --major
 
 # Preview only
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --dry-run --patch
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --dry-run --patch
 ```
 
 ### Local-only bump (no push)
@@ -76,7 +76,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --dry-run --patch
 For version-only bumps without push (rare — e.g. CI smoke tests):
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --patch
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --patch
 ```
 
 `bump_version.py` is a thin wrapper around `publish.bump_semver` and exists only for callers that need the version number without triggering the full pipeline. New code should call `publish.py` directly.

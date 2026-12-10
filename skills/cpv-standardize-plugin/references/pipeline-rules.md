@@ -24,7 +24,7 @@
 
 - [ ] Pre-push hook installed and enforcing --strict
 - [ ] All findings above WARNING fixed before push
-- [ ] CPV scripts invoked with `uv run --with pyyaml python`
+- [ ] CPV scripts invoked with `uvx --python '>=3.12' --with pyyaml --with pathspec python`
 - [ ] GitHub secrets set via `scripts/set_marketplace_pat.py` (never pipe to `gh secret set`, never pass via `--body`)
 - [ ] Plugin scripts are all Python (no ad-hoc shell)
 - [ ] README has install/update/uninstall sections
@@ -64,7 +64,7 @@ Never skip this loop. Never publish with unfixed issues. The pre-push hook will 
 
 Always use this exact command form when running CPV scripts from outside the CPV project:
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/<script>.py" <args>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/<script>.py" <args>
 ```
 Without `--with pyyaml`, you get `ModuleNotFoundError: No module named 'yaml'`.
 
@@ -121,7 +121,7 @@ Use `grep -oE` (extended regex), NOT `grep -oP` (Perl regex — unavailable on m
 
 Prefer the canonical helper — it enforces the correct, secure invocation:
 ```bash
-uv run python scripts/set_marketplace_pat.py <owner>/<repo>
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py <owner>/<repo>
 ```
 It reads the value from `$MARKETPLACE_PAT` and feeds it to `gh secret set` on **stdin with `--body` omitted**. Do NOT pass the token via `--body "$MARKETPLACE_PAT"`: that exposes the secret on the process command line (`ps -ef` / `/proc/<pid>/cmdline`). And do NOT use `echo "$MARKETPLACE_PAT" | gh secret set`: `echo` appends a trailing newline that gets stored inside the secret, producing a malformed Authorization header (`401 Bad credentials`).
 

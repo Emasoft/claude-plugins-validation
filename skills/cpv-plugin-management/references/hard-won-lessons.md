@@ -2,7 +2,7 @@
 
 ## Table of Contents
 
-- uv run --with pyyaml
+- uvx --with pyyaml
 - gh secret --body flag
 - Update notify-marketplace.yml
 - MARKETPLACE_PAT env var
@@ -16,7 +16,7 @@
 
 ## Checklist
 
-- [ ] Running CPV scripts? — use `uv run --with pyyaml python`
+- [ ] Running CPV scripts? — use `uvx --python '>=3.12' --with pyyaml --with pathspec python`
 - [ ] Setting GitHub secrets? — use `--body` flag or the helper script, NEVER pipe
 - [ ] Editing `notify-marketplace.yml`? — update MARKETPLACE_OWNER + MARKETPLACE_REPO before push
 - [ ] Need `MARKETPLACE_PAT`? — check env BEFORE asking user
@@ -35,7 +35,7 @@
 
 ## Lessons
 
-1. **Always `uv run --with pyyaml python`** when running CPV scripts from outside the CPV venv. Without it: `ModuleNotFoundError: No module named 'yaml'`.
+1. **Always `uvx --python '>=3.12' --with pyyaml --with pathspec python`** when running CPV scripts from outside the CPV venv. Without it: `ModuleNotFoundError: No module named 'yaml'`.
 2. **Always `--body` flag for `gh secret set`**. Piping does NOT work. Use: `gh secret set NAME --repo owner/repo --body "$VALUE"`
 3. **Always update notify-marketplace.yml** after standardize. MARKETPLACE_OWNER/MARKETPLACE_REPO are placeholders.
 4. **Check `$MARKETPLACE_PAT` env var** before asking the user: `test -n "$MARKETPLACE_PAT"` first.

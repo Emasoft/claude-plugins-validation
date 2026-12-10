@@ -169,10 +169,12 @@ Historical note; none of these identifiers is emitted any more.
 > the real canon for your plugin, generate it:
 >
 > ```bash
-> uv run python -c "import sys; sys.path.insert(0,'scripts'); \
->   import generate_plugin_repo as g; \
->   print(g.gen_publish_py(g.PluginParams(name='<your-plugin>', description='x', \
->     author='x', author_email='x@example.com'), profile='<your-profile>'))" > /tmp/canon-publish.py
+> uvx --python '>=3.12' --with pyyaml --with pathspec python -I - "${CLAUDE_PLUGIN_ROOT}" > /tmp/canon-publish.py <<'PY'
+> import sys; sys.path.insert(0, sys.argv[1] + "/scripts")
+> import generate_plugin_repo as g
+> print(g.gen_publish_py(g.PluginParams(name='<your-plugin>', description='x',
+>     author='x', author_email='x@example.com'), profile='<your-profile>'))
+> PY
 > diff /tmp/canon-publish.py scripts/publish.py
 > ```
 >

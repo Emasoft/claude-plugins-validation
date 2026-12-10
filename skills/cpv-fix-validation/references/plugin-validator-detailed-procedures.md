@@ -198,7 +198,7 @@ jobs:
 
 ### Phase 2: Plugin Structure Validation
 ```
-□ 2.1 Run validator: uv run --isolated --no-project --no-config --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
+□ 2.1 Run validator: uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
 □ 2.2 Verify exit code 0 (or 3 for MINOR-only)
 □ 2.3 Check for CRITICAL issues (must fix)
 □ 2.4 Check for MAJOR issues (should fix)
@@ -215,7 +215,7 @@ jobs:
 
 ### Phase 4: Git Hooks Installation
 ```
-□ 4.1 Run: uv run python scripts/setup_git_hooks.py
+□ 4.1 Run: uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_git_hooks.py
        (installs ONLY pre-push — the project deliberately does NOT use pre-commit; HOOKS = ["pre-push"])
 □ 4.2 Verify .git/hooks/pre-push exists and is executable
 □ 4.3 Verify it is the CPV pre-push hook (head of file shows "Pre-push hook for claude-plugins-validation"), not a stale/foreign hook
@@ -266,7 +266,7 @@ jobs:
 **Issue: "Push blocked but I can't see why"**
 ```bash
 python3 .git/hooks/pre-push
-uv run --isolated --no-project --no-config --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --verbose
 ```
 
 **Issue: "Unfixable lint issues remain"**
@@ -299,7 +299,7 @@ chmod +x .git/hooks/pre-push
 **Issue: "Hooks exist but have old content"**
 ```bash
 rm .git/hooks/pre-push
-uv run python scripts/setup_plugin_pipeline.py . --validate
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_plugin_pipeline.py . --validate
 ```
 
 ### GitHub CI Issues
@@ -312,7 +312,7 @@ uv run python scripts/setup_plugin_pipeline.py . --validate
 # "Lint", "Validate", "Test" — these are the bare `jobs.<id>.name:` fields,
 # NOT a "workflow / job" format. cpv-setup-branch-rules requires them in
 # this form.
-uv run python scripts/standardize_plugin.py . --fix
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/standardize_plugin.py . --fix
 ```
 
 ---
@@ -323,7 +323,7 @@ uv run python scripts/standardize_plugin.py . --fix
 
 ```bash
 # Validate plugin with focus on pipeline integrity
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline /path/to/marketplace --verbose
 
 # Output interpretation:
 # ✓ Marketplace structure valid
@@ -338,8 +338,8 @@ uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py"
 ### Example: Setup Pipeline for New Marketplace
 
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline /path/to/marketplace --verbose
-uv run python scripts/setup_marketplace_automation.py --marketplace-dir /path/to/marketplace --full
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_marketplace_automation.py --marketplace-dir /path/to/marketplace --full
 # Test with small change and push
 ```
 
@@ -354,5 +354,5 @@ gh secret set MARKETPLACE_PAT --repo OWNER/new-plugin
 git add .gitmodules new-plugin .claude-plugin/marketplace.json
 git commit -m "feat: Add new-plugin to marketplace"
 git push
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline . --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline . --verbose
 ```

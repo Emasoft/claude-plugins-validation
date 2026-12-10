@@ -191,8 +191,8 @@ git push origin HEAD --tags
 ### Verification
 
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py" . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py" . --strict
 ```
 
 Both must report zero CRITICAL/MAJOR/MINOR (a residual `metadata.version` drift is at most a NIT — see below). Specifically check:

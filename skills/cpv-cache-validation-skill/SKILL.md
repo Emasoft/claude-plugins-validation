@@ -31,7 +31,7 @@ rule is embedded under "Resources" at the bottom of this file.
 
 - A Claude Code plugin directory OR a project root that uses Claude Code.
 - `uv` available on PATH so the validator can run via the launcher
-  (`uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" cache <path>`).
+  (`uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" cache <path>`).
 
 ## Scanner contract
 
@@ -52,7 +52,7 @@ self-scan filter chain (skips catalog / test / dev-scratch files).
 
 ```bash
 # Audit a plugin (or any project root with CLAUDE.md / .claude/)
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   cache ~/Code/my-plugin/ --report "$REPORT"
 ```

@@ -416,5 +416,5 @@ After the marketplace repository is updated (either automatically via dispatch o
 Run validation locally via the launcher (NEVER call `validate_marketplace.py` directly from the cache — environment-isolation guard refuses):
 
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace --verbose
 ```

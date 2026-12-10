@@ -56,31 +56,31 @@ Copy this checklist and track your progress:
 
 ```bash
 # Add a skill
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type skill --name my-skill --description "What it does"
 
 # Add an agent
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type agent --name my-agent --description "Agent summary" --tools "Read, Bash"
 
 # Add a slash command
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type command --name my-command --description "What the command does" \
   --allowed-tools "Bash(uv:*)"
 
 # Append a hook entry to hooks/hooks.json (idempotent — skips dup)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type hook --event PreToolUse --command "echo before-tool"
 
 # Register an MCP server in .mcp.json (stdio default; --http-url for HTTP)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type mcp --name my-server --command "node /path/to/server.js"
 ```
 
 After adding, refresh the README:
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" /path/to/plugin
 ```
 
 ## Resources

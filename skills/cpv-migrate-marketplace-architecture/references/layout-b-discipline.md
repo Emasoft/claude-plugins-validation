@@ -110,8 +110,8 @@ request. It must:
 - Run `uv run ruff check .`.
 - Run `uv run mypy scripts/`.
 - Loop over every `plugins/<name>/` directory and run
-  `uv run --with pyyaml python scripts/validate_plugin.py plugins/<name> --strict`.
-- Run `uv run --with pyyaml python scripts/validate_marketplace.py . --strict`.
+  `uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py plugins/<name> --strict`.
+- Run `uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py . --strict`.
 - Run `uv run pytest tests/ -q` if a `tests/` directory exists.
 - Fail the job on any non-WARNING finding.
 
@@ -135,9 +135,9 @@ jobs:
       - run: uv run mypy scripts/
       - run: |
           for d in plugins/*/; do
-            uv run --with pyyaml python scripts/validate_plugin.py "$d" --strict
+            uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py "$d" --strict
           done
-      - run: uv run --with pyyaml python scripts/validate_marketplace.py . --strict
+      - run: uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py . --strict
 ```
 
 ## Generate CHANGELOG.md
@@ -280,7 +280,7 @@ architecture warnings in the report:
 ```bash
 MAIN_ROOT="$(git worktree list | head -n1 | awk '{print $1}')"
 mkdir -p "$MAIN_ROOT/reports_dev/cpv-migrate-marketplace-architecture"
-uv run --with pyyaml python scripts/validate_marketplace.py . --strict \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py . --strict \
   2>&1 | tee "$MAIN_ROOT/reports_dev/cpv-migrate-marketplace-architecture/$(date +%Y%m%d_%H%M%S%z)-layout-b-verify.log"
 ```
 
@@ -289,7 +289,7 @@ surfaces any leftover MAJOR findings in individual plugins:
 
 ```bash
 for d in plugins/*/; do
-  uv run --with pyyaml python scripts/validate_plugin.py "$d" --strict || break
+  uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py "$d" --strict || break
 done
 ```
 

@@ -39,8 +39,8 @@ plugin/marketplace pair with placeholder substitution only.
    `gh secret set`. Full rules and the forbidden-patterns list in
    [pat-secret-setup.md](references/pat-secret-setup.md).
    ```bash
-   uv run python scripts/set_marketplace_pat.py <plugin> <marketplace>
-   uv run python scripts/set_marketplace_pat.py --verify-only <plugin> <marketplace>
+   uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py <plugin> <marketplace>
+   uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py --verify-only <plugin> <marketplace>
    ```
 3. Install `notify-marketplace.yml` on the plugin repo from the template.
 4. Verify the marketplace receiver exists on its default branch — create
@@ -84,7 +84,7 @@ Plugin `claude-plugins-validation` → marketplace `Emasoft/emasoft-plugins`:
 
 ```bash
 [ -n "${MARKETPLACE_PAT:-}" ] && echo "reusing (${#MARKETPLACE_PAT} chars)"
-uv run python scripts/set_marketplace_pat.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py \
   Emasoft/claude-plugins-validation Emasoft/emasoft-plugins
 # Copy references/notify-workflow-template.md → .github/workflows/notify-marketplace.yml,
 # fill MARKETPLACE_OWNER/MARKETPLACE_REPO, commit, push.

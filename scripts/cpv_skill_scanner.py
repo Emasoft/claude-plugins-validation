@@ -123,11 +123,24 @@ def _kill_process_group(proc: subprocess.Popen[str]) -> None:
             pass
 
 
-def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+def _path_is_inside(child: str | Path, parent: str | Path) -> bool:
+    """True when ``child`` is ``parent`` or below it, after resolving symlinks on both."""
+    c = os.path.realpath(child)
+    p = os.path.realpath(parent)
+    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
+
+
+def _run_in_own_process_group(
+    cmd: list[str], timeout: float, *, cwd: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run ``cmd`` like ``subprocess.run`` but kill its whole process tree on timeout.
 
     Raises ``subprocess.TimeoutExpired`` (carrying the partial output) exactly as
     ``subprocess.run`` does, so callers keep their existing handling.
+
+    ``cwd`` is the working directory of the child (TRDD-DH9JVMUC). run_cisco_scan always
+    passes a temp dir outside the scanned plugin: `uv run` discovers project files and a .venv
+    from its cwd, so a launcher whose cwd is inside the plugin could let the plugin steer it.
     """
     # Issue #276: install the SIGTERM/SIGINT reapers before the first child exists.
     _install_signal_reapers()
@@ -139,6 +152,7 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
             stderr=subprocess.PIPE,
             text=True,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            cwd=cwd,
         )
     elif _ORPHAN_GUARD.is_file():
         # Issue #276 (SIGKILL): no handler runs when this process is SIGKILLed, so the scanner is
@@ -162,6 +176,7 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
                 text=True,
                 start_new_session=True,
                 pass_fds=(read_fd,),
+                cwd=cwd,
             )
         except BaseException:
             os.close(write_fd)
@@ -179,6 +194,7 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
+            cwd=cwd,
         )
     # Known window (issue #276): a SIGTERM/SIGINT delivered after Popen returns but before the
     # add() below runs the reaper with this child still unregistered. When the guard is in use the
@@ -412,10 +428,29 @@ def run_cisco_scan(
     # is ever read, written or deleted here (TRDD-N4GLZXZ6).
     # ignore_cleanup_errors: uvx's grandchild can outlive the timeout kill and still
     # hold files in this dir; a failed cleanup must not turn a skipped scan into a crash.
+    # TRDD-DH9JVMUC: `uv run` discovers project files (pyproject.toml, uv.toml, .python-version,
+    # .venv) from its working directory (it was reported executing a planted .venv interpreter
+    # on uv 0.13.9; not reproduced here); uvx was measured ignoring a planted uv.toml and
+    # .python-version. Either way, never let the plugin under scan be the launcher cwd: the scanner is started in
+    # tmp_dir instead, so the target goes in as an ABSOLUTE path (os.path.abspath, not resolve(),
+    # to keep the path the caller named): a relative target such as "." would point at tmp_dir
+    # once the cwd moves.
+    abs_plugin_path = Path(os.path.abspath(plugin_path))
+    if _path_is_inside(tempfile.gettempdir(), abs_plugin_path):
+        # TMPDIR points inside the target: no launch cwd outside it is available, and
+        # creating the temp dir would write into the target. Checked BEFORE anything is created.
+        return CiscoScanResult(
+            invoked=False,
+            findings=(),
+            skipped_reason="the temp dir is inside the scanned plugin; set TMPDIR outside it to run the scan",
+            raw_stdout="",
+            raw_stderr="",
+            exit_code=-1,
+        )
     with tempfile.TemporaryDirectory(prefix="cpv-cisco-", ignore_cleanup_errors=True) as tmp_dir:
         json_path = Path(tmp_dir) / "cisco-scan.json"
         cmd = build_scan_command(
-            plugin_path,
+            abs_plugin_path,
             json_output_path=json_path,
             policy=policy,
             use_behavioral=use_behavioral,
@@ -425,8 +460,9 @@ def run_cisco_scan(
         try:
             # issue #276: subprocess.run killed only uvx on timeout, leaving the
             # Python scanner grandchild running for hours; run it in its own
-            # process group so the whole tree is killed.
-            completed = _run_in_own_process_group(cmd, timeout_seconds)
+            # process group so the whole tree is killed. TRDD-DH9JVMUC: cwd=tmp_dir, never
+            # the caller cwd, which may sit inside the plugin under scan.
+            completed = _run_in_own_process_group(cmd, timeout_seconds, cwd=tmp_dir)
         except subprocess.TimeoutExpired as exc:
             return CiscoScanResult(
                 invoked=False,
@@ -569,5 +605,12 @@ def _relativise(file_path: str, plugin_root: Path) -> str:
     candidate = Path(file_path)
     try:
         return str(candidate.relative_to(plugin_root))
+    except ValueError:
+        pass
+    # TRDD-DH9JVMUC: the scanner now gets an absolute target, so it reports absolute
+    # paths even when the caller named the plugin relatively (e.g. "."). Retry against
+    # the absolute root so the report keeps the plugin-relative path, not a host path.
+    try:
+        return str(candidate.relative_to(os.path.abspath(plugin_root)))
     except ValueError:
         return file_path

@@ -285,8 +285,8 @@ uv run python scripts/render_readme_table.py && git add .claude-plugin/marketpla
 # Update target: regenerate, push, validate both
 cd "$TARGET" && uv run python scripts/render_readme_table.py
 git add .claude-plugin/marketplace.json README.md && git commit -m "Migrate in: ${PLUGINS_TO_MIGRATE[*]}" && git push
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /tmp/source-mkt --verbose --report $MAIN_ROOT/reports_dev/validate_marketplace/$(date +%Y%m%d_%H%M%S%z)-source.md
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace "$TARGET" --verbose --report $MAIN_ROOT/reports_dev/validate_marketplace/$(date +%Y%m%d_%H%M%S%z)-target.md
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /tmp/source-mkt --verbose --report $MAIN_ROOT/reports_dev/validate_marketplace/$(date +%Y%m%d_%H%M%S%z)-source.md
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace "$TARGET" --verbose --report $MAIN_ROOT/reports_dev/validate_marketplace/$(date +%Y%m%d_%H%M%S%z)-target.md
 ```
 
 Reference: [Plugin Linking Guide](plugin-linking-guide.md)
@@ -303,7 +303,7 @@ Reference: [Plugin Linking Guide](plugin-linking-guide.md)
 ```bash
 # Resolve the main-repo root so --report writes under <repo>/reports_dev/ (worktree-aware).
 MAIN_ROOT="$(git worktree list | head -n1 | awk '{print $1}')"
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace <placeholder-for-marketplace-path> --verbose --report $MAIN_ROOT/reports_dev/validate_marketplace/$(date +%Y%m%d_%H%M%S%z)-<slug>.md
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace <placeholder-for-marketplace-path> --verbose --report $MAIN_ROOT/reports_dev/validate_marketplace/$(date +%Y%m%d_%H%M%S%z)-<slug>.md
 ```
 
 Confirm: marketplace.json is valid, all plugin entries have source config, workflows are installed.

@@ -55,7 +55,7 @@ Copy this checklist and track your progress:
 ## Examples
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type command --name my-command --description "What the command does" \
   --allowed-tools "Bash(uv:*)"
 ```
@@ -63,7 +63,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
 After scaffolding, refresh the README:
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" /path/to/plugin
 ```
 
 ### When to use

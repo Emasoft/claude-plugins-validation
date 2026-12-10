@@ -41,7 +41,7 @@ Local benchmark script (records 3-run median + writes a markdown report
 under `reports_dev/menu-migration-planning/`):
 
 ```bash
-uv run python scripts/cpv_validate_benchmark.py --runs 3 --clear-cache
+uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/cpv_validate_benchmark.py --runs 3 --clear-cache
 ```
 
 ## Environment knobs (disable selectively for debugging)
