@@ -1976,10 +1976,37 @@ def _git_run(
     ``errors="surrogateescape"`` so a non-UTF-8 path survives round-trip.
     """
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # WHY (TRDD-HD4ANIV5, measured git 2.56.1): in a target that declares itself a partial clone
+    # (extensions.partialClone) with an object missing, `ls-tree` lazily FETCHED it from the promisor
+    # remote, and the target's own remote.<name>.uploadpack command ran. Three layers, each measured
+    # alone to stop it on 2.56.1: GIT_NO_LAZY_FETCH (no lazy fetch at all); GIT_ALLOW_PROTOCOL="" (an
+    # empty allow-list: no transport, and the variable outranks any protocol.* config the target
+    # sets); and the protocol.*.allow=never overrides below for the listed protocols (command-line
+    # config outranks the target's own protocol.<name>.allow). No caller needs a transport: every
+    # `_git_run` call is a local read (ls-files, check-attr, check-ignore, rev-parse, tag, config,
+    # ls-tree, worktree list).
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = ""
+    no_transport = [
+        arg
+        for proto in ("", "file.", "ext.", "ssh.", "git.", "http.", "https.")
+        for arg in ("-c", f"protocol.{proto}allow=never")
+    ]
+    # WHY (TRDD-HD4ANIV5, measured git 2.56.1): a target with `tag.sort=signature` and its own
+    # gpg.program made `git tag --list` (validate_plugin._git_tags) run that program to grade a signed
+    # commit. Overriding `tag.sort` does not help (it is multi-valued: the target value still
+    # applies); pointing every signature verifier at `false` does, because the command-line value
+    # of these single-valued keys wins over the repository config.
+    no_signature_programs = [
+        arg
+        for key in ("gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program")
+        for arg in ("-c", f"{key}=false")
+    ]
     try:
         return subprocess.run(
             # --no-pager: the pager is a repository/user-configured program too.
-            ["git", "--no-pager", "-c", "core.fsmonitor=false", "-C", root_str, *args],
+            ["git", "--no-pager", "-c", "core.fsmonitor=false", *no_transport, *no_signature_programs,
+             "-C", root_str, *args],
             capture_output=True,
             input=input,
             env=env,

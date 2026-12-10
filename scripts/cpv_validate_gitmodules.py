@@ -52,10 +52,12 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
-import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from cpv_validation_common import _git_run
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -131,19 +133,14 @@ def _read_remote_owner(plugin_root: Path) -> str | None:
     Used to compute the same-owner allowlist rule (the only rule besides the
     CPV-defined CPV_SUBMODULE_URL_ALLOWLIST).
     """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(plugin_root), "config", "--get", "remote.origin.url"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # WHY the hardened helper (TRDD-HD4ANIV5): this reads the config of the plugin under
+    # validation, whose .git can come from an archive or a local folder. Every git call on
+    # that tree goes through `_git_run` (inherited GIT_* dropped, fsmonitor and pager off),
+    # never a bare subprocess call.
+    result = _git_run(str(plugin_root), "config", "--get", "remote.origin.url", timeout=10)
+    if result is None or result.returncode != 0:
         return None
-    if result.returncode != 0:
-        return None
-    url = result.stdout.strip().rstrip("/")
+    url = result.stdout.decode("utf-8", "surrogateescape").strip().rstrip("/")
     if url.endswith(".git"):
         url = url[:-4]
     m = re.search(r"[:/]([^:/\s]+)/[^/\s]+$", url)
@@ -265,48 +262,29 @@ def parse_gitmodules_urls(
     gm = plugin_root / ".gitmodules"
     if not gm.is_file():
         return []
-    try:
-        urls_result = subprocess.run(
-            [
-                "git",
-                "config",
-                "--file",
-                str(gm),
-                "--get-regexp",
-                r"^submodule\..*\.url$",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        paths_result = subprocess.run(
-            [
-                "git",
-                "config",
-                "--file",
-                str(gm),
-                "--get-regexp",
-                r"^submodule\..*\.path$",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # WHY the hardened helper (TRDD-HD4ANIV5): every git call CPV makes goes through `_git_run`
+    # (inherited GIT_* dropped, fsmonitor and pager off).
+    # WHY a fresh empty cwd, NOT the plugin: `.gitmodules` is read as a plain file, so git needs no
+    # repository here. With `-C <plugin_root>` git first parses the target's own .git/config, and a
+    # malformed one (attacker-written in an archive) made it exit 128 (measured, git 2.56.1); that
+    # read as "no .gitmodules" and dropped every submodule finding (fail-open).
+    gm_abs = str(gm.resolve())
+    with tempfile.TemporaryDirectory(prefix="cpv-gitmodules-") as neutral:
+        urls_result = _git_run(neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.url$", timeout=10)
+        paths_result = _git_run(neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.path$", timeout=10)
+    # A launch failure of EITHER call returns [] as before (the old try/except covered both).
+    if urls_result is None or paths_result is None or urls_result.returncode != 0:
         return []
-    if urls_result.returncode != 0:
-        return []
-
+    urls_out = urls_result.stdout.decode("utf-8", "surrogateescape")
+    paths_out = paths_result.stdout.decode("utf-8", "surrogateescape")
     name_to_url: dict[str, str] = {}
     name_to_path: dict[str, str] = {}
-    for line in urls_result.stdout.splitlines():
+    for line in urls_out.splitlines():
         # Format: `submodule.<name>.url <url>`
         m = re.match(r"^submodule\.(.+)\.url\s+(.+)$", line)
         if m:
             name_to_url[m.group(1)] = m.group(2)
-    for line in paths_result.stdout.splitlines():
+    for line in paths_out.splitlines():
         m = re.match(r"^submodule\.(.+)\.path\s+(.+)$", line)
         if m:
             name_to_path[m.group(1)] = m.group(2)
@@ -412,20 +390,12 @@ def validate_gitmodules(plugin_root: Path) -> list[GitmodulesFinding]:
         # 3. SHA-pin verification (best-effort; needs git in working repo).
         pinned_sha = sha_pins.get(path.rstrip("/"))
         if pinned_sha is not None:
-            try:
-                tree_result = subprocess.run(
-                    ["git", "-C", str(plugin_root), "ls-tree", "HEAD", path],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                tree_result = None
+            # WHY the hardened helper (TRDD-HD4ANIV5): this runs git on the plugin under validation.
+            tree_result = _git_run(str(plugin_root), "ls-tree", "HEAD", path, timeout=10)
             actual_sha = ""
             if tree_result is not None and tree_result.returncode == 0:
                 # ls-tree format: `<mode> <type> <sha>\t<path>`
-                m = re.search(r"\s([0-9a-f]{40})\s", tree_result.stdout)
+                m = re.search(r"\s([0-9a-f]{40})\s", tree_result.stdout.decode("utf-8", "surrogateescape"))
                 if m:
                     actual_sha = m.group(1)
             if actual_sha and not actual_sha.startswith(pinned_sha[: len(actual_sha)]):

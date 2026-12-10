@@ -60,7 +60,6 @@ from __future__ import annotations
 import json
 import posixpath
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -73,7 +72,7 @@ from cpv_pipeline_profile import (
     _gitmodules_submodule_paths,
     _load_manifest,
 )
-from cpv_validation_common import git_is_distrusted
+from cpv_validation_common import _git_run, git_is_distrusted
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
@@ -427,19 +426,18 @@ _SCRIPT_PATH_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_@./-]+\.
 
 
 def _run_git(plugin_root: Path, *args: str) -> str | None:
-    """git stdout, or None when git could not answer. Never raises."""
-    try:
-        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", *args],
-            cwd=plugin_root,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    """git stdout, or None when git could not answer. Never raises.
+
+    TRDD-HD4ANIV5 WHY: the plugin under validation can carry its own .git (an unpacked archive, a local
+    folder), and a plain `git ls-files -z` here ran the command that repository names in core.fsmonitor
+    (measured, git 2.56.1) during a pre-install scan. `_git_run` drops every inherited GIT_* variable and
+    turns fsmonitor and the pager off, so git on the target goes through it and never through a bare
+    subprocess call. Output is decoded with surrogateescape so a non-UTF-8 path name survives the round trip.
+    """
+    proc = _git_run(str(plugin_root), *args, timeout=30)
+    if proc is None or proc.returncode != 0:
         return None
-    return result.stdout if result.returncode == 0 else None
+    return proc.stdout.decode("utf-8", "surrogateescape")
 
 
 def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:

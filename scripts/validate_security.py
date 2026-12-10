@@ -111,6 +111,7 @@ from cpv_validation_common import (
     USER_PATH_PATTERNS,
     ValidationReport,
     _classify_security_buckets,
+    _git_run,
     _print_security_gate_banners,
     build_fence_state,
     detect_multilayer_encoded_payload,
@@ -345,22 +346,12 @@ def _git_tracked_relpaths(root: Path) -> frozenset[str]:
     if cached is not None:
         return cached
     tracked: frozenset[str] = frozenset()
-    try:
-        proc = subprocess.run(
-            # WHY -c core.fsmonitor=false: the target .git/config may point fsmonitor at a hook, and git would
-            # run it (TRDD-Y633WUHQ G1: git against the target must never execute target code). Same guard as
-            # cpv_validation_common._git_run.
-            ["git", "-c", "core.fsmonitor=false", "ls-files", "-z"],
-            cwd=key,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        if proc.returncode == 0:
-            tracked = frozenset(p for p in (proc.stdout or "").split("\0") if p)
-    except (OSError, subprocess.SubprocessError):
-        tracked = frozenset()
+    # WHY _git_run (TRDD-HD4ANIV5, TRDD-Y633WUHQ G1): the target .git/config may point fsmonitor at a hook,
+    # and git would run it; git against the target must never execute target code. `_git_run` is the one
+    # hardened route (inherited GIT_* dropped, fsmonitor and pager off); never call git here any other way.
+    proc = _git_run(key, "ls-files", "-z", timeout=30)
+    if proc is not None and proc.returncode == 0:
+        tracked = frozenset(p for p in proc.stdout.decode("utf-8", "surrogateescape").split("\0") if p)
     _GIT_TRACKED_CACHE[key] = tracked
     return tracked
 

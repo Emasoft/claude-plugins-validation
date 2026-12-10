@@ -109,6 +109,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from cpv_surface_class import is_documentation_only_path
+from cpv_validation_common import _git_run
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only (runtime import cycle)
     from cpv_write_sink_ast import AstWriteSink
@@ -1331,19 +1332,13 @@ def _run_git_stripped(root: str, *args: str) -> subprocess.CompletedProcess[byte
     """Run git on the UNTRUSTED plugin with every inherited ``GIT_*`` variable
     dropped (a ``GIT_DIR`` / ``GIT_INDEX_FILE`` / ``GIT_CONFIG_*`` from the caller
     must not redirect what is read) and fsmonitor forced off, so the scanned
-    repo's config cannot run a hook (#248 review M3). ``None`` on any failure."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    try:
-        result = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "-C", root, *args],
-            capture_output=True,
-            timeout=30,
-            check=False,
-            env=env,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return result if result.returncode == 0 else None
+    repo's config cannot run a hook (#248 review M3). ``None`` on any failure.
+
+    TRDD-HD4ANIV5: delegates to ``cpv_validation_common._git_run``, the one hardened
+    route for git on a plugin under validation, so a later hardening of that helper
+    reaches this caller too instead of drifting from a private copy."""
+    result = _git_run(root, *args, timeout=30)
+    return result if result is not None and result.returncode == 0 else None
 
 
 def _git_index_stamp(root: str) -> tuple[int, int] | None:
