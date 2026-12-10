@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import yaml
+from cpv_validation_common import _git_run
 
 if TYPE_CHECKING:
     from cpv_validation_common import ValidationReport
@@ -893,22 +894,26 @@ Scope = Literal["project", "local", "missing", "no-git"]
 def _run_git(args: list[str], cwd: Path, *, timeout: int = 10) -> subprocess.CompletedProcess[str] | None:
     """Run a pinned-binary git command. Returns None on any exec failure.
 
-    This is the only place that calls ``subprocess.run`` for git — every
-    caller goes through it so binary pinning and timeout are uniform.
+    This is the only place that runs git — every caller goes through it so
+    binary pinning and timeout are uniform.
+
+    TRDD-HD4ANIV5 WHY: the repository named by ``cwd`` can configure commands that a plain
+    git call runs (core.fsmonitor ran on ``ls-files``, measured git 2.56.1). The call goes
+    through ``cpv_validation_common._git_run``, the one hardened route (inherited GIT_*
+    dropped; fsmonitor, pager, transports and signature programs off), keeping the pinned
+    binary. Output is decoded to text here, as the old ``text=True`` call returned it.
     """
     if GIT_BIN is None:
         return None
-    try:
-        return subprocess.run(
-            [GIT_BIN, *args],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    proc = _git_run(str(cwd), *args, timeout=timeout, git_bin=GIT_BIN)
+    if proc is None:
         return None
+    return subprocess.CompletedProcess(
+        proc.args,
+        proc.returncode,
+        proc.stdout.decode("utf-8", "surrogateescape"),
+        proc.stderr.decode("utf-8", "surrogateescape"),
+    )
 
 
 def find_git_root(path: Path, *, boundary: Path | None = None) -> Path | None:

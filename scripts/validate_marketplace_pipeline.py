@@ -35,7 +35,6 @@ import configparser
 import json
 import os
 import re
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +48,7 @@ from cpv_validation_common import (
     EXIT_MINOR,
     EXIT_OK,
     Level,
+    _git_run,
 )
 
 # =============================================================================
@@ -422,6 +422,13 @@ def check_python_syntax(file_path: Path) -> bool:
 def run_git_command(cwd: Path, *args: str) -> tuple[bool, str]:
     """Run a git command and return success status and output.
 
+    TRDD-HD4ANIV5 WHY: ``cwd`` is the marketplace under validation, whose own .git/config can name
+    commands a plain git call runs. The call goes through ``cpv_validation_common._git_run``, the
+    one hardened route. Its only caller runs ``submodule status``; measured on git 2.56.1 through
+    ``_git_run``, on a stat-dirty superproject with a moved gitlink and a clean filter configured in
+    both repositories, it ran no filter (a plain ``git status`` on the same tree did), so the call
+    is kept and only routed.
+
     Args:
         cwd: Working directory for the command
         *args: Git command arguments
@@ -429,17 +436,11 @@ def run_git_command(cwd: Path, *args: str) -> tuple[bool, str]:
     Returns:
         Tuple of (success, output)
     """
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        return result.returncode == 0, result.stdout + result.stderr
-    except Exception as e:
-        return False, str(e)
+    result = _git_run(str(cwd), *args, timeout=30)
+    if result is None:
+        return False, "git could not be run"
+    output = result.stdout.decode("utf-8", "surrogateescape") + result.stderr.decode("utf-8", "surrogateescape")
+    return result.returncode == 0, output
 
 
 # =============================================================================

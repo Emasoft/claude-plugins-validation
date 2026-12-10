@@ -456,14 +456,17 @@ def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_
     `verify_tracked_regenerable` must SEE those dirs in an installed copy, so it
     passes a VCS-only set.
     """
-    # TRDD-AQDK6633 WHY (scan evasion): the index of an unpacked archive is attacker-written, so there the tracked
-    # list and the walk are UNITED: the walk skips node_modules/ and vendor/, which the list may name, and the list
-    # may omit what the walk finds. Neither may drop a file.
+    # TRDD-AQDK6633 / TRDD-HD4ANIV5 WHY (scan evasion): the `.git` of an unpacked archive is attacker-written and is
+    # treated as ABSENT (`_git_run` does not start git there), so no tracked list exists to name the files under
+    # node_modules/ or vendor/ that the default walk skips. There the walk keeps every folder except the VCS ones:
+    # nothing may be dropped because a forged repository could have shipped it.
+    distrusted = git_is_distrusted(plugin_root)
     out = _run_git(plugin_root, "ls-files", "-z")
     files = [name for name in (out or "").split("\0") if name and (plugin_root / name).is_file()]
-    if files and not git_is_distrusted(plugin_root):
+    if files and not distrusted:
         return sorted(files)
-    return sorted(set(files) | set(_walk_files(plugin_root, skip_dirs)))
+    walk_skip = skip_dirs & _VCS_ONLY_SKIP if distrusted else skip_dirs
+    return sorted(set(files) | set(_walk_files(plugin_root, walk_skip)))
 
 
 def _walk_files(plugin_root: Path, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:

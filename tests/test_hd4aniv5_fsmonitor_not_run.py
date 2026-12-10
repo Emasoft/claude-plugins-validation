@@ -238,8 +238,10 @@ def test_object_reads_never_lazy_fetch_through_the_target_transport(tmp_path: Pa
     log.unlink()
 
     target = _partial_clone_missing_tree(tmp_path, "target", log)
-    cvc._git_run(str(target), "ls-tree", "HEAD", "sub", timeout=60)
+    result = cvc._git_run(str(target), "ls-tree", "HEAD", "sub", timeout=60)
 
+    assert result is not None, "SANITY: git must have run (a None here would pass the log check vacuously)"
+    assert result.returncode != 0, f"the missing tree cannot have been read without a fetch: {result!r}"
     assert _ran(log) == [], f"_git_run ran the target transport command: {_ran(log)}"
 
 

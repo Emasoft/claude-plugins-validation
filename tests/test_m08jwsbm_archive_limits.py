@@ -159,8 +159,9 @@ def test_small_clean_archive_still_extracts(tmp_path: Path, maker) -> None:
 
 # Traversal shapes measured on 2026-12-08 on macOS, Python 3.12 (probe report
 # reports_dev/lane-534/20261208_171914+0100-extract-probe.md): nothing escaped. A backslash or a drive
-# prefix is an ordinary name character on POSIX, so those members land inside target under their literal
-# name; the exact outcome is asserted on POSIX only, and containment everywhere.
+# prefix is an ordinary name character on POSIX, so those members landed inside target under their literal
+# name. Since the TRDD-HD4ANIV5 follow-up both are refused on every platform (Windows reads them as paths
+# outside the folder); containment is still asserted everywhere.
 
 
 def test_zip_nested_dotdot_name_is_refused(tmp_path: Path) -> None:
@@ -176,12 +177,10 @@ def test_zip_backslash_dotdot_name_stays_inside(tmp_path: Path) -> None:
     outside = make_outside(tmp_path)
     src = make_zip(tmp_path / "bs.zip", [("..\\..\\x", b"1")])
     before = snapshot(tmp_path)
-    if os.name == "posix":
-        root = extract(tmp_path, src)
-        assert [p.name for p in root.iterdir()] == ["..\\..\\x"]
-    else:
-        with contextlib.suppress(RuntimeError):
-            extract(tmp_path, src)
+    # TRDD-HD4ANIV5 follow-up: refused on EVERY platform (stricter than the 2026-12-08 behaviour, which wrote
+    # the literal name on POSIX): on Windows the backslashes are separators and the name climbs out.
+    with pytest.raises(RuntimeError, match="unsafe path"):
+        extract(tmp_path, src)
     assert_contained(tmp_path, before, outside)
 
 
@@ -202,12 +201,10 @@ def test_zip_drive_prefixed_name_stays_inside(tmp_path: Path) -> None:
     outside = make_outside(tmp_path)
     src = make_zip(tmp_path / "drv.zip", [("C:\\probe\\x", b"1")])
     before = snapshot(tmp_path)
-    if os.name == "posix":
-        root = extract(tmp_path, src)
-        assert [p.name for p in root.iterdir()] == ["C:\\probe\\x"]
-    else:
-        with contextlib.suppress(RuntimeError):
-            extract(tmp_path, src)
+    # TRDD-HD4ANIV5 follow-up: refused on EVERY platform (stricter than the 2026-12-08 behaviour, which wrote
+    # the literal name on POSIX): on Windows the same name is a drive path outside the extraction folder.
+    with pytest.raises(RuntimeError, match="unsafe path"):
+        extract(tmp_path, src)
     assert_contained(tmp_path, before, outside)
 
 

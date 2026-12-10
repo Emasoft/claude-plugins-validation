@@ -1955,6 +1955,7 @@ def _git_run(
     *args: str,
     timeout: int,
     input: bytes | str | None = None,  # noqa: A002 - mirrors subprocess.run's own name
+    git_bin: str = "git",
 ) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in ``root_str`` with an environment the caller cannot steer.
 
@@ -1962,7 +1963,8 @@ def _git_run(
     would let the environment that launched CPV point it at another index and
     make tracked files look untracked), and ``core.fsmonitor`` is forced off so
     a repo-configured fsmonitor hook is never executed. Returns None on any
-    launch failure (callers then skip nothing).
+    launch failure, and without starting git at all on a tree marked by
+    ``distrust_git_in`` (callers then skip nothing).
 
     TRDD-HD4ANIV5: this is the ONLY way CPV may run git against a plugin under
     validation. A target can carry its own ``.git`` (an archive or a local path,
@@ -1974,7 +1976,21 @@ def _git_run(
     ``input`` feeds git's stdin as BYTES (``check-attr --stdin``, ``check-ignore
     --stdin``). Output is always bytes: callers that want text decode with
     ``errors="surrogateescape"`` so a non-UTF-8 path survives round-trip.
+
+    ``git_bin`` lets a caller that pinned the git binary at import time (``cc_scope_rules.GIT_BIN``, so a later
+    PATH change cannot substitute a shim) keep that pin; the default resolves ``git`` on PATH.
     """
+    # WHY (TRDD-HD4ANIV5, owner ruling "Ignore it" of 2026-11-29 on TRDD-AQDK6633): a `.git` that arrived inside a
+    # downloaded archive is treated as ABSENT. git is never started on a tree `distrust_git_in` marked (the
+    # mark is handed to the validator child by --distrust-git and to pool workers by their initializer), so
+    # nothing that `.git` configures can run, including config keys this deny-list does not know. Every caller
+    # already reads None as "git cannot answer" and then scans everything. Resolving can fail only on an
+    # unreadable path; that also gives None (no git), never a git call.
+    try:
+        if _git_is_distrusted(str(Path(root_str).resolve())):
+            return None
+    except (OSError, RuntimeError):
+        return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     # WHY (TRDD-HD4ANIV5, measured git 2.56.1): in a target that declares itself a partial clone
     # (extensions.partialClone) with an object missing, `ls-tree` lazily FETCHED it from the promisor
@@ -2005,7 +2021,7 @@ def _git_run(
     try:
         return subprocess.run(
             # --no-pager: the pager is a repository/user-configured program too.
-            ["git", "--no-pager", "-c", "core.fsmonitor=false", *no_transport, *no_signature_programs,
+            [git_bin, "--no-pager", "-c", "core.fsmonitor=false", *no_transport, *no_signature_programs,
              "-C", root_str, *args],
             capture_output=True,
             input=input,

@@ -69,7 +69,7 @@ import tempfile
 import unicodedata
 import zipfile
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -379,20 +379,63 @@ def _check_members(members: list[tuple[str, int]]) -> None:
         seen[key] = name
 
 
+def _zip_member_destination(dest: Path, name: str) -> Path | None:
+    """Where zip member ``name`` lands under ``dest``; None for a bare `./` folder entry; RuntimeError if elsewhere.
+
+    WHY: an archive is attacker-written, and Windows rules apply on every OS because the same archive is
+    installed on Windows too. A backslash is a separator there, so `..\\x` climbs out; a drive (`C:x`, `C:\\x`)
+    or UNC (`\\\\server\\share\\x`) prefix, or a leading separator, names a place outside the folder. The name
+    is refused if it is anchored in either path flavour, has a `..` part or a drive-letter part, and the
+    resolved destination must also stay strictly inside ``dest``. The extraction folder is new and empty
+    and zip extraction creates no links, so resolving here sees what extraction will write. The one entry
+    named exactly `./` (as `zip -r x.zip .` can write) names ``dest`` itself: 536fee35 accepted it (extractall
+    drops `.` parts), so it is skipped, not refused. Every other nameless member (`.\\`, `././`, ...) is
+    refused: a skip wider than the measured case would be a silent-drop path in a security scanner.
+    """
+    if name == "./":
+        return None
+    unified = name.replace("\\", "/")
+    parts = [part for part in unified.split("/") if part not in ("", ".")]
+    anchored = bool(PureWindowsPath(name).anchor) or unified.startswith("/")
+    drive_part = any(len(part) >= 2 and part[1] == ":" and part[0].isalpha() for part in parts)
+    if anchored or drive_part or ".." in parts or not parts:
+        raise RuntimeError(f"archive contains unsafe path: {name!r}")
+    root = dest.resolve()
+    target = root.joinpath(*parts).resolve()
+    if root not in target.parents:
+        raise RuntimeError(f"archive member would be written outside the extraction folder: {name!r}")
+    return target
+
+
 def _extract_archive(src: Path, sandbox: Path) -> Path:
     dest = sandbox / "target"
     dest.mkdir()
     if src.suffix.lower() == ".zip":
         with zipfile.ZipFile(src) as zf:
-            # Refuse zips with path traversal entries.
-            for name in zf.namelist():
-                if name.startswith("/") or ".." in Path(name).parts:
-                    raise RuntimeError(f"archive contains unsafe path: {name!r}")
+            # WHY (TRDD-HD4ANIV5 follow-up, replaces a ubs:ignore on zf.extractall): every member destination
+            # is checked BEFORE any byte is written, so a refused archive leaves nothing behind (see
+            # _zip_member_destination), and each member is then written to exactly the path that was checked,
+            # never through extractall, whose own name handling differs between operating systems.
             # Declared sizes: zipfile stops each member at its declared size (a lying header gets a CRC
-            # error, not more bytes), so the declared total bounds what extractall writes.
+            # error, not more bytes), so the declared total bounds what is written. Checked FIRST, so the
+            # member-count limit applies before any member path is resolved.
             _check_members([(info.filename, info.file_size) for info in zf.infolist()])
-            # ubs:ignore[py.security.archive-extraction] -- FP: names checked above, member count, size and collisions checked before extraction
-            zf.extractall(dest)
+            planned = [(info, _zip_member_destination(dest, info.filename)) for info in zf.infolist()]
+            for info, target in planned:
+                if target is None:
+                    continue  # a bare "./" directory entry names the extraction folder itself
+                # A trailing backslash marks a directory too: names are read with Windows separators.
+                if info.is_dir() or info.filename.endswith("\\"):
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                # Same as zipfile.extractall: create missing parents only. A parent that exists as a FILE (a
+                # symlink-mode member is written as a plain file) is never replaced, so the open below fails
+                # with NotADirectoryError, as extractall did (tests/test_m08jwsbm_archive_limits.py).
+                if not target.parent.exists():
+                    target.parent.mkdir(parents=True)
+                # "xb": never write through an existing entry (a name collision is refused above).
+                with zf.open(info) as member, target.open("xb") as out:
+                    shutil.copyfileobj(member, out)
     else:
         with tarfile.open(src) as tf:
             # Fast, clear pre-check for the obvious traversal shape. This only

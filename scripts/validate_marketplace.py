@@ -54,6 +54,8 @@ from cpv_validation_common import (
     # Segment-aware `..` test: a substring `".." in path` flagged a legitimate
     # directory named `..tools` as traversal (CC 2.1.265/.268 accept it) and
     # skipped the existence checks for it. Shared with validate_plugin.
+    _git_run,
+    git_is_distrusted,
     path_has_traversal,
     print_compact_summary,
 )
@@ -2513,7 +2515,15 @@ def _validate_nested_plugin(
 
     try:
         proc = subprocess.run(
-            [sys.executable, str(validator), str(nested_root), "--json"],
+            # TRDD-AQDK6633 / TRDD-HD4ANIV5 WHY: the distrust mark lives in THIS process only; a nested plugin of an
+            # unpacked marketplace archive must not have its .git believed (or read by git) in the new one.
+            [
+                sys.executable,
+                str(validator),
+                str(nested_root),
+                "--json",
+                *(["--distrust-git"] if git_is_distrusted(nested_root) else []),
+            ],
             capture_output=True,
             text=True,
             timeout=120,
@@ -3604,14 +3614,25 @@ def validate_git_submodules(
             # path, so the bare plugin name would not match a nested layout and
             # the status check would never report it uninitialized (m-#45).
             try:
-                result = subprocess.run(
-                    ["git", "submodule", "status", submod_path_key],
-                    cwd=str(marketplace_dir),
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if result.stdout.startswith("-"):
+                # TRDD-HD4ANIV5 WHY: this reads the marketplace under validation, whose .git/config can name
+                # commands a plain git call runs; the hardened helper is the one route. `submodule status`
+                # ran no clean filter through it (measured, git 2.56.1).
+                result = _git_run(str(marketplace_dir), "submodule", "status", submod_path_key, timeout=10)
+                if result is None:
+                    # TRDD-HD4ANIV5 WHY: git was not run (a distrusted archive .git, which is treated as absent) or
+                    # could not start; the check is reported as not done instead of silently passing.
+                    results.append(
+                        ValidationResult(
+                            level="MINOR",
+                            category="submodule",
+                            message=(
+                                f"Plugin '{plugin_name}' submodule could not be checked for initialization: "
+                                "git does not read this marketplace's .git (unpacked archive) or could not start"
+                            ),
+                            file=str(plugin_path),
+                        )
+                    )
+                elif result.stdout.startswith(b"-"):
                     results.append(
                         ValidationResult(
                             level="MINOR",
@@ -4451,17 +4472,17 @@ def _recommend_cpv_restructure(
 
     # Signal 1: no git tags
     try:
-        tag_check = subprocess.run(
-            ["git", "-C", str(marketplace_dir), "tag", "-l"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if tag_check.returncode == 0 and not tag_check.stdout.strip():
+        # TRDD-HD4ANIV5 WHY: `tag -l` on a marketplace whose .git/config sets tag.sort=signature and its own
+        # gpg.program ran that program (measured, git 2.56.1, on validate_plugin._git_tags). The hardened helper
+        # turns signature programs, fsmonitor, the pager and transports off.
+        tag_check = _git_run(str(marketplace_dir), "tag", "-l", timeout=10)
+        # A distrusted .git (unpacked archive) is absent: git is not run on it, so no tag is proven and the
+        # signal is raised, worded as unverified rather than as a fact about the tags.
+        no_tags = tag_check is not None and tag_check.returncode == 0 and not tag_check.stdout.strip()
+        if git_is_distrusted(marketplace_dir) or no_tags:
             problems.append(
                 (
-                    "No git tags",
+                    "Git tags could not be verified (.git not read)" if not no_tags else "No git tags",
                     "Users consuming this marketplace can only track main@HEAD. "
                     "If a bad commit lands, everyone who refreshes the marketplace gets it "
                     "immediately with no way to pin or roll back to a known-good state.",

@@ -49,10 +49,11 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+from cpv_validation_common import _git_run
 
 # -----------------------------------------------------------------------------
 # Public dataclasses
@@ -438,20 +439,12 @@ def _git_remote_url(root: Path) -> str | None:
     """
     if not (root / ".git").exists():
         return None
-    try:
-        result = subprocess.run(
-            ["git", "remote", "get-url", "origin"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # TRDD-HD4ANIV5 WHY: `root` is a tree under inspection whose .git/config can name commands a plain git call
+    # runs; the hardened helper is the one route (a distrusted archive .git is not read at all: None).
+    result = _git_run(str(root), "remote", "get-url", "origin", timeout=10)
+    if result is None or result.returncode != 0:
         return None
-    if result.returncode != 0:
-        return None
-    url = result.stdout.strip()
+    url = result.stdout.decode("utf-8", "surrogateescape").strip()
     return url or None
 
 
