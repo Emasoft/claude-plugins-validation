@@ -59,16 +59,16 @@ Copy this checklist and track your progress:
 
 ```bash
 # Patch bump (1.2.0 -> 1.2.1)
-uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --patch
+uv run python scripts/publish.py --patch
 
 # Minor bump (1.2.0 -> 1.3.0)
-uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --minor
+uv run python scripts/publish.py --minor
 
 # Major bump (1.2.0 -> 2.0.0)
-uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --major
+uv run python scripts/publish.py --major
 
 # Preview only
-uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --dry-run --patch
+uv run python scripts/publish.py --dry-run --patch
 ```
 
 ### Local-only bump (no push)

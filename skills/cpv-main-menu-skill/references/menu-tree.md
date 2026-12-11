@@ -1580,7 +1580,7 @@ END THE TURN.
 - **arg-prompt**: `Bump type? (patch / minor / major)`
 - **execution** (TRDD-bbff5bc5: publish.py is the canonical entry point):
   ```bash
-  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --$BUMP_TYPE
+  uv run python scripts/publish.py --$BUMP_TYPE
   ```
 - **note**: This runs the FULL pipeline — bump + manifest refresh +
   CHANGELOG + commit + push + GitHub release. For a local-only bump
@@ -1892,7 +1892,7 @@ END THE TURN.
   full publish pipeline — bump, manifest refresh, CHANGELOG, commit, push,
   GitHub release, marketplace notify.
   ```bash
-  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --$BUMP_TYPE
+  uv run python scripts/publish.py --$BUMP_TYPE
   ```
 - **note**: Same canonical entry point as §3.8.6. Listed here for proximity
   to the linking + branch-rules workflow most plugin authors run together
