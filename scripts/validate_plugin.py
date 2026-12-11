@@ -4671,11 +4671,19 @@ _MKT_ADD_RE = re.compile(r"\bclaude\s+plugin\s+marketplace\s+add\s+([^\s;&|]+)")
 _PLUGIN_INSTALL_RE = re.compile(r"\bclaude\s+plugin\s+install\s+([^\s;&|]+)")
 _INSTALL_SCAN_EXTS = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".md", ".markdown", ".json", ".txt"}
 _INSTALL_SCAN_SKIP_DIRS = {
-    "__pycache__", "node_modules", "dist", "build", "target", ".git", ".eggs", ".venv",
+    # `.git` is VCS metadata only when git proves the tree; with no usable git a folder named `.git` is
+    # ordinary content of the artifact and is scanned (TRDD-AQDK6633, see _check_unauthorized_install_combo).
+    ".git",
     # test/fixture trees are dev-only — never loaded/executed by the harness at
     # runtime, and routinely contain example install commands as test data.
     "tests", "test", "__tests__", "fixtures",
 }
+# TRDD-AQDK6633 WHY (scan evasion): build-output, dependency and venv NAMES do not stop a file from shipping.
+# A tracked dist/setup.sh (or a file force-added under a gitignored node_modules/) is in every install, so these
+# names (and any folder `_is_python_venv` accepts) are pruned only when git proves the tree AND the folder holds
+# no tracked file; inside a kept one only tracked files are scanned. With no git, or a git that proves nothing,
+# nothing is pruned on these grounds (owner, 2026-11-29: "the actual tracked files are the ones to check").
+_INSTALL_SCAN_SKIP_UNLESS_TRACKED_DIRS = {"__pycache__", "node_modules", "dist", "build", "target", ".eggs", ".venv"}
 _INSTALL_REF_PLACEHOLDERS = {
     "NAME",
     "PLUGIN",
@@ -4791,18 +4799,40 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
     # TRDD-AQDK6633 WHY tracked_safe + dedicated filter: scan evasion, `git add payload` + `.gitignore payload` ships the file but a
     # pattern-only walk skips it. The module-global `_gi` is built pattern-only in main(), so it must NOT be reused here.
     gi = GitignoreFilter(plugin_root, tracked_safe=True)
+    # TRDD-AQDK6633 WHY (scan evasion): the build/dependency/venv names prune only what git PROVES does not ship.
+    # `git_proves_tree` is the same cached verdict the filter above uses (no second git call): None = git proves
+    # nothing (no git, no commit, nothing tracked, distrusted archive .git) = prune nothing on name grounds.
+    proven = git_proves_tree(plugin_root)
+    tracked_files, tracked_dirs = proven if proven is not None else (frozenset(), frozenset())
+    # os.walk dirpaths of kept build/venv folders (and everything below them): only tracked files count there.
+    tracked_only_dirs: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(plugin_root):
-        dirnames[:] = [
-            d
-            for d in dirnames
-            if d not in _INSTALL_SCAN_SKIP_DIRS
-            and not _is_python_venv(Path(dirpath) / d)
-            and not gi.is_dir_ignored(Path(dirpath) / d)
-        ]
+        restricted = dirpath in tracked_only_dirs
+        rel_dir = Path(dirpath).relative_to(plugin_root).as_posix()
+        kept: list[str] = []
+        for d in dirnames:
+            dpath = os.path.join(dirpath, d)
+            rel_d = d if rel_dir == "." else f"{rel_dir}/{d}"
+            if d in _INSTALL_SCAN_SKIP_DIRS:
+                # An unproven `.git` is not VCS metadata, it is shipped bytes: scan it like every other folder.
+                if not (d == ".git" and proven is None):
+                    continue
+            elif proven is not None and (
+                restricted or d in _INSTALL_SCAN_SKIP_UNLESS_TRACKED_DIRS or _is_python_venv(Path(dpath))
+            ):
+                if rel_d not in tracked_dirs:
+                    continue
+                tracked_only_dirs.add(dpath)
+            if gi.is_dir_ignored(Path(dpath)):
+                continue
+            kept.append(d)
+        dirnames[:] = kept
         for fn in filenames:
             if Path(fn).suffix.lower() not in _INSTALL_SCAN_EXTS:
                 continue
             p = Path(dirpath) / fn
+            if restricted and p.relative_to(plugin_root).as_posix() not in tracked_files:
+                continue
             if gi.is_ignored(p):
                 continue
             rel = str(p.relative_to(plugin_root))
