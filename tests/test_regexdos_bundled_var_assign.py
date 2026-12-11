@@ -29,7 +29,9 @@ SCRIPTS_DIR = REPO / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from _skillaudit_typescript_context import _is_anchored_repeat_in_unrepeated_groups  # noqa: E402
+from _skillaudit_typescript_context import (  # noqa: E402
+    _is_anchored_repeat_in_unrepeated_groups,
+)
 from cpv_skillaudit_native import scan_content  # noqa: E402
 
 

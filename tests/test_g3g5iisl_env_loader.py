@@ -15,7 +15,11 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_mod_capabilities import RULE_ENV_LOADER, Finding, scan_mod_capabilities  # noqa: E402
+from cpv_mod_capabilities import (  # noqa: E402
+    RULE_ENV_LOADER,
+    Finding,
+    scan_mod_capabilities,
+)
 
 ADDED = [
     "BASH_ENV",

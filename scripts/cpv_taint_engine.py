@@ -1078,7 +1078,9 @@ def iter_python_files(root: Path) -> Iterable[Path]:
     finding. A TRACKED shipped ``.py`` with a real source→sink still fires (its
     dir is not gitignored).
     """
-    from cpv_validation_common import git_proves_tree  # noqa: PLC0415 - local, keeps cold path cheap
+    from cpv_validation_common import (  # noqa: PLC0415 - local, keeps cold path cheap
+        git_proves_tree,
+    )
     from gitignore_filter import GitignoreFilter  # local — keeps cold path cheap
 
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.

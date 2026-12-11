@@ -376,7 +376,12 @@ def test_decoys_against_the_if_scan(case: str, raw_fooled: bool) -> None:
     (a line comment ending in "if", then `(/re/.test(s)) && process.exit(1)`) DOES fool a raw scan, and the masked
     copy keeps MINOR.
     """
-    from cpv_lint_engine import _in_rejecting_if, _mask_js, _matching_close, _regex_expr_bounds
+    from cpv_lint_engine import (
+        _in_rejecting_if,
+        _mask_js,
+        _matching_close,
+        _regex_expr_bounds,
+    )
 
     body, escapes = UNRELATED[case]
     text = body.decode("latin-1")

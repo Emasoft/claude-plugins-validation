@@ -2052,7 +2052,9 @@ def _markdown_fence_flags(content: str) -> tuple[bool, ...]:
     cached_content, cached_flags = _FENCE_FLAGS_CACHE
     if cached_flags and cached_content == content:
         return cached_flags
-    from _skillaudit_markdown_context import _fence_parts  # type: ignore[import-not-found]
+    from _skillaudit_markdown_context import (  # type: ignore[import-not-found]
+        _fence_parts,
+    )
 
     flags: list[bool] = []
     open_fence: str | None = None
@@ -3330,7 +3332,9 @@ def _detect_js_regex_redos(lines: list[str], file_path: str) -> list[dict[str, A
     if not file_path.lower().endswith(_JS_TS_SUFFIXES):
         return []
     try:
-        from _skillaudit_typescript_context import js_regex_redos_matches  # type: ignore[import-not-found]
+        from _skillaudit_typescript_context import (  # type: ignore[import-not-found]
+            js_regex_redos_matches,
+        )
     except ImportError:
         return []
     rule = next((r for r in _get_rules() if r.get("id") == "REGEX_DOS"), None)

@@ -65,7 +65,11 @@ from typing import Any, Callable, Sequence
 
 from cpv_fork_safety import safe_mp_context
 from cpv_parallel_runner import ScanResult
-from cpv_validation_common import distrusted_git_roots, restore_distrusted_git_roots, safe_which
+from cpv_validation_common import (
+    distrusted_git_roots,
+    restore_distrusted_git_roots,
+    safe_which,
+)
 
 __all__ = [
     "EVENT_FINISH",

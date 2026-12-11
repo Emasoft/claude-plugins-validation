@@ -441,9 +441,9 @@ def _extract_archive(src: Path, sandbox: Path) -> Path:
             # Fast, clear pre-check for the obvious traversal shape. This only
             # covers member NAMES — it does NOT catch symlink/hardlink members
             # whose linkname escapes the sandbox, nor device/special files.
-            for member in tf.getmembers():
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
-                    raise RuntimeError(f"archive contains unsafe path: {member.name!r}")
+            for tar_member in tf.getmembers():
+                if tar_member.name.startswith("/") or ".." in Path(tar_member.name).parts:
+                    raise RuntimeError(f"archive contains unsafe path: {tar_member.name!r}")
             _check_members([(m.name, m.size if m.isfile() else 0) for m in tf.getmembers()])
             # filter="data" (Python 3.12+, which this project requires) is the
             # authoritative guard: it rejects absolute/traversing linknames,

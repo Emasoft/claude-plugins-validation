@@ -186,12 +186,6 @@ def test_markdown_unfenced_rc37_record_only(tmp_path):
     print(f"\nMD-UNFENCED-MARKER: RC-37 unfenced in skills/x/SKILL.md -> {len(hits)} finding(s)")
 
 
-def test_markdown_unfenced_rc37_record_only(tmp_path):
-    body = "# Skill\n\n" + GTFO + "\n"
-    hits = _hits(check_phase1_supply_chain_rules, _plugin(tmp_path, {"skills/x/SKILL.md": body}), "RC-37")
-    print(f"\nMD-UNFENCED-MARKER: RC-37 unfenced in skills/x/SKILL.md -> {len(hits)} finding(s)")
-
-
 # ---------------------------------- 5. CLOSED fence pair in code (follow-up)
 # Layout: quoted heredoc holding a fence line, PAYLOAD, quoted heredoc holding a fence
 # line. The fence opens before and closes after the payload, so a path-blind

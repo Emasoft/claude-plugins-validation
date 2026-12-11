@@ -26,7 +26,10 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import cpv_validation_common as common  # noqa: E402
-from cpv_validation_common import ValidationReport, save_report_and_print_summary  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    save_report_and_print_summary,
+)
 
 
 def _print_fn(report: ValidationReport) -> None:

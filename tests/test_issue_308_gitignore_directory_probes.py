@@ -15,7 +15,11 @@ if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
 from cpv_validation_common import ValidationReport  # noqa: E402
-from validate_plugin import _DIRECTORY_GITIGNORE_PROBES, _gitignore_covers_category, validate_gitignore  # noqa: E402
+from validate_plugin import (  # noqa: E402
+    _DIRECTORY_GITIGNORE_PROBES,
+    _gitignore_covers_category,
+    validate_gitignore,
+)
 
 _PYTHON_CACHE_FINDING = ".gitignore missing coverage for: Python cache files (__pycache__ or *.pyc)"
 

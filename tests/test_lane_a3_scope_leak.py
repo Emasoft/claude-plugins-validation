@@ -18,7 +18,10 @@ if str(SCRIPTS) in sys.path:
     sys.path.remove(str(SCRIPTS))
 sys.path.insert(0, str(SCRIPTS))
 
-from cpv_validation_common import executed_mod_file_scope, in_executed_mod_file_scope  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    executed_mod_file_scope,
+    in_executed_mod_file_scope,
+)
 
 
 def test_default_is_false() -> None:

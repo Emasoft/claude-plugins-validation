@@ -404,7 +404,10 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     # TRDD-AQDK6633 WHY (scan evasion): a finding may be dropped only when git PROVES the path is untracked
     # (a real repository: commit + tracked file). With no git, a repo with no commit or nothing tracked, the
     # present tree is the artifact, so the finding is kept even if .gitignore matches the path.
-    from cpv_validation_common import VENDORED_DIR_NAMES, git_proves_tree  # noqa: PLC0415
+    from cpv_validation_common import (  # noqa: PLC0415
+        VENDORED_DIR_NAMES,
+        git_proves_tree,
+    )
 
     try:
         proven = git_proves_tree(gi.root)
@@ -10398,7 +10401,10 @@ def _trufflehog_exclude_args(plugin_path: Path, gi: object) -> list[str]:
     config is not — the failure must never remove coverage.
     """
     try:
-        from cpv_validation_common import git_proves_tree, gitignored_unshipped_paths  # noqa: PLC0415
+        from cpv_validation_common import (  # noqa: PLC0415
+            git_proves_tree,
+            gitignored_unshipped_paths,
+        )
 
         # TRDD-AQDK6633 WHY (scan evasion): excludes come only from a REAL repository (commit + tracked file). With no
         # git, a repo with no commit or nothing tracked, nothing is proven untracked and the present tree is the

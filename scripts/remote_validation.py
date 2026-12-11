@@ -260,7 +260,9 @@ def main() -> int:
     # is the launcher, so the budget has to start here and not only in the
     # validator it dispatches to.
     from cpv_watchdog import arm as _arm_watchdog  # noqa: PLC0415
-    from cpv_watchdog import register_cleanup_path as _register_cleanup_path  # noqa: PLC0415
+    from cpv_watchdog import (  # noqa: PLC0415
+        register_cleanup_path as _register_cleanup_path,
+    )
 
     # The watchdog abort ends the process with os._exit, which skips the atexit unlink of the mypy
     # config above (#319): hand it the path so it removes the file before it exits.

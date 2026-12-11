@@ -293,6 +293,13 @@ def test_marketplace_gh_refused_or_missing_is_a_clear_error(
 
     root, marker, home, entry, cwd = _arrange(layout, tmp_path, ("gh",))
     _use(monkeypatch, home, entry, cwd)
+    # WHY os.defpath is pinned to an empty folder: with every planted entry dropped, hardening falls back to the
+    # system folders of os.defpath, and a host gh there (/usr/bin/gh on the GitHub Linux runner) was then found
+    # and run, so the outcome depended on the host. The folder sits outside the target and every plugin folder,
+    # so hardening keeps it, and it holds no gh: the planted gh refused and no other gh is the controlled case.
+    system = tmp_path / "system-bin"
+    system.mkdir()
+    monkeypatch.setattr(os, "defpath", str(system))
     cvc.harden_process_path([root])
     with pytest.raises(RuntimeError, match="gh CLI not found"):
         vs._resolve_marketplace_plugins("github:example-owner/example-repo")

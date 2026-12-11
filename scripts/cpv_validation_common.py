@@ -1968,7 +1968,9 @@ def _cpv_lint_sandbox() -> Any | None:
             return None
         if spec is None or not spec.origin or Path(spec.origin).resolve().parent != here:
             return None
-        import cpv_lint_sandbox as loaded  # noqa: PLC0415
+        import cpv_lint_sandbox  # noqa: PLC0415
+
+        loaded = cpv_lint_sandbox
     mod_file = getattr(loaded, "__file__", None)
     if not mod_file or Path(mod_file).resolve().parent != here:
         return None

@@ -20,7 +20,10 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import validate_plugin as vp  # noqa: E402
-from cpv_validation_common import ValidationReport, save_report_and_print_summary  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    save_report_and_print_summary,
+)
 
 REAL_REPLACE = os.replace
 RULE = "[RC-REPORT-OUTPUT-001]"

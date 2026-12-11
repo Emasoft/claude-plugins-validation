@@ -20,7 +20,12 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
-from cpv_mod_capabilities import RULE_GATE_OPEN, RULE_INVENTORY, Finding, scan_mod_capabilities  # noqa: E402
+from cpv_mod_capabilities import (  # noqa: E402
+    RULE_GATE_OPEN,
+    RULE_INVENTORY,
+    Finding,
+    scan_mod_capabilities,
+)
 
 GUARD = """export async function guard($, e, next) {
   return { deny: "no" }

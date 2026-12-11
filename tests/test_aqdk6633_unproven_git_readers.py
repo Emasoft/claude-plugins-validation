@@ -21,7 +21,13 @@ sys.path.insert(0, str(REPO / "tests"))
 
 import cpv_validation_common as cvc  # noqa: E402
 import validate_security as vs  # noqa: E402
-from _aqdk6633_fixtures import _REAL_RUN, _REAL_WHICH, git, init_repo, isolated_git_env  # noqa: E402,F401
+from _aqdk6633_fixtures import (  # noqa: E402,F401
+    _REAL_RUN,
+    _REAL_WHICH,
+    git,
+    init_repo,
+    isolated_git_env,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_git_env")
 
@@ -348,7 +354,10 @@ def _lint_sees(root: Path) -> bool:
 
 
 def _links_sees(root: Path) -> bool:
-    from validate_documentation import DocumentationValidationReport, validate_broken_links  # noqa: PLC0415
+    from validate_documentation import (  # noqa: PLC0415
+        DocumentationValidationReport,
+        validate_broken_links,
+    )
 
     report = DocumentationValidationReport()
     validate_broken_links(root, report)
@@ -356,7 +365,10 @@ def _links_sees(root: Path) -> bool:
 
 
 def _images_sees(root: Path) -> bool:
-    from validate_documentation import DocumentationValidationReport, validate_image_references  # noqa: PLC0415
+    from validate_documentation import (  # noqa: PLC0415
+        DocumentationValidationReport,
+        validate_image_references,
+    )
 
     report = DocumentationValidationReport()
     validate_image_references(root, report)

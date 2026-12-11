@@ -49,7 +49,7 @@ import functools
 import re
 import warnings
 from collections.abc import Callable
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 ContextVerdict = Literal["safe_literal", "safe_doc", "suspect", "unknown"]
 
@@ -3595,7 +3595,7 @@ def _jsre_class(p: str, i: int, flags: str) -> tuple[int, int] | None:
             return None
         kind, val, j = got
         if kind == "set":
-            m, f, o = val  # type: ignore[misc]
+            m, f, o = cast("tuple[int, int, bool]", val)
             mask |= m
             full |= f
             opaque = opaque or o
@@ -3613,7 +3613,7 @@ def _jsre_class(p: str, i: int, flags: str) -> tuple[int, int] | None:
                 j = nxt[2]
                 continue
             # ``[a-\d]``: annex B reads the ``-`` and both sides literally.
-            m, f, o = nxt[1]  # type: ignore[misc]
+            m, f, o = cast("tuple[int, int, bool]", nxt[1])
             mask |= _jsre_mask(lo + "-") | m
             full |= f
             opaque = opaque or o
@@ -3682,7 +3682,8 @@ def _jsre_union(node: tuple) -> int:
     """Union of every atom mask in ``node``."""
     kind = node[0]
     if kind == "atom":
-        return node[1]
+        atom_mask: int = node[1]
+        return atom_mask
     if kind in ("seq", "alt"):
         m = 0
         for c in node[1]:
@@ -3926,7 +3927,9 @@ class _JsReAutomaton:
             pos = len(self.masks) - 1
             return False, [pos], [pos]
         if kind == "seq":
-            nullable, first, last = True, [], []
+            nullable = True
+            first: list[int] = []
+            last: list[int] = []
             for child in node[1]:
                 cn, cf, cl = self.build(child)
                 self._link(last, cf)

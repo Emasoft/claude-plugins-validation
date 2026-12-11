@@ -76,8 +76,8 @@ def _silent_run(argv: list[str], timeout: int = _INSTALL_TIMEOUT_SECONDS) -> boo
             text=True,
             timeout=timeout,
             check=False,
-            # A scan can call an installer while the cwd is the scanned plugin, and `python -m pip`,
-            # cargo (.cargo/config.toml) and pipx/uv read code or config from the cwd.
+            # A scan can call an installer while the cwd is the scanned plugin. `python -m pip` imports
+            # modules from the cwd; no installer needs the cwd, so none gets the scanned tree.
             cwd=str(Path.home()),
         )
         return result.returncode == 0

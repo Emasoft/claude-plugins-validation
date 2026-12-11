@@ -23,7 +23,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import cpv_validation_common as cvc  # noqa: E402
-from cpv_validation_common import ValidationReport, scan_file_for_absolute_paths  # noqa: E402
+from cpv_validation_common import (  # noqa: E402
+    ValidationReport,
+    scan_file_for_absolute_paths,
+)
 
 _BLOCKING = ("CRITICAL", "MAJOR", "MINOR", "NIT")
 

@@ -122,7 +122,11 @@ def make_tarball(src_dir: Path, out: Path) -> Path:
 def pre_install_findings(spec: str, sandbox: Path) -> tuple[str, set[str]]:
     """Run the pre-install scan in-process on a loose target: fetch (copy or
     unpack) into ``sandbox``, then the scanner it selects. Returns (kind, files)."""
-    from cpv_pre_install_scan import _detect_target_kind, _fetch_target, _run_scan  # noqa: PLC0415
+    from cpv_pre_install_scan import (  # noqa: PLC0415
+        _detect_target_kind,
+        _fetch_target,
+        _run_scan,
+    )
 
     sandbox.mkdir(parents=True, exist_ok=True)
     root, _label = _fetch_target(spec, sandbox)
