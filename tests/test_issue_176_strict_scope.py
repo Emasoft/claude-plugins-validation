@@ -78,6 +78,13 @@ def test_shell_script_paths_keeps_tracked_gitignored(tmp_path: Path) -> None:
     (repo / ".gitignore").write_text("shipped.sh\n")  # ignore a file that IS tracked
     _git(repo, "init")
     _git(repo, "add", "-f", "shipped.sh", ".gitignore")  # force-add despite ignore → tracked
+    # TRDD-AQDK6633: without a commit nothing is ever skipped, so this test could not fail.
+    _git(
+        repo,
+        "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+        "-c", "user.email=t@t.t", "-c", "user.name=t",
+        "commit", "-qm", "x",
+    )
     paths = _shell_script_paths(repo)
     assert "shipped.sh" in paths
 

@@ -29,6 +29,7 @@ SCRIPTS_DIR = REPO / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from _skillaudit_typescript_context import _is_anchored_repeat_in_unrepeated_groups  # noqa: E402
 from cpv_skillaudit_native import scan_content  # noqa: E402
 
 
@@ -78,6 +79,34 @@ def test_esbuild_var_list_assignment_shape_clears() -> None:
     assert _catalog_pattern_matches(_ESBUILD_POSITIVE), "baseline: the catalog REGEX_DOS pattern must hit this source"
     hits = _redos_hits(_ESBUILD_POSITIVE)
     assert not hits, f"bundled linear regex must not fire: {hits!r}"
+
+# Near misses of the esbuild shape above: the leading lookbehind must not clear any of them.
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # The value class can eat the ``,`` separator: exponential backtracking.
+        ("[^\\\\s,{}]+", "[^\\\\s{}]+"),
+        # The value class can eat the ``{`` that fences the repeat off from the lookbehind.
+        ("[^\\\\s,{}]+", "[^\\\\s,}]+"),
+        # No ``{`` at all: nothing separates the lookbehind from the repeat.
+        ("[ \\\\t]+\\\\{(", "[ \\\\t]+("),
+        # The lookbehind excludes another class, so every position of a blank run is rescanned: quadratic.
+        ("(?<![ \\\\t])", "(?<![x])"),
+    ],
+    ids=["value-eats-comma", "value-eats-brace", "no-brace", "unrelated-lookbehind"],
+)
+def test_esbuild_near_miss_still_fires(old: str, new: str) -> None:
+    """One change away from the safe esbuild shape: still fires."""
+    assert old in _ESBUILD_POSITIVE, "the edit must apply"
+    src = _ESBUILD_POSITIVE.replace(old, new)
+    assert _catalog_pattern_matches(src), "baseline: the catalog REGEX_DOS pattern must hit this source"
+    assert _redos_hits(src)
+
+# A repeated group holding the lookbehind can hide a feeder: quadratic in node (32k chars, 6 s).
+# Judged at the predicate, because another REGEX_DOS check also fires on this line.
+def test_repeated_group_with_lookbehind_is_not_cleared() -> None:
+    """The delimiter-anchored clear must refuse a repeat followed by a repeated group holding a lookbehind."""
+    assert not _is_anchored_repeat_in_unrepeated_groups("const RE = /^x(-[a-z]+)*(?:(?<![;])[;]+|[-a-z])*$/;")
 
 
 def _id_bundle(decl: str, body: str) -> str:

@@ -94,10 +94,10 @@ class TestVendoredPathSkip:
     def _git(root: Path, *args: str) -> None:
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
 
-    def _repo(self, tmp_path: Path) -> Path:
+    def _repo(self, tmp_path: Path, config: dict | None = None) -> Path:
         # TRDD-AQDK6633 WHY: git proves what ships only with a commit and a tracked file; an init-only
         # repo proves nothing and skips nothing, so a fixture meant as a real repository commits.
-        root = _make_plugin_with_cpv_config(tmp_path, {})
+        root = _make_plugin_with_cpv_config(tmp_path, config or {})
         self._git(root, "init", "-q")
         self._git(root, "add", ".claude-plugin/plugin.json")
         self._git(
@@ -158,10 +158,8 @@ class TestVendoredPathSkip:
 
     def test_cpv_exclude_paths_ignored(self, tmp_path):
         # Issue #237: a plugin-declared exclude_paths must NOT hide tracked files.
-        plugin_root = _make_plugin_with_cpv_config(
-            tmp_path, {"exclude_paths": ["custom-vendor/", "SKILLS-TO-INTEGRATE"]}
-        )
-        self._git(plugin_root, "init", "-q")
+        # A committed repo: without a commit nothing is ever skipped, so this test could not fail.
+        plugin_root = self._repo(tmp_path, {"exclude_paths": ["custom-vendor/", "SKILLS-TO-INTEGRATE"]})
         cvc._load_cpv_config_cached.cache_clear()
         assert not cvc.is_vendored_path(Path("custom-vendor/x.md"), plugin_root)
         assert not cvc.is_vendored_path(Path("SKILLS-TO-INTEGRATE/foo.md"), plugin_root)

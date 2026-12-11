@@ -2904,15 +2904,30 @@ def _regex_literal_start(line: str, pos: int) -> int:
 def _regex_prefix_items(text: str, *, allow_end: bool = False) -> list[tuple[str, str, str]] | None:
     """Tokenise the regex text before a repeat group into ``(kind, token,
     quantifier)`` items: ``tok`` (one atom), ``open`` / ``close`` (group parens,
-    a close carries its quantifier), ``bar`` (``|``) and ``anchor`` (``^``).
-    ``None`` on anything not understood (lookaround or named group, ``$``,
-    unknown alphanumeric escape, bad class, stray quantifier): doubt."""
+    a close carries its quantifier), ``bar`` (``|``), ``anchor`` (``^``) and
+    ``lookbehind`` (a negative lookbehind of one character class that is followed
+    by that class with ``+``: ``(?<![ \\t])[ \\t]+``). A walk reads ``lookbehind`` as doubt when it reaches it; it
+    only stops mattering when a provable stop lies between it and the group.
+    ``None`` on anything not understood (any other lookaround or a named group,
+    ``$``, unknown alphanumeric escape, bad class, stray quantifier): doubt."""
     items: list[tuple[str, str, str]] = []
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
         if ch == "(":
+            # TRDD-VF1288C7: the esbuild shape opens with ``(?<![ \t])[ \t]+``. Returning
+            # None here discarded the whole prefix, so the mandatory ``\{`` that
+            # separates it from the repeat group was never seen and a linear regex
+            # fired. The SAME class must follow with ``+``: only then can no match
+            # start inside a run. ``(?<![x])[ \t]+\{`` rescans a blank run from every
+            # position (quadratic). Do NOT make this item transparent: it stays doubt.
+            if text.startswith("(?<![", i):
+                end = _regex_char_class_end(text, i + 4)
+                if end is not None and text.startswith(")" + text[i + 4 : end] + "+", end):
+                    items.append(("lookbehind", "", ""))
+                    i = end + 1
+                    continue
             if text.startswith("(?", i) and not text.startswith("(?:", i):
                 return None
             items.append(("open", "", ""))
@@ -3040,12 +3055,13 @@ def _regex_walk_group(
 ) -> str:
     """Walk a balanced group ``items[i..j]`` met on the way: a REPEATED group
     is left to ``_regex_repeat_groups_are_ambiguous`` unless it nests a group
-    (doubt); otherwise every alternative is walked. ``feed`` if any feeds,
+    or holds a ``lookbehind`` (doubt: that check cannot see a body with parens);
+    otherwise every alternative is walked. ``feed`` if any feeds,
     ``stop`` only if the group is mandatory and every alternative stops."""
     quant = items[i][2]
     inner = items[i + 1 : j]
     if quant[:1] in ("*", "+", "{"):
-        return "feed" if any(k == "open" for k, _t, _q in inner) else "through"
+        return "feed" if any(k in ("open", "lookbehind") for k, _t, _q in inner) else "through"
     alts: list[list[tuple[str, str, str]]] = [[]]
     depth = 0
     for item in inner:
