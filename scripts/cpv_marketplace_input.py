@@ -185,6 +185,12 @@ def _shallow_clone(owner: str, repo: str, dest: Path, branch: str | None = None)
     Returns the path of the cloned repo (``dest / repo``). Raises
     ``InputResolutionError`` if the clone fails.
     """
+    # lane-534 / TRDD-HD4ANIV5: this module is imported by cpv_batch_orchestrator and cpv_scope_doctor_input, which
+    # never load cpv_validation_common, so the clone narrows CPV own PATH itself before "git" is looked up (no
+    # empty/relative entries, no Claude Code plugin folders, no folder linking into one, no earlier target).
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path()
     target = dest / repo
     url = f"https://github.com/{owner}/{repo}.git"
     cmd: list[str] = ["git", "clone", "--depth", "1"]

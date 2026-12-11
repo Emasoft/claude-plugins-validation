@@ -37,7 +37,6 @@ import atexit
 import errno
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -47,6 +46,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from cpv_validation_common import safe_which
 
 # Severity mapping from Cisco (lowercase) to CPV ValidationReport levels.
 # Cisco uses: critical / high / medium / low / info.
@@ -163,7 +164,7 @@ def _run_in_own_process_group(
         # killpg(proc.pid) below still kills guard + scanner + descendants on timeout/atexit/signal.
         # The guard always starts, so resolve the binary here to keep FileNotFoundError (exit -3), and
         # hand the guard an ABSOLUTE path: the guard refuses anything else before exec.
-        resolved = shutil.which(cmd[0])
+        resolved = safe_which(cmd[0])
         if resolved is None:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), cmd[0])
         guarded_cmd = [os.path.abspath(resolved), *cmd[1:]]
@@ -280,7 +281,7 @@ def is_uvx_available() -> bool:
     every scan, which dominates the per-target startup overhead in
     marketplace bulk scans.
     """
-    return shutil.which("skill-scanner") is not None or shutil.which("uvx") is not None
+    return safe_which("skill-scanner") is not None or safe_which("uvx") is not None
 
 
 def build_scan_command(
@@ -310,7 +311,7 @@ def build_scan_command(
     persistent path saves ~5-10s of resolve cost per invocation, which
     matters in marketplace bulk scans that spawn N invocations.
     """
-    if shutil.which("skill-scanner"):
+    if safe_which("skill-scanner"):
         # Persistent install path — direct binary call.
         prefix: list[str] = ["skill-scanner"]
     else:

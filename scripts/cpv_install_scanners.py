@@ -620,6 +620,13 @@ _OPTIONAL_SCANNERS = frozenset({"google-re2", "snyk-agent-scan"})
 
 
 if __name__ == "__main__":  # pragma: no cover — convenience entry point
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     statuses = install_all_scanners()
     width = max(len(name) for name in statuses)
     for name, ok in statuses.items():

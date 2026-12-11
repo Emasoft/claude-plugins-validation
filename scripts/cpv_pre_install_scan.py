@@ -605,13 +605,23 @@ def _resolve_executable(name: str) -> str:
     relative entries are skipped, and a ``name`` that contains a separator must itself be absolute.
     Raises ``FileNotFoundError`` when nothing qualifies, as a plain ``Popen`` would.
     """
+    # lane-534 / TRDD-HD4ANIV5: a copy in the cwd (Windows Python < 3.12 searches it first), in an inspected tree
+    # or in a Claude Code plugin folder counts as not found, and the search goes on through the later PATH folders.
+    # The returned ABSOLUTE path is what runs, so a later accepted copy is the one started.
+    from cpv_validation_common import program_may_run  # noqa: PLC0415
+
+    found: str | None = None
     if os.sep in name or (os.altsep is not None and os.altsep in name):
-        found = shutil.which(name) if os.path.isabs(name) else None
+        cand = shutil.which(name) if os.path.isabs(name) else None
+        found = cand if cand and program_may_run(cand) else None
     else:
-        absolute_entries = [
-            entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry and os.path.isabs(entry)
-        ]
-        found = shutil.which(name, path=os.pathsep.join(absolute_entries)) if absolute_entries else None
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            if not entry or not os.path.isabs(entry):
+                continue
+            cand = shutil.which(name, path=entry)
+            if cand and os.path.isabs(cand) and program_may_run(cand):
+                found = cand
+                break
     if found is None or not os.path.isabs(found):
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
     return found
@@ -1076,6 +1086,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    # WHY (lane-534 / TRDD-HD4ANIV5): the fetch (git, curl) and every scanner start by bare name, and this module
+    # imports cpv_validation_common only lazily, so CPV own PATH is narrowed here, before the first spawn: a local
+    # target and the sandbox leave PATH now, the fetched root right after the fetch.
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path([args.target] if os.path.isdir(args.target) else [])
+
     sandbox = Path(tempfile.mkdtemp(prefix="cpv-preinstall-"))
     try:
         try:
@@ -1109,6 +1126,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(error_doc, indent=2))
             return 2
 
+        harden_process_path([root, sandbox])
         kind = _detect_target_kind(root)
         rc, summary = _run_scan(root, kind)
 

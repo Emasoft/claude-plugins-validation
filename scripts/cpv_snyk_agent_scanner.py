@@ -89,6 +89,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cpv_validation_common import safe_which
+
 # ── Public constants ─────────────────────────────────────────────────
 
 SNYK_TOKEN_ENV = "SNYK_TOKEN"
@@ -234,7 +236,7 @@ def is_launcher_available() -> bool:
     ``uv tool install snyk-agent-scan``) or the ephemeral ``uvx`` fallback,
     mirroring how cpv_skill_scanner.py handles the Cisco scanner.
     """
-    return shutil.which("snyk-agent-scan") is not None or shutil.which("uvx") is not None
+    return safe_which("snyk-agent-scan") is not None or safe_which("uvx") is not None
 
 
 # ── Target selection & staging (invariants 1 and 4) ──────────────────
@@ -404,7 +406,7 @@ def build_scan_command(
                 f"config file target would make the scanner execute that config's server commands."
             )
 
-    if shutil.which("snyk-agent-scan"):
+    if safe_which("snyk-agent-scan"):
         prefix: list[str] = ["snyk-agent-scan"]
     else:
         prefix = ["uvx", package_spec]

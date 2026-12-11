@@ -9,6 +9,7 @@ always answers "unproven" from passing.
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -263,7 +264,7 @@ def _cache_key_files(root: Path, tmp_path: Path, mp: pytest.MonkeyPatch) -> set[
     mp.setattr(vs, "get_scanner_version", lambda *a, **k: "0")
     mp.setattr(vs, "check_tirith_scanner", lambda *a, **k: 0)
     mp.setattr(vs.subprocess, "run", git_only)
-    mp.setattr(vs.shutil, "which", lambda name: _REAL_WHICH(name) if name == "git" else None)
+    mp.setattr(shutil, "which", lambda name: _REAL_WHICH(name) if name == "git" else None)
     vs.validate_security(
         root, enable_trufflehog=False, enable_semgrep=False, cache=ScannerCache(tmp_path / "cache")
     )

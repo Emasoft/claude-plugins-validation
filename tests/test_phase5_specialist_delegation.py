@@ -18,6 +18,7 @@ coverage with reliable parallel scans (gitleaks crashed under parallelism).
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Any
@@ -58,7 +59,7 @@ def _msgs(report: ValidationReport, prefix: str) -> list[str]:
 
 class TestBinaryMissing:
     def test_trufflehog_missing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: None)
+        monkeypatch.setattr(shutil, "which", lambda name: None)
         report = ValidationReport()
         plugin = _make_plugin(tmp_path)
         check_trufflehog(plugin, report)
@@ -66,7 +67,7 @@ class TestBinaryMissing:
         assert any("trufflehog" in w and "not found" in w for w in warnings)
 
     def test_semgrep_missing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: None)
+        monkeypatch.setattr(shutil, "which", lambda name: None)
         report = ValidationReport()
         plugin = _make_plugin(tmp_path)
         check_semgrep(plugin, report)
@@ -88,7 +89,7 @@ class _FakeCompletedProcess:
 
 class TestTrufflehogParsing:
     def test_verified_secret_critical(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
         sample = json.dumps(
             {
                 "DetectorName": "AWS",
@@ -107,7 +108,7 @@ class TestTrufflehogParsing:
         assert msgs and msgs[0].level == "CRITICAL"
 
     def test_unverified_secret_major(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
         sample = json.dumps(
             {
                 "DetectorName": "GenericPassword",
@@ -126,7 +127,7 @@ class TestTrufflehogParsing:
         assert msgs and msgs[0].level == "MAJOR"
 
     def test_no_findings_passed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
         monkeypatch.setattr(
             validate_security.subprocess, "run", lambda *a, **kw: _FakeCompletedProcess(stdout="", returncode=0)
         )
@@ -143,7 +144,7 @@ class TestTrufflehogParsing:
         must STILL be reported. This is the security improvement of v2.37.0:
         name-only spoofing no longer evades scanning.
         """
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
         sample = json.dumps(
             {
                 "DetectorName": "AWS",
@@ -174,7 +175,7 @@ class TestTrufflehogParsing:
 
 class TestSemgrepParsing:
     def test_error_severity_major(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: f"/usr/local/bin/{name}")
+        monkeypatch.setattr(shutil, "which", lambda name: f"/usr/local/bin/{name}")
         plugin = _make_plugin(tmp_path)
         # File path in finding must be relative to plugin_path
         sample = json.dumps(
@@ -208,7 +209,7 @@ class TestCliFlags:
         # Skip ALL external + Phase 1+ checks for isolation; only verify
         # that enable_trufflehog=False suppresses the trufflehog WARNING.
         # v2.48 — `enable_gitleaks` removed (gitleaks integration deleted).
-        monkeypatch.setattr(validate_security.shutil, "which", lambda name: None)
+        monkeypatch.setattr(shutil, "which", lambda name: None)
         plugin = _make_plugin(tmp_path)
         report = run_validate_security(
             plugin,

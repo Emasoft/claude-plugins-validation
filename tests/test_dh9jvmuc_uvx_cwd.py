@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -92,7 +93,7 @@ class _FakePopen:
 def _run_cisco(monkeypatch: pytest.MonkeyPatch, plugin: Path) -> tuple[list[str], Any]:
     _FakePopen.calls = []
     monkeypatch.setattr(css, "is_uvx_available", lambda: True)
-    monkeypatch.setattr(css.shutil, "which", lambda name: "/fake/bin/uvx" if name == "uvx" else None)
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/bin/uvx" if name == "uvx" else None)
     monkeypatch.setattr(css.subprocess, "Popen", _FakePopen)
     monkeypatch.chdir(plugin)
     css.run_cisco_scan(Path("."))
@@ -140,7 +141,7 @@ def test_cisco_refuses_temp_dir_inside_plugin(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(tempfile, "mkdtemp", lambda *a, **k: made.append(a) or (_ for _ in ()).throw(AssertionError("mkdtemp")))
     _FakePopen.calls = []
     monkeypatch.setattr(css, "is_uvx_available", lambda: True)
-    monkeypatch.setattr(css.shutil, "which", lambda name: "/fake/bin/uvx" if name == "uvx" else None)
+    monkeypatch.setattr(shutil, "which", lambda name: "/fake/bin/uvx" if name == "uvx" else None)
     monkeypatch.setattr(css.subprocess, "Popen", _FakePopen)
     result = css.run_cisco_scan(plugin)
     assert made == [], "a temp dir was created inside the target"

@@ -20,6 +20,7 @@ Pinned contract:
 from __future__ import annotations
 
 import inspect
+import shutil
 import sys
 import threading
 import time
@@ -181,15 +182,12 @@ def test_scanner_block_wall_time_is_slowest_not_sum(tmp_path: Path):
         return None
 
     with (
-        patch.object(validate_security, "shutil") as shutil_mock,
+        patch.object(shutil, "which", fake_which),  # safe_which (lane-534) reads the shared shutil.which
         patch.object(validate_security, "check_cc_audit", fake_cc),
         patch.object(validate_security, "check_tirith_scanner", fake_tirith),
         patch.object(validate_security, "check_trufflehog", fake_truffle),
         patch.object(validate_security, "check_semgrep", fake_semgrep),
     ):
-        # Preserve attributes shutil_mock would otherwise lose, then
-        # plug in our own which.
-        shutil_mock.which = fake_which
         # Stub every other helper that touches the real filesystem
         # heavily (we only care about the parallel scanner block).
         with (
@@ -268,7 +266,7 @@ def test_scanner_step_log_order_is_declaration_order(tmp_path: Path):
         return None
 
     with (
-        patch.object(validate_security, "shutil") as shutil_mock,
+        patch.object(shutil, "which", fake_which),  # safe_which (lane-534) reads the shared shutil.which
         patch.object(validate_security, "check_cc_audit", fake_cc),
         patch.object(validate_security, "check_tirith_scanner", fake_tirith),
         patch.object(validate_security, "check_trufflehog", fake_truffle),
@@ -308,7 +306,6 @@ def test_scanner_step_log_order_is_declaration_order(tmp_path: Path):
         patch.object(validate_security, "check_phase9_stemmed_injection", return_value=0),
         patch.object(validate_security, "check_phase10_taint", return_value=0),
     ):
-        shutil_mock.which = fake_which
         # Phase D — isolated cache; see test_scanner_block_wall_time_*.
         iso_cache = ScannerCache(cache_dir=tmp_path / "scanner-cache")
         run_validate_security(plugin_path, cache=iso_cache)
@@ -377,7 +374,7 @@ def test_scanner_failure_does_not_block_others(tmp_path: Path):
         return None
 
     with (
-        patch.object(validate_security, "shutil") as shutil_mock,
+        patch.object(shutil, "which", fake_which),  # safe_which (lane-534) reads the shared shutil.which
         patch.object(validate_security, "check_cc_audit", fake_cc),
         patch.object(validate_security, "check_tirith_scanner", fake_tirith),
         patch.object(validate_security, "check_trufflehog", fake_truffle),
@@ -417,7 +414,6 @@ def test_scanner_failure_does_not_block_others(tmp_path: Path):
         patch.object(validate_security, "check_phase9_stemmed_injection", return_value=0),
         patch.object(validate_security, "check_phase10_taint", return_value=0),
     ):
-        shutil_mock.which = fake_which
         # Phase D — isolated cache to avoid xdist worker contention.
         iso_cache = ScannerCache(cache_dir=tmp_path / "scanner-cache")
         report = run_validate_security(plugin_path, cache=iso_cache)

@@ -245,13 +245,13 @@ def probe_trufflehog_postfilter(root: Path, rel_dir: str, mp: pytest.MonkeyPatch
         return _REAL_RUN(cmd, *args, **kwargs)
 
     mp.setattr(vs.subprocess, "run", fake_run)
-    mp.setattr(vs.shutil, "which", lambda name: "/usr/bin/trufflehog" if name == "trufflehog" else _REAL_WHICH(name))
+    mp.setattr(shutil, "which", lambda name: "/usr/bin/trufflehog" if name == "trufflehog" else _REAL_WHICH(name))
     try:
         rep = cvc.ValidationReport()
         vs.check_trufflehog(root, rep)
     finally:
         mp.setattr(vs.subprocess, "run", _REAL_RUN)
-        mp.setattr(vs.shutil, "which", _REAL_WHICH)
+        mp.setattr(shutil, "which", _REAL_WHICH)
     want = _rel(rel_dir, "payload.sh")
     return any(r.file == want and "trufflehog" in (r.message or "") for r in rep.results)
 

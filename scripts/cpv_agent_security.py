@@ -83,6 +83,7 @@ from cpv_validation_common import (  # noqa: E402
     ValidationReport,
     print_report_summary,
     print_results_aggregated,
+    safe_which,
     save_report_and_print_summary,
 )
 
@@ -576,7 +577,7 @@ def run_external_scanners(
             (18, "External: trufflehog (secrets)", "trufflehog", check_trufflehog),
             (19, "External: semgrep (SAST)", "semgrep", check_semgrep),
         ):
-            if not shutil.which(binary):
+            if not safe_which(binary):
                 if record_steps:
                     _record_step(
                         step_num,
@@ -1034,6 +1035,11 @@ def main(argv: list[str] | None = None) -> int:
             skills_roots.append(root.resolve())
 
     agent_path = Path(args.agent_path).expanduser()
+    # lane-534 / TRDD-HD4ANIV5: the agent file folder and every skills root leave CPV own PATH before the
+    # external scanners start.
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path([agent_path.parent, *skills_roots] if skills_roots else [agent_path.parent])
     if not agent_path.is_file():
         print(f"Error: {agent_path} is not a file", file=sys.stderr)
         return 1

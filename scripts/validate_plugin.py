@@ -11174,6 +11174,11 @@ def main() -> int:
     else:
         plugin_root = Path(__file__).resolve().parent.parent
 
+    # WHY here (lane-534 / TRDD-HD4ANIV5): the checks below start scanners and helpers by bare name, so the
+    # target tree (and its marked ancestors) leaves CPV own PATH before the first spawn. The raw argument keeps
+    # a symlinked spelling of the root.
+    cpv_validation_common.harden_process_path([plugin_root, *([args.path] if args.path else [])])
+
     # Before any file is looked at (and before plugin_root may narrow to a version subfolder, which stays covered).
     if args.distrust_git:
         distrust_git_in(plugin_root)

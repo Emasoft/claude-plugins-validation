@@ -173,13 +173,15 @@ def _git_tracked_files(plugin_root: Path) -> set[str] | None:
         # Read raw bytes (no text=True) and decode UTF-8 so the result is
         # locale-independent — git stores paths as bytes and the on-disk
         # names round-trip through pathlib as UTF-8.
-        result = subprocess.run(
-            ["git", "-C", str(plugin_root), "ls-files", "-z"],
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        if result.returncode != 0:
+        # lane-534 / TRDD-HD4ANIV5: git starts only from a fixed install location outside the tree (_git_run).
+        # A bare "git" here ran a git planted in a target bin/ on PATH: this runs at CPV startup, before any
+        # entry point narrows PATH to exclude its target. No safe git: None, the directory-walk fallback below.
+        try:
+            from cpv_validation_common import _git_run  # noqa: PLC0415
+        except ImportError:
+            return None
+        result = _git_run(str(plugin_root), "ls-files", "-z", timeout=30)
+        if result is None or result.returncode != 0:
             return None
         decoded = result.stdout.decode("utf-8", errors="surrogateescape")
         return {entry for entry in decoded.split("\0") if entry}

@@ -691,7 +691,11 @@ def ingest_github_url(spec: str, *, depth: int = 1, timeout_seconds: int = 120) 
     """
     if not looks_like_github_url(spec):
         raise ValueError(f"ingest_github_url: not a GitHub URL: {spec!r}")
-    gh_bin = shutil.which("gh")
+    # lane-534 / TRDD-HD4ANIV5: safe_which refuses a gh in the cwd (Windows Python < 3.12 searches it first), in
+    # an inspected tree or in a Claude Code plugin folder; the process PATH is already narrowed.
+    from cpv_validation_common import safe_which  # noqa: PLC0415
+
+    gh_bin = safe_which("gh")
     if not gh_bin:
         raise RuntimeError("ingest_github_url: 'gh' CLI not on PATH. Install: https://cli.github.com/")
     repo_name = _normalize_github_spec(spec)

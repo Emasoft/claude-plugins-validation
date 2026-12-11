@@ -4860,6 +4860,10 @@ Examples:
 
     # Resolve to absolute path so relative_to() works correctly
     marketplace_path = args.marketplace_path.resolve()
+    # lane-534 / TRDD-HD4ANIV5: the marketplace tree leaves CPV own PATH before any program starts.
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path([marketplace_path, args.marketplace_path])
 
     # Verify path exists and contains marketplace content
     early_error = None

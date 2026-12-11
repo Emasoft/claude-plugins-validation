@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -57,7 +58,7 @@ def _no_real_tirith_install(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_resolver_prefers_path_when_tirith_present(monkeypatch: pytest.MonkeyPatch) -> None:
     """If tirith is already on PATH, no docker/nix probe is needed."""
     monkeypatch.setattr(
-        validate_security.shutil, "which", lambda name: "/usr/local/bin/tirith" if name == "tirith" else None
+        shutil, "which", lambda name: "/usr/local/bin/tirith" if name == "tirith" else None
     )
     runner = validate_security._resolve_tirith_runner()
     assert runner == (["tirith"], "local")
@@ -66,7 +67,7 @@ def test_resolver_prefers_path_when_tirith_present(monkeypatch: pytest.MonkeyPat
 def test_resolver_falls_back_to_docker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Docker is the second-preference runner — no install, no host mutation."""
     available = {"docker": "/usr/local/bin/docker"}
-    monkeypatch.setattr(validate_security.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(shutil, "which", lambda name: available.get(name))
     runner = validate_security._resolve_tirith_runner()
     assert runner is not None
     prefix, mode = runner
@@ -78,7 +79,7 @@ def test_resolver_falls_back_to_docker(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_resolver_falls_back_to_nix(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nix is preferred over auto-install when neither tirith nor docker is on PATH."""
     available = {"nix": "/run/current-system/sw/bin/nix"}
-    monkeypatch.setattr(validate_security.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(shutil, "which", lambda name: available.get(name))
     runner = validate_security._resolve_tirith_runner()
     assert runner is not None
     prefix, mode = runner
@@ -89,14 +90,14 @@ def test_resolver_falls_back_to_nix(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_resolver_returns_none_when_install_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
     """CPV_NO_TIRITH_INSTALL=1 disables the install fallback even when brew/npm/cargo are present."""
     available = {"brew": "/opt/homebrew/bin/brew"}  # would normally trigger install
-    monkeypatch.setattr(validate_security.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(shutil, "which", lambda name: available.get(name))
     monkeypatch.setenv("CPV_NO_TIRITH_INSTALL", "1")
     assert validate_security._resolve_tirith_runner() is None
 
 
 def test_resolver_returns_none_when_nothing_available(monkeypatch: pytest.MonkeyPatch) -> None:
     """No PATH hit, no docker, no nix, no installer probe — give up cleanly."""
-    monkeypatch.setattr(validate_security.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     monkeypatch.setenv("CPV_NO_TIRITH_INSTALL", "1")
     assert validate_security._resolve_tirith_runner() is None
 
@@ -612,7 +613,7 @@ def test_check_tirith_both_shapes_count_each_finding_once(monkeypatch: pytest.Mo
 
 def test_check_tirith_unavailable_emits_one_warning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """When no runner is reachable + install is disabled, one WARNING is added."""
-    monkeypatch.setattr(validate_security.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     monkeypatch.setenv("CPV_NO_TIRITH_INSTALL", "1")
     plugin = tmp_path / "plugin"
     plugin.mkdir()
@@ -793,7 +794,7 @@ def test_no_real_install_attempted_under_the_autouse_fixture(monkeypatch: pytest
     """
     # Only the three installer probe binaries resolve; tirith/docker/nix don't.
     monkeypatch.setattr(
-        validate_security.shutil,
+        shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"brew", "npm", "cargo"} else None,
     )
@@ -820,7 +821,7 @@ def test_control_without_the_opt_out_the_same_setup_would_install(monkeypatch: p
     (i.e. it is not vacuously true regardless of the guard)."""
     monkeypatch.delenv("CPV_NO_TIRITH_INSTALL", raising=False)
     monkeypatch.setattr(
-        validate_security.shutil,
+        shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"brew", "npm", "cargo"} else None,
     )

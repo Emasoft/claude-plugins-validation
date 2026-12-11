@@ -23,6 +23,7 @@ Each scanner is checked three ways:
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -96,7 +97,7 @@ def _run_trufflehog(monkeypatch: pytest.MonkeyPatch, plugin: Path, lines: list[s
     def handler(cmd: Any, **kwargs: Any) -> Any:
         return subprocess.CompletedProcess(cmd, 183, stdout="\n".join(lines) + "\n", stderr="")
 
-    monkeypatch.setattr(vs.shutil, "which", _which("trufflehog"))
+    monkeypatch.setattr(shutil, "which", _which("trufflehog"))
     monkeypatch.setattr(vs.subprocess, "run", _fake_run("trufflehog", handler))
     report = ValidationReport()
     vs.check_trufflehog(plugin, report)
@@ -152,7 +153,7 @@ def _run_semgrep(monkeypatch: pytest.MonkeyPatch, plugin: Path, paths: list[Path
     def handler(cmd: Any, **kwargs: Any) -> Any:
         return subprocess.CompletedProcess(cmd, 1, stdout=json.dumps(payload), stderr="")
 
-    monkeypatch.setattr(vs.shutil, "which", _which("semgrep"))
+    monkeypatch.setattr(shutil, "which", _which("semgrep"))
     monkeypatch.setattr(vs.subprocess, "run", _fake_run("semgrep", handler))
     report = ValidationReport()
     vs.check_semgrep(plugin, report)
@@ -186,7 +187,7 @@ def _run_cc_audit(monkeypatch: pytest.MonkeyPatch, plugin: Path, files: list[str
             Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(payload))
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
-    monkeypatch.setattr(vs.shutil, "which", _which("cc-audit"))
+    monkeypatch.setattr(shutil, "which", _which("cc-audit"))
     monkeypatch.setattr(vs.subprocess, "run", _fake_run("cc-audit", handler))
     report = ValidationReport()
     vs.check_cc_audit(plugin, report)
@@ -294,7 +295,7 @@ def _run_semgrep_pack(
             ]
         return subprocess.CompletedProcess(cmd_argv, 0, stdout=json.dumps({"results": results}), stderr="")
 
-    monkeypatch.setattr(vs.shutil, "which", _which("semgrep"))
+    monkeypatch.setattr(shutil, "which", _which("semgrep"))
     monkeypatch.setattr(vs.subprocess, "run", _fake_run("semgrep", handler))
     report = ValidationReport()
     vs.check_semgrep(plugin, report)

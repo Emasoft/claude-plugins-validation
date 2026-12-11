@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -192,7 +193,7 @@ def _run_trufflehog_with_finding(root: Path, target_rel: str, monkeypatch: pytes
     fake = subprocess.CompletedProcess(
         args=["trufflehog"], returncode=0, stdout=_trufflehog_finding_line(abs_file) + "\n", stderr=""
     )
-    monkeypatch.setattr(vs.shutil, "which", lambda name: "/usr/bin/trufflehog" if name == "trufflehog" else None)
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/trufflehog" if name == "trufflehog" else None)
     monkeypatch.setattr(vs.subprocess, "run", lambda *a, **k: fake)
     report = cvc.ValidationReport()
     vs.check_trufflehog(root, report)

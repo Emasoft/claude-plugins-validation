@@ -35,7 +35,6 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -141,6 +140,7 @@ from cpv_validation_common import (
     is_test_path,
     is_typosquat,
     print_report_summary,
+    safe_which,
     save_report_and_print_summary,
 )
 
@@ -7315,12 +7315,12 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     Returns the number of issues found. Returns 0 if neither path is available.
     """
     # Resolve the launch prefix: persistent binary (faster) > npx (slower).
-    persistent = shutil.which("cc-audit")
+    persistent = safe_which("cc-audit")
     # TRDD-N4GLZXZ6 (#270): the segment filters below route through the judge,
     # the same predicate PathJudge.exempt/is_fp_corpus give the other scanner
     # chains, so a later change to that ladder cannot miss this chain.
     judge = make_path_judge(plugin_path)
-    npx_path = shutil.which("npx")
+    npx_path = safe_which("npx")
     if persistent:
         launcher: list[str] = ["cc-audit"]
     elif npx_path:
@@ -7679,16 +7679,16 @@ def _resolve_tirith_runner() -> tuple[list[str], str] | None:
     tirith subcommand and arguments to ``prefix_args``. Returns ``None`` when
     no path is reachable (caller emits a single advisory WARNING and skips).
     """
-    if shutil.which("tirith"):
+    if safe_which("tirith"):
         return (["tirith"], "local")
 
-    if shutil.which("docker"):
+    if safe_which("docker"):
         # The plugin path is mounted read-only inside the container at /scan.
         # The mount path is appended by the caller because it depends on the
         # specific plugin_path being scanned.
         return (["docker", "run", "--rm", "-i", TIRITH_IMAGE], "docker")
 
-    if shutil.which("nix"):
+    if safe_which("nix"):
         return (["nix", "run", "github:sheeki03/tirith", "--"], "nix")
 
     # No remote path — fall through to install attempt.
@@ -7696,7 +7696,7 @@ def _resolve_tirith_runner() -> tuple[list[str], str] | None:
         return None
 
     for probe, install_cmd in _TIRITH_INSTALLERS:
-        if not shutil.which(probe):
+        if not safe_which(probe):
             continue
         try:
             subprocess.run(install_cmd, capture_output=True, text=True, timeout=300, check=False)
@@ -7704,7 +7704,7 @@ def _resolve_tirith_runner() -> tuple[list[str], str] | None:
             continue
         # After install, re-probe PATH (npm/cargo write to ~/.npm/bin or
         # ~/.cargo/bin which may not be on PATH for the current process).
-        if shutil.which("tirith"):
+        if safe_which("tirith"):
             return (["tirith"], f"installed-{probe}")
 
     return None
@@ -10461,7 +10461,7 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
     trufflehog ships ~700 verified-secret detectors. CPV's SECRET_PATTERNS
     has ~30. Delegating gives massive coverage without maintenance burden.
     """
-    if not shutil.which("trufflehog"):
+    if not safe_which("trufflehog"):
         report.warning(
             "trufflehog: binary not found — ~700 verified credential detectors skipped. "
             "Install via 'brew install trufflehog' or 'go install github.com/trufflesecurity/trufflehog/v3@latest'."
@@ -10669,7 +10669,7 @@ def check_semgrep(plugin_path: Path, report: ValidationReport) -> int:
 
     Returns the number of findings reported across both packs.
     """
-    if not shutil.which("semgrep"):
+    if not safe_which("semgrep"):
         report.warning(
             "semgrep: binary not found — thousands of static-analysis rules skipped. "
             "Install via 'brew install semgrep' or 'pipx install semgrep'."
@@ -10847,7 +10847,7 @@ def cisco_launcher_available() -> bool:
     resolution; ``cpv_skill_scanner.build_scan_command`` picks between them.
     Here we only need to know whether EITHER exists before spawning a run.
     """
-    return bool(shutil.which("skill-scanner") or shutil.which("uvx"))
+    return bool(safe_which("skill-scanner") or safe_which("uvx"))
 
 
 def check_cisco_scanner(plugin_path: Path, report: ValidationReport, *, step_num: int = 26) -> int:
@@ -11712,8 +11712,8 @@ def validate_security(
         # findings into the report — a lying step row. Gate on either
         # launcher and derive RAN vs SKIPPED from what actually happened.
         # (audit row 135)
-        cc_persistent = shutil.which("cc-audit")
-        cc_npx = shutil.which("npx")
+        cc_persistent = safe_which("cc-audit")
+        cc_npx = safe_which("npx")
         if cc_persistent or cc_npx:
             cc_count = _run_scanner_with_cache(
                 "cc-audit",
@@ -11825,7 +11825,7 @@ def validate_security(
                     "details": f"enable_{binary_hint}=False (test isolation knob)",
                 }
             )
-        elif not shutil.which(binary_hint):
+        elif not safe_which(binary_hint):
             scanner_fn(plugin_path, local)  # emits WARNING into local
             steps.append(
                 {
@@ -12150,13 +12150,25 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
             raise ValueError(f"Bad GitHub marketplace spec: {spec!r}")
         owner, repo = parts[0], parts[1]
         # Fetch marketplace.json via gh api
-        completed = subprocess.run(
-            ["gh", "api", f"repos/{owner}/{repo}/contents/.claude-plugin/marketplace.json"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        # lane-534 / TRDD-HD4ANIV5: gh is looked up with safe_which (never a copy in the cwd, an inspected tree or a
+        # Claude Code plugin folder) and the checked path is what runs. No usable gh, or a spawn failure, is a clear
+        # RuntimeError, which _run_marketplace_scan reports; a bare "gh" raised an uncaught FileNotFoundError.
+        gh_bin = safe_which("gh")
+        if gh_bin is None:
+            raise RuntimeError(
+                "gh CLI not found on PATH outside the inspected trees and Claude Code plugin folders; it is needed "
+                "to read a GitHub marketplace. Install: https://cli.github.com/"
+            )
+        try:
+            completed = subprocess.run(
+                [gh_bin, "api", f"repos/{owner}/{repo}/contents/.claude-plugin/marketplace.json"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"gh api could not run for {owner}/{repo}: {exc}") from exc
         if completed.returncode != 0:
             raise RuntimeError(f"gh api failed for {owner}/{repo}: {completed.stderr.strip()[:200]}")
         # Response is a JSON object with base64-encoded content
@@ -12440,11 +12452,20 @@ def _run_marketplace_scan(args: argparse.Namespace) -> int:
         stage_marketplace,
     )
 
+    # lane-534 / TRDD-HD4ANIV5: a local marketplace folder leaves CPV own PATH before it is read; its plugins
+    # are added once they are known (below).
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path([args.marketplace] if os.path.isdir(str(args.marketplace)) else [])
     try:
         label, plugin_dirs, skipped = _resolve_marketplace_plugins(args.marketplace)
     except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"Error resolving marketplace {args.marketplace!r}: {exc}", file=sys.stderr)
         return 1
+
+    # lane-534 / TRDD-HD4ANIV5: every plugin of the marketplace leaves CPV own PATH before the staging, fclones and
+    # the scanners start.
+    harden_process_path(plugin_dirs)
 
     # Build report path (timestamped, anchored to main checkout root).
     ts = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S%z")
@@ -12860,6 +12881,15 @@ Exit Codes:
         else:
             # Plain local path — use the argparse-normalized Path.
             plugin_path = args.plugin_path.resolve()
+
+        # WHY here (lane-534 / TRDD-HD4ANIV5): every scanner below starts by bare name, so CPV own PATH must lose
+        # the target tree (and its marked ancestors) before the first spawn; the import of cpv_validation_common
+        # already dropped relative entries and Claude Code plugin folders.
+        from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+        # The raw argument is added for a local path only (its spelling keeps a symlinked target root); for a URL
+        # or archive it is not a path at all, and its marked "ancestors" would be those of the cwd.
+        harden_process_path([plugin_path] if ingest_result is not None else [plugin_path, args.plugin_path])
 
         # Verify this is a plugin directory
         if not plugin_path.is_dir():

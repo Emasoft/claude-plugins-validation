@@ -98,6 +98,7 @@ def _trdd_fa70f9b8_reset_global_state():
         _cvc._git_tree_bound.cache_clear()
         _cvc._git_child_path.cache_clear()  # keyed on PATH
         _cvc._GIT_MISSING_WARNED = False  # the once-per-process "no git" warning
+        _cvc._HARDENED_ROOTS.clear()  # roots of harden_process_path calls (lane-534): they only ever grow
         _cvc._GIT_INDEX_PATHS.clear()
         _cvc._GIT_INDEX_NEGATIVE.clear()
         _load_cpv_config_cached.cache_clear()
@@ -145,6 +146,7 @@ def _trdd_fa70f9b8_reset_global_state():
         _cvc._git_tree_bound.cache_clear()
         _cvc._git_child_path.cache_clear()  # keyed on PATH
         _cvc._GIT_MISSING_WARNED = False  # the once-per-process "no git" warning
+        _cvc._HARDENED_ROOTS.clear()  # roots of harden_process_path calls (lane-534): they only ever grow
         _cvc._GIT_INDEX_PATHS.clear()
         _cvc._GIT_INDEX_NEGATIVE.clear()
         _load_cpv_config_cached.cache_clear()

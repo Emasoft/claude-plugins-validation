@@ -2038,6 +2038,344 @@ def resolve_tool_outside_tree(name: str, roots: Sequence[str], path_value: str |
     return None
 
 
+def _claude_plugin_dirs() -> list[str]:
+    """The folders where Claude Code keeps installed plugins: ``plugins/`` of ``~/.claude`` and of $CLAUDE_CONFIG_DIR."""
+    bases = [os.path.join(os.path.expanduser("~"), ".claude")]
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if config_dir and os.path.isabs(config_dir):
+        bases.append(config_dir)
+    return [os.path.join(base, "plugins") for base in bases]
+
+
+def _home_chain() -> frozenset[str]:
+    """realpath(HOME) and every ancestor of it."""
+    chain: set[str] = set()
+    cur = os.path.realpath(os.path.expanduser("~"))
+    while True:
+        chain.add(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return frozenset(chain)
+        cur = parent
+
+
+def _scan_tool_bound(roots: Sequence[str | os.PathLike[str]], home_chain: frozenset[str]) -> list[str]:
+    """The realpaths no program may come from: each root and every ``.claude-plugin``/``.git`` ancestor of it.
+
+    WHY ancestors: a caller may pass a staging copy or a subfolder, while the marketplace or repository that holds
+    the target is untrusted too. WHY HOME and its ancestors are never added: HOME holds the user's own tool folders
+    (``~/.local/bin``, ``~/go/bin``); a HOME that is a git repository would otherwise hide every scanner there.
+    """
+    bound: list[str] = []
+    for root in roots:
+        for spelling in {os.path.realpath(root), os.path.abspath(root)}:
+            real = os.path.realpath(spelling)
+            if real not in bound:
+                bound.append(real)
+            for found in _marked_ancestors(spelling, (".claude-plugin", ".git")):
+                real_found = os.path.realpath(found)
+                if real_found not in home_chain and real_found not in bound:
+                    bound.append(real_found)
+    return bound
+
+
+def _stat_id(path: str, cache: dict[str, tuple[int, int] | None]) -> tuple[int, int] | None:
+    """(st_dev, st_ino) of ``path``, or None when it cannot be stat-ed; memoised in ``cache`` for one pass."""
+    if path not in cache:
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            cache[path] = None
+        else:
+            cache[path] = (st.st_dev, st.st_ino)
+    return cache[path]
+
+
+def _inside_ids(real: str, ids: set[tuple[int, int]], cache: dict[str, tuple[int, int] | None]) -> bool:
+    """True when ``real`` or one of its ancestors IS one of the folders in ``ids``.
+
+    WHY identity and not a string prefix: a string compare failed on case-insensitive APFS (TRDD-Y633WUHQ A2),
+    the same reason ``cpv_lint_sandbox._under`` compares by identity.
+    """
+    if not ids:
+        return False
+    cur = real
+    while True:
+        ident = _stat_id(cur, cache)
+        if ident is not None and ident in ids:
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _ids_of(paths: Sequence[str], cache: dict[str, tuple[int, int] | None]) -> set[tuple[int, int]]:
+    return {ident for p in paths if (ident := _stat_id(os.path.realpath(p), cache)) is not None}
+
+
+def _own_venv_ids(cache: dict[str, tuple[int, int] | None]) -> set[tuple[int, int]]:
+    """Identity of CPV own interpreter prefix when it is a virtual environment (``sys.prefix != sys.base_prefix``).
+
+    WHY only a venv: a venv is CPV own environment (its checkout, or the plugin data folder), while a base
+    interpreter prefix such as ``/usr`` would exempt far more than CPV own tools.
+    """
+    return _ids_of([sys.prefix], cache) if sys.prefix != sys.base_prefix else set()
+
+
+def _in_claude_plugin(
+    real: str,
+    plugin_ids: set[tuple[int, int]],
+    prefix_ids: set[tuple[int, int]],
+    home_chain: frozenset[str],
+    cache: dict[str, tuple[int, int] | None],
+) -> bool:
+    """True when ``real`` lies in a Claude Code plugin install folder or below a folder marked by ``.claude-plugin``.
+
+    WHY: Claude Code puts the ``bin/`` of every enabled plugin on PATH, so a plugin can plant a program named like
+    a scanner; a ``--plugin-dir`` plugin lives anywhere, hence the marker walk. HOME and its ancestors are not
+    judged by the marker (a HOME holding ``.claude-plugin`` would otherwise hide every user tool). CPV own venv
+    (``prefix_ids``) is exempt: CPV installed as a plugin runs its tools from its own venv.
+    """
+    if _inside_ids(real, prefix_ids, cache):
+        return False
+    if _inside_ids(real, plugin_ids, cache):
+        return True
+    cur = real
+    while True:
+        if cur not in home_chain and os.path.lexists(os.path.join(cur, ".claude-plugin")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _memo_realpath(path: str, memo: dict[str, str], hops: list[int]) -> str:
+    """``os.path.realpath`` for POSIX with a memo shared across calls of one pass.
+
+    WHY: resolving every link of every PATH folder with ``os.path.realpath`` cost 21019 lstat calls and 0.44 s
+    (cProfile, about 2000 links, 2026-12-11); links of one package manager share their parent folders, so a memo
+    of resolved prefixes removes most of them. Components are resolved left to right from an already-real
+    prefix, so ``..`` is applied to a real folder (sound with symlinks). ``hops`` caps link expansions at 64
+    (a loop gives the unresolved spelling, which then matches no root).
+    """
+    cur = os.sep
+    for comp in path.split(os.sep):
+        if comp in ("", "."):
+            continue
+        if comp == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, comp)
+        if nxt in memo:
+            cur = memo[nxt]
+            continue
+        resolved = nxt
+        if os.path.islink(nxt) and hops[0] < 64:
+            hops[0] += 1
+            try:
+                target = os.readlink(nxt)
+            except OSError:
+                target = ""
+            if target:
+                resolved = _memo_realpath(target if os.path.isabs(target) else os.path.join(cur, target), memo, hops)
+        memo[nxt] = resolved
+        cur = resolved
+    return cur
+
+
+# Resolved targets of the symlinks in each PATH folder, keyed by (folder, its st_mtime_ns), with the device of
+# each target (None when it does not exist). WHY only the resolution is remembered, never a keep/drop verdict:
+# the import-time call has no roots, and a later call with the target as root must still drop a folder that
+# links into it (tested). Resolving about 2000 links is the costly part and does not depend on the roots.
+_LINK_TARGETS: dict[tuple[str, int], list[tuple[str, int | None]]] = {}
+
+
+def _link_targets(entry: str) -> list[tuple[str, int | None]]:
+    """(realpath, st_dev or None) of every symlink directly in folder ``entry``; memoised per folder state."""
+    try:
+        key = (entry, os.stat(entry).st_mtime_ns)
+    except (OSError, ValueError):
+        return []
+    if key not in _LINK_TARGETS:
+        try:
+            with os.scandir(entry) as it:
+                links = [e.path for e in it if e.is_symlink()]
+        except OSError:
+            links = []
+        memo: dict[str, str] = {}
+        targets: list[tuple[str, int | None]] = []
+        for link in links:
+            real = os.path.realpath(link) if os.name == "nt" else _memo_realpath(link, memo, [0])
+            try:
+                dev: int | None = os.stat(real).st_dev
+            except (OSError, ValueError):
+                dev = None  # dangling now: still judged, its target could appear later
+            targets.append((real, dev))
+        _LINK_TARGETS[key] = targets
+    return _LINK_TARGETS[key]
+
+
+def _folder_links_into(
+    entry: str,
+    root_ids: set[tuple[int, int]],
+    plugin_ids: set[tuple[int, int]],
+    prefix_ids: set[tuple[int, int]],
+    cache: dict[str, tuple[int, int] | None],
+) -> str | None:
+    """Why folder ``entry`` must leave PATH because of a symlink it holds, or None to keep it.
+
+    A link whose target lies inside an inspected root, or inside a Claude Code plugin INSTALL folder
+    (``<config>/plugins``; CPV own venv exempt). WHY the whole folder is dropped: a bare program name is looked up
+    by the OS, not by CPV, so the only way to keep a planted link (``/somewhere/bin/semgrep -> <target>/bin/semgrep``)
+    from running is to leave its folder off PATH; the tools that folder holds are then reported missing.
+    WHY not the ``.claude-plugin`` marker walk here: measured 2026-12-11 on a developer machine, links in
+    ``/opt/homebrew/bin`` and ``~/.local/bin`` point into npm packages and tool checkouts that ship a
+    ``.claude-plugin`` folder (jgrep, claude-trace, sanitize-reports), and the marker rule dropped both folders,
+    hiding almost every scanner. A link into a marker-only plugin outside the install folders stays OPEN.
+    WHY the device filter: a target inside a folder of ``root_ids``/``plugin_ids`` is on that folder device.
+    """
+    devs = {dev for dev, _ino in root_ids} | {dev for dev, _ino in plugin_ids}
+    for real, dev in _link_targets(entry):
+        if dev is not None and dev not in devs:
+            continue
+        if _inside_ids(real, root_ids, cache):
+            return "it links into the inspected tree"
+        if _inside_ids(real, plugin_ids, cache) and not _inside_ids(real, prefix_ids, cache):
+            return "it links into a Claude Code plugin install folder"
+    return None
+
+
+# Every root ever passed to harden_process_path in this process (realpaths, with their marked ancestors): a later
+# call keeps them, so the hardening only ever narrows PATH (idempotent, never undone by a call with fewer roots).
+_HARDENED_ROOTS: list[str] = []
+
+
+def _kept_path_entries(raw: str, home_chain: frozenset[str], cache: dict[str, tuple[int, int] | None]) -> list[str]:
+    """The entries of PATH value ``raw`` that ``harden_process_path`` keeps (see there for the rules)."""
+    root_ids = _ids_of(_HARDENED_ROOTS, cache)
+    plugin_ids = _ids_of(_claude_plugin_dirs(), cache)
+    prefix_ids = _own_venv_ids(cache)
+    kept: list[str] = []
+    for entry in raw.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        real = os.path.realpath(entry)
+        # WHY CPV own venv is kept even inside a root: when CPV runs from the target venv (its own checkout at
+        # publish time), that target already runs as CPV; dropping it only hides CPV own tools.
+        if _inside_ids(real, prefix_ids, cache):
+            kept.append(entry)
+            continue
+        if _inside_ids(real, root_ids, cache) or _in_claude_plugin(real, plugin_ids, prefix_ids, home_chain, cache):
+            continue
+        reason = _folder_links_into(entry, root_ids, plugin_ids, prefix_ids, cache)
+        if reason is not None:
+            # One stderr line per dropped folder: otherwise the user only reads "<tool> not found" for every tool
+            # that folder holds.
+            print(f"CPV warning: PATH folder {entry} left out: {reason}", file=sys.stderr)
+            continue
+        kept.append(entry)
+    return kept
+
+
+def harden_process_path(roots: Sequence[str | os.PathLike[str]] = ()) -> str:
+    """Narrow CPV's own PATH so a bare program name can only resolve to a folder outside every inspected tree.
+
+    lane-534 / TRDD-HD4ANIV5. CPV starts scanners and helpers by bare name (``semgrep``, ``gh``, ``curl``). The OS
+    looks such a name up on the PARENT PATH (Windows ``CreateProcess`` ignores a child env PATH), so the parent
+    PATH itself is rewritten. Dropped: empty and relative entries (they mean the cwd, which can be the target);
+    entries inside a Claude Code plugin folder or below a ``.claude-plugin`` marker (``_in_claude_plugin``);
+    entries inside any root passed in this process or a marked ancestor of it (``_scan_tool_bound``); and folders
+    holding a symlink into such a root (``_folder_links_into``). Also sets ``NoDefaultCurrentDirectoryInExePath``
+    so Windows does not search the cwd for a bare name. Called at import of this module with no roots, and by
+    every entry point with its target as soon as the target is known. Returns the new PATH.
+    """
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+    home_chain = _home_chain()
+    for real in _scan_tool_bound(roots, home_chain):
+        if real not in _HARDENED_ROOTS:
+            _HARDENED_ROOTS.append(real)
+    # WHY an unset PATH becomes os.defpath here: the OS would search os.defpath, which on Windows starts with ".".
+    raw = os.environ.get("PATH", os.defpath)
+    cache: dict[str, tuple[int, int] | None] = {}
+    # WHY never an empty PATH: an empty PATH value is ONE empty entry, which execvp and os.get_exec_path read as the
+    # cwd (measured: a planted ./git ran). With nothing kept, the system default folders (os.defpath, filtered by
+    # the same rules) stand in; a PATH naming a non-folder instead made spawns fail with NotADirectoryError, which
+    # callers that catch FileNotFoundError do not expect.
+    kept = _kept_path_entries(raw, home_chain, cache) or _kept_path_entries(os.defpath, home_chain, cache)
+    hardened = os.pathsep.join(kept) if kept else os.devnull
+    if hardened != raw:
+        os.environ["PATH"] = hardened
+    return hardened
+
+
+def _absolute_path_entries() -> list[str]:
+    return [e for e in os.environ.get("PATH", "").split(os.pathsep) if e and os.path.isabs(e)]
+
+
+def _in_cwd_off_path(found: str, cache: dict[str, tuple[int, int] | None]) -> bool:
+    """True when ``found`` sits in the cwd itself and the cwd is not one of the absolute PATH folders."""
+    try:
+        cwd_id = _stat_id(os.getcwd(), cache)
+    except OSError:
+        return False
+    if cwd_id is None or _stat_id(os.path.dirname(os.path.abspath(found)), cache) != cwd_id:
+        return False
+    return cwd_id not in _ids_of(_absolute_path_entries(), cache)
+
+
+def program_may_run(found: str) -> bool:
+    """False when the program file ``found`` (a lookup result) must not run while a target is inspected.
+
+    Refused: a file in the cwd itself when the cwd is not one of the PATH folders (Windows Python before 3.12
+    searches the cwd first, whatever PATH says), a file inside a root passed to ``harden_process_path`` or a marked
+    ancestor of it (by realpath, so a link into the tree counts), or inside a Claude Code plugin folder. A file
+    inside CPV own venv is allowed.
+    """
+    cache: dict[str, tuple[int, int] | None] = {}
+    if _in_cwd_off_path(found, cache):
+        return False
+    real = os.path.realpath(found)
+    prefix_ids = _own_venv_ids(cache)
+    if _inside_ids(real, prefix_ids, cache):
+        return True
+    if _inside_ids(real, _ids_of(_HARDENED_ROOTS, cache), cache):
+        return False
+    return not _in_claude_plugin(real, _ids_of(_claude_plugin_dirs(), cache), prefix_ids, _home_chain(), cache)
+
+
+def safe_which(name: str) -> str | None:
+    """The copy of ``name`` a bare-name spawn would start, when ``program_may_run`` accepts it; else None.
+
+    lane-534 / TRDD-HD4ANIV5. When the first hit is a copy in the cwd that is not a PATH folder (Windows Python
+    before 3.12 returns it first, whatever PATH says), the lookup goes on through the PATH folders: the OS skips
+    the cwd for a bare name (``NoDefaultCurrentDirectoryInExePath``), so it starts that later copy. Any other
+    refused first hit gives None: it IS the copy a bare-name spawn would start, so a later safe copy must not be
+    reported as available. WHY ``shutil.which``: test suites replace it module-wide.
+    """
+    import shutil  # noqa: PLC0415
+
+    found = shutil.which(name)
+    if not found:
+        return None
+    if program_may_run(found):
+        return found
+    if not _in_cwd_off_path(found, {}):
+        return None
+    for entry in _absolute_path_entries():
+        cand = shutil.which(name, path=entry)
+        if cand and program_may_run(cand):
+            return cand
+    return None
+
+
+# WHY at import (lane-534 / TRDD-HD4ANIV5): every CPV process that imports this module starts its programs from a
+# PATH without empty/relative entries and without Claude Code plugin folders, before any entry point knows its
+# target; each entry point then calls harden_process_path(<target>) to drop the target tree as well.
+harden_process_path()
+
+
 # WHY literal install locations (lane-534 / TRDD-HD4ANIV5, 2026-12-11): every PATH-based lookup left a case where a
 # git planted in the inspected tree ran (a marked ancestor at HOME with no other git; a target with no .git or
 # .claude-plugin at its root, validated through a subfolder). git is now chosen ONLY from these constants, never

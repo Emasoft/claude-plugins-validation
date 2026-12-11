@@ -20,6 +20,7 @@ import tempfile
 from pathlib import Path
 
 from cpv_management_common import err, info, ok
+from cpv_validation_common import safe_which
 from manage_marketplace import _normalize_github_source
 
 __all__ = [
@@ -32,7 +33,7 @@ __all__ = [
 
 def _clone_repo(repo: str, dest: Path) -> bool:
     """Clone a GitHub repo to dest using gh CLI. Returns True on success."""
-    gh_bin = shutil.which("gh")
+    gh_bin = safe_which("gh")
     if not gh_bin:
         err("'gh' CLI not found on PATH. Install it: https://cli.github.com/")
         return False
@@ -173,4 +174,11 @@ def main():
 
 
 if __name__ == "__main__":
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     main()
