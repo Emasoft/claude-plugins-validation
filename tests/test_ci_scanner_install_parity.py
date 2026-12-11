@@ -19,6 +19,14 @@ ACTIONS = REPO / ".github" / "actions"
 ACTION_FILE = ACTIONS / "install-scanners" / "action.yml"
 ACTION_USES = "./.github/actions/install-scanners"
 PIPE_CURL_INTO_SHELL = re.compile(r"\bcurl\b[^|]*\|\s*(?:sh|bash)\b")
+# The only pytest job allowed without the scanner install: the Windows job (the action downloads Linux binaries)
+# runs one file that starts no real scanner. Matched on the exact command, so widening that job fails this test.
+SCANNER_FREE_JOBS = {
+    ("ci.yml", "windows-path-hardening"): [
+        "uv run --no-project --python 3.12 --with pytest==9.0.3 python -m pytest "
+        "tests/test_hd4aniv5_planted_scanners.py -q -p no:cacheprovider"
+    ],
+}
 
 
 def _load(path: Path) -> dict:
@@ -49,6 +57,8 @@ def test_pytest_jobs_install_scanners_first(workflow: str) -> None:
     }
     assert pytest_jobs, f"{workflow}: control failed, no job runs pytest, so the check would pass vacuously"
     for job_id, steps in pytest_jobs.items():
+        if [step["run"] for step in steps if _runs_pytest(step)] == SCANNER_FREE_JOBS.get((workflow, job_id)):
+            continue
         first_pytest = next(i for i, step in enumerate(steps) if _runs_pytest(step))
         installs = [i for i, step in enumerate(steps) if step.get("uses") == ACTION_USES]
         assert installs and installs[0] < first_pytest, (
