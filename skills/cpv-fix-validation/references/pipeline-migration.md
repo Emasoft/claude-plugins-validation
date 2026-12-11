@@ -46,10 +46,10 @@ GH Actions retry helpers, etc.).
 ```bash
 # One-shot migration that overwrites every drifted file with the canonical
 # template, backing up the previous copy as <file>.bak.
-uvx cpv-remote-validate standardize <plugin-path> --fix --force-templates
+uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize <plugin-path> --fix --force-templates
 
 # Equivalently from inside the plugin:
-uv run python scripts/standardize_plugin.py . --fix --force-templates
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" . --fix --force-templates
 ```
 
 After migration, the WARNING disappears AND every §1–§5 follow-up section
@@ -60,7 +60,7 @@ hook scripts, project-specific workflows) still need the per-section recipes.
 ### Verify (§0)
 
 ```bash
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expect: no `[RC-PIPELINE-DRIFT-001]` finding
 ```
 
@@ -108,13 +108,13 @@ The legacy list (each entry includes its replacement):
 
 ```bash
 # Auto-applied alongside --force-templates (the upgrade flow's umbrella):
-uvx cpv-remote-validate standardize <plugin-path> --fix --force-templates
+uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize <plugin-path> --fix --force-templates
 
 # Or as a standalone cleanup (preserves --force-templates state):
-uvx cpv-remote-validate standardize <plugin-path> --fix --clean-legacy
+uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize <plugin-path> --fix --clean-legacy
 
 # Dry-run preview:
-uv run python scripts/standardize_plugin.py . --fix --clean-legacy --dry-run
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" . --fix --clean-legacy --dry-run
 ```
 
 **Preservation guardrail**: legacy scripts are **MOVED to `scripts_dev/`**,
@@ -134,7 +134,7 @@ get the cheat-sheet table above.
 ### Verify (§0b)
 
 ```bash
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expect: no `[RC-LEGACY-PIPELINE-001]` findings
 
 ls scripts_dev/  # the moved legacy files (review before deleting)
@@ -173,7 +173,7 @@ For each finding `[MAJOR] Dangling reference to scripts/<old>.py — found at <f
 ### Verify (§1 )
 
 ```bash
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expect: 0 MAJOR findings from validate_pipeline_script_refs
 ```
 
@@ -209,7 +209,7 @@ to the unified engine.
 
 # After (single step covers ALL supported languages)
 - name: Lint all source files (read-only)
-  run: uv run python scripts/cpv_lint_engine.py .
+  run: uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate lint .
 ```
 
 3. **Pre-push hook**: drop any direct linter call. The hook calls
@@ -224,7 +224,7 @@ skip the language.
 ### Verify (§2 )
 
 ```bash
-uv run python scripts/cpv_lint_engine.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_lint_engine.py" . --strict
 # expect: every present language reports OK or fails with explicit findings
 ```
 
@@ -349,7 +349,7 @@ name = json.loads(result.stdout).get("name", "")
 ### Verify (§3b)
 
 ```bash
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expect: no MAJOR "bash-only constructs" findings,
 #         no MINOR "POSIX-only tool" findings.
 ```
@@ -388,7 +388,7 @@ WARNING as a publish-blocker for cross-platform plugins.
 find . -name "*.sh" -not -path "./.git/*" -not -path "./scripts_dev/*"
 # expected: nothing in shipped tree
 
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expected: no "Found N Bash/Shell script(s)" WARNING
 ```
 
@@ -610,7 +610,7 @@ validation.
 grep -rnE 'shell=True|os\.system' scripts/ --include="*.py"
 
 # Run the plugin's full security validator
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 
 # (Future) CPV will gain a dedicated rule that flags unvalidated
 # argparse-to-subprocess flows.
@@ -641,7 +641,7 @@ a plugin rather than publishing it:
 ```bash
 cpv-remote-validate ci-preflight <plugin-path>
 # Equivalently from inside the plugin:
-uv run python scripts/cpv_ci_preflight.py .
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_ci_preflight.py" .
 ```
 
 Every gate DEGRADES to a non-blocking WARNING when its tool is absent
@@ -686,7 +686,7 @@ Or run CPV's CI pre-flight from `publish.py` (`cpv-remote-validate ci-preflight 
 ### Verify (§7)
 
 ```bash
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expect: no `[RC-PUBLISH-GATE-PARITY-001]` finding
 ```
 
@@ -697,10 +697,10 @@ uv run python scripts/validate_plugin.py . --strict
 After all three migrations, the plugin should:
 
 ```bash
-uv run python scripts/validate_plugin.py . --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin . --strict
 # expect: 0 CRITICAL/MAJOR/MINOR/NIT (only WARNINGs allowed)
 
-uv run python scripts/cpv_lint_engine.py .
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_lint_engine.py" .
 # expect: every language reports OK
 
 # And the publish.py interrupted-recovery test from §3 should resume cleanly.

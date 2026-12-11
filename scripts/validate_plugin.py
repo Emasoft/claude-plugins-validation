@@ -9670,8 +9670,10 @@ def validate_canonical_pipeline_drift(plugin_root: Path, report: ValidationRepor
             # run blocks consume. Do not list a feature here that the
             # templates do not actually emit (issue #118 defect 1).
             recommendation = (
-                "Run `/cpv-upgrade-plugin` (or `uvx cpv-remote-validate "
-                "standardize <plugin> --fix --force-templates`) to migrate "
+                "Run `/cpv-upgrade-plugin` (or `uvx --from "
+                "git+https://github.com/Emasoft/claude-plugins-validation "
+                "--with pyyaml cpv-remote-validate standardize <plugin> "
+                "--fix --force-templates`) to migrate "
                 "to the latest standard. Canon now bundles: idempotent "
                 "publish.py with atomic push; SHA-pinned actions, per-job "
                 "timeout-minutes, and env-sanitized run blocks across ci.yml, "

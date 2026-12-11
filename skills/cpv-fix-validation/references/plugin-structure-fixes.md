@@ -1913,9 +1913,8 @@ The full list of built-in names CPV checks against is `cpv_validation_common::BU
 3. **Pass `--marketplace-context PATH`** when validating in CI / outside the production marketplace tree:
 
    ```bash
-   uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py \
-     --marketplace-context /path/to/host-marketplace/ \
-     /path/to/plugin/
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/plugin/ \
+     --marketplace-context /path/to/host-marketplace/
    ```
 
    This is the right answer when the plugin lives in a worktree, an extracted tarball, or a freshly cloned PR branch where the on-disk auto-discovery (Layout C / Layout B / cache layout) cannot find the production marketplace.

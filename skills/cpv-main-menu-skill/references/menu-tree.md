@@ -1139,9 +1139,9 @@ END THE TURN.
   3. **If `total_findings ≤ 20`** → dispatch the **cpv-plugin-fixer-agent agent** with the path. (The single-agent fix loop is sized for opus 200K context with v2.98.0 safe-ceiling ~15-25; raise this threshold proportionally if `cpv-plugin-fixer-agent.model` is upgraded to a 1M variant — then the ceiling is ~50-75.)
   4. **If `total_findings > 20`** → DON'T dispatch cpv-plugin-fixer-agent (it would die mid-loop on a context exhaust). AUTO-DISPATCH the batch protocol from the main session:
      - Reply with: `This plugin has <N> findings — exceeds single-agent safe-ceiling. Auto-dispatching batch protocol (<shard_count> shards × <shard_size> findings).`
-     - Run `python3 scripts/cpv_batch_planner.py <path> --shard-size 15` via Bash (zero LLM cost; emits index.json + per-shard manifests).
+     - Run `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py" <path> --shard-size 15` via Bash (zero LLM cost; emits index.json + per-shard manifests).
      - In the SAME main-session message, fan out N parallel `cpv-plugin-fixer-agent` Agent calls in `batch_shard` mode — one per shard, each given its own shard manifest path. This is the ONLY place the Agent tool can parallelise (per Anthropic spec: subagents cannot spawn subagents).
-     - After all shards return, run `python3 scripts/cpv_batch_aggregator.py <session-dir>` via Bash and surface the consolidated outcome.
+     - After all shards return, run `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py" <session-dir>` via Bash and surface the consolidated outcome.
      - The user no longer has to type `/cpv-batch-fix` manually — the menu does the dispatch end-to-end.
   5. **If a dispatched cpv-plugin-fixer-agent returns a line starting with `[BATCH_REQUIRED]`** (the fixer detected the threshold itself), parse the `plugin-root=<P>` token and route to step 4 with that path.
   6. After the chosen workflow returns, surface the one-line summary verbatim and route to the post-action menu.

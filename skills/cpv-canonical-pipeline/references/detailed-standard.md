@@ -114,10 +114,10 @@ the single source of truth — this list is derived from it, never retyped):
 2. **Check working tree is clean**: `git status --porcelain`
 3. **Lint + type-check**: `uv run ruff check scripts/` + mypy
 4. **Run tests**: `uv run pytest tests/ -q`
-5. **Validate plugin (remote CPV)**: `uvx cpv-remote-validate plugin . --strict` (blocks on CRITICAL/MAJOR/MINOR/NIT)
+5. **Validate plugin (remote CPV)**: `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin . --strict` (blocks on CRITICAL/MAJOR/MINOR/NIT)
 6. **Secret scan**: trufflehog
 7. **Linux fork-parity probe**: re-runs the suite forced to fork, the way Linux does it
-8. **CI-parity preflight (remote CPV)**: `uvx cpv-remote-validate ci-preflight .` — runs ONLY in this full pipeline, never in `--gate` mode
+8. **CI-parity preflight (remote CPV)**: `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate ci-preflight .` — runs ONLY in this full pipeline, never in `--gate` mode
 9. **Marketplace-registration check**: Layout A — notify workflow + PAT secret + remote registration; Layout B — run from marketplace root + nested plugin listed
 10. **Check version consistency**: all version sources must match (plugin.json, pyproject.toml)
 11. **Bump version**: update plugin.json, pyproject.toml, `__version__` vars

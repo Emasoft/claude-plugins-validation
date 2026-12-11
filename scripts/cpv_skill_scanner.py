@@ -429,9 +429,10 @@ def run_cisco_scan(
     # ignore_cleanup_errors: uvx's grandchild can outlive the timeout kill and still
     # hold files in this dir; a failed cleanup must not turn a skipped scan into a crash.
     # TRDD-DH9JVMUC: `uv run` discovers project files (pyproject.toml, uv.toml, .python-version,
-    # .venv) from its working directory (it was reported executing a planted .venv interpreter
-    # on uv 0.13.9; not reproduced here); uvx was measured ignoring a planted uv.toml and
-    # .python-version. Either way, never let the plugin under scan be the launcher cwd: the scanner is started in
+    # .venv) from its working directory. Measured on uv 0.13.9 with VIRTUAL_ENV unset: `uv run`
+    # executes an interpreter planted in the cwd's .venv, even with --isolated --no-project
+    # --no-config; uvx does not, and was measured ignoring a planted uv.toml and .python-version.
+    # So never let the plugin under scan be the launcher cwd: the scanner is started in
     # tmp_dir instead, so the target goes in as an ABSOLUTE path (os.path.abspath, not resolve(),
     # to keep the path the caller named): a relative target such as "." would point at tmp_dir
     # once the cwd moves.
@@ -613,4 +614,11 @@ def _relativise(file_path: str, plugin_root: Path) -> str:
     try:
         return str(candidate.relative_to(os.path.abspath(plugin_root)))
     except ValueError:
+        pass
+    # The caller may name the plugin through a symlink while the scanner reports real
+    # paths (or the reverse): compare both sides resolved, or the host path would leak.
+    # relative_to never yields a ".." path, so a file outside the plugin stays as given.
+    try:
+        return str(Path(os.path.realpath(candidate)).relative_to(os.path.realpath(plugin_root)))
+    except (ValueError, OSError):
         return file_path

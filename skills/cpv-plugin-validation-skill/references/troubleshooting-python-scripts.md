@@ -112,7 +112,7 @@ cd claude-plugins-validation
 uv sync
 
 # Run scripts through uv (automatically uses correct environment)
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py ./my-plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin ./my-plugin
 ```
 
 **Verification**: After running `uv sync`, the `validate_plugin.py` script runs successfully.

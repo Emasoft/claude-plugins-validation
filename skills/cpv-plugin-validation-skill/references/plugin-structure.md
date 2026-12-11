@@ -487,7 +487,7 @@ my-plugin/
 ### Validation Command
 
 ```bash
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/my-plugin --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/my-plugin --verbose
 ```
 
 ---

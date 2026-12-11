@@ -76,8 +76,8 @@ The user can put custom text BEFORE and AFTER the auto-block — those sections 
 Add to your plugin's pre-push gate (or as a Gate 8.5 in publish.py):
 
 ```bash
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/refresh_readme.py . --check || \
-  { uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/refresh_readme.py .; \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" . --check || \
+  { uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" .; \
     echo "README updated — re-stage and re-run publish"; exit 1; }
 ```
 

@@ -608,9 +608,10 @@ def run_snyk_agent_scan(
 
         cmd = build_scan_command(targets)
         # TRDD-DH9JVMUC: `uv run` discovers project files (pyproject.toml, uv.toml,
-        # .python-version, .venv) from its working directory (it was reported executing a
-        # planted .venv interpreter on uv 0.13.9; not reproduced here); uvx was measured ignoring
-        # a planted uv.toml and .python-version. Either way, never let the plugin under scan be
+        # .python-version, .venv) from its working directory. Measured on uv 0.13.9 with
+        # VIRTUAL_ENV unset: `uv run` executes an interpreter planted in the cwd's .venv, even
+        # with --isolated --no-project --no-config; uvx does not, and was measured ignoring a
+        # planted uv.toml and .python-version. So never let the plugin under scan be
         # the launcher cwd: run it in a fresh empty temp dir (not the staging root, which holds plugin text).
         # ignore_cleanup_errors: a surviving grandchild must not turn a skip into a crash.
         with tempfile.TemporaryDirectory(prefix="cpv-snyk-cwd-", ignore_cleanup_errors=True) as run_cwd:
@@ -798,6 +799,13 @@ def _relativise(file_path: str, plugin_root: Path) -> str:
     try:
         return str(Path(file_path).relative_to(os.path.abspath(plugin_root)))
     except ValueError:
+        pass
+    # The caller may name the plugin through a symlink while the scanner reports real
+    # paths (or the reverse): compare both sides resolved, or the host path would leak.
+    # relative_to never yields a ".." path, so a file outside the plugin stays as given.
+    try:
+        return str(Path(os.path.realpath(file_path)).relative_to(os.path.realpath(plugin_root)))
+    except (ValueError, OSError):
         return file_path
 
 

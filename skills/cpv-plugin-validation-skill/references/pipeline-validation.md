@@ -101,7 +101,7 @@ gh secret set MARKETPLACE_PAT --repo OWNER/marketplace-name
 
 ```bash
 # Validate entire pipeline
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace_pipeline.py /path/to/marketplace --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline /path/to/marketplace --verbose
 
 # Output includes:
 # - Marketplace structure score
@@ -115,10 +115,10 @@ uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_mark
 
 ```bash
 # Marketplace structure only
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_marketplace.py /path/to/marketplace
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace
 
 # Individual plugin
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/plugin --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/plugin --verbose
 
 # Check workflow files
 gh workflow list --repo OWNER/REPO
@@ -133,7 +133,7 @@ gh run list --repo OWNER/REPO --limit 5
 
 ```bash
 # Setup entire pipeline automatically
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_marketplace_automation.py /path/to/marketplace \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/setup_marketplace_automation.py" /path/to/marketplace \
   --plugins "plugin-a,plugin-b" \
   --setup-all
 

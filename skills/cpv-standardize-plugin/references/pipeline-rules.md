@@ -121,7 +121,7 @@ Use `grep -oE` (extended regex), NOT `grep -oP` (Perl regex — unavailable on m
 
 Prefer the canonical helper — it enforces the correct, secure invocation:
 ```bash
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/set_marketplace_pat.py <owner>/<repo>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" <owner>/<repo>
 ```
 It reads the value from `$MARKETPLACE_PAT` and feeds it to `gh secret set` on **stdin with `--body` omitted**. Do NOT pass the token via `--body "$MARKETPLACE_PAT"`: that exposes the secret on the process command line (`ps -ef` / `/proc/<pid>/cmdline`). And do NOT use `echo "$MARKETPLACE_PAT" | gh secret set`: `echo` appends a trailing newline that gets stored inside the secret, producing a malformed Authorization header (`401 Bad credentials`).
 

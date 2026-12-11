@@ -39,5 +39,5 @@ launcher with `find` — `${CLAUDE_PLUGIN_ROOT}` already resolves it.
 From a CPV development checkout (NOT the plugin cache):
 
 ```bash
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/validate_plugin.py /path/to/plugin --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/plugin --strict
 ```

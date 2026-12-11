@@ -182,7 +182,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install ruff mypy pyyaml types-PyYAML
-      - run: python scripts/validate_plugin.py . --verbose
+      - uses: astral-sh/setup-uv@v4
+      - run: uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin . --verbose
 ```
 
 ---
@@ -215,7 +216,7 @@ jobs:
 
 ### Phase 4: Git Hooks Installation
 ```
-□ 4.1 Run: uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_git_hooks.py
+□ 4.1 Run: uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/setup_git_hooks.py"
        (installs ONLY pre-push — the project deliberately does NOT use pre-commit; HOOKS = ["pre-push"])
 □ 4.2 Verify .git/hooks/pre-push exists and is executable
 □ 4.3 Verify it is the CPV pre-push hook (head of file shows "Pre-push hook for claude-plugins-validation"), not a stale/foreign hook
@@ -299,7 +300,7 @@ chmod +x .git/hooks/pre-push
 **Issue: "Hooks exist but have old content"**
 ```bash
 rm .git/hooks/pre-push
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_plugin_pipeline.py . --validate
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/setup_plugin_pipeline.py" . --validate
 ```
 
 ### GitHub CI Issues
@@ -312,7 +313,7 @@ uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_plugin_
 # "Lint", "Validate", "Test" — these are the bare `jobs.<id>.name:` fields,
 # NOT a "workflow / job" format. cpv-setup-branch-rules requires them in
 # this form.
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/standardize_plugin.py . --fix
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py" . --fix
 ```
 
 ---
@@ -339,7 +340,7 @@ uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT
 
 ```bash
 uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline /path/to/marketplace --verbose
-uvx --python '>=3.12' --with pyyaml --with pathspec python scripts/setup_marketplace_automation.py --marketplace-dir /path/to/marketplace --full
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/setup_marketplace_automation.py" --marketplace-dir /path/to/marketplace --full
 # Test with small change and push
 ```
 

@@ -862,7 +862,7 @@ sys.exit(0 if not fails else 1)
 PY
 ```
 **Pass when**: exit 0.
-**On fail**: re-run `uvx cpv-remote-validate standardize . --fix` to scaffold the missing files.
+**On fail**: re-run `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize . --fix` to scaffold the missing files.
 
 ### CHECK-43 [MINOR] Drifted canonical files are listed in `cpv.template_overrides` (explicit waiver)
 **Why**: Some plugins legitimately deviate (custom matrix, custom secrets handling). Without the explicit waiver, the drift WARNING re-fires every audit.
@@ -1536,7 +1536,7 @@ uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
 uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
 ```
 **Pass when**: `ci-preflight` exits 0 with no `CIP-3` finding (the dev extra is present, or no workflow references it).
-**On fail**: run `uvx cpv-remote-validate standardize . --fix` (auto-provisions `dev = pytest/ruff/mypy`), or add the table by hand + refresh the lockfile.
+**On fail**: run `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize . --fix` (auto-provisions `dev = pytest/ruff/mypy`), or add the table by hand + refresh the lockfile.
 
 ### CHECK-86 [MAJOR] CIP-4 — no superseded `validate.yml` alongside the consolidated `ci.yml` (#142 Defect-4)
 **Why**: Adding the consolidated `ci.yml` (whose Validate job replaces the standalone `validate.yml`) but LEAVING `validate.yml` lets its pre-existing shellcheck SC2086 fail `ci.yml`'s actionlint Lint job.
