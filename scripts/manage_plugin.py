@@ -169,11 +169,11 @@ def _build_gitignore_matcher(plugin_dir: Path) -> Callable[[Path], bool]:
     gitignore_path = plugin_dir / ".gitignore"
     has_git = (plugin_dir / ".git").exists()
     if has_git:
-        try:
-            subprocess.run(["git", "--version"], capture_output=True, check=True)
-            use_git = True
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            use_git = False
+        # WHY _git_run and not a bare ["git", "--version"] (lane-534): a bare name is looked up on the caller
+        # PATH, which can hold the plugin's own bin/ (or a relative entry with the cwd inside it), so the probe
+        # itself could run a git the plugin planted. _git_run only starts a git that lives outside the tree.
+        probe = _git_run(str(plugin_dir), "--version", timeout=10)
+        use_git = probe is not None and probe.returncode == 0
     else:
         use_git = False
 

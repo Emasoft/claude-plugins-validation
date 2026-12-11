@@ -12042,18 +12042,16 @@ def _resolve_report_root() -> Path:
     (``cpv-plugin-validator-agent``, ``cpv-semantic-validator-agent``,
     ``cpv-marketplace-fixer-agent``, ``cpv-skill-validation-agent``).
     """
+    # WHY _git_run (lane-534): a bare ["git", "worktree", "list"] ran a git looked up on the caller PATH, in the
+    # caller cwd, which may be the plugin under scan (its bin/ on PATH, or a relative PATH entry); it also read that
+    # repository's own config with no hardening. _git_run starts only a git outside the cwd's tree.
     try:
-        completed = subprocess.run(
-            ["git", "worktree", "list"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        completed = None
-    if completed and completed.returncode == 0 and completed.stdout.strip():
-        first_line = completed.stdout.strip().splitlines()[0]
+        proc = _git_run(os.getcwd(), "worktree", "list", timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        proc = None
+    stdout = proc.stdout.decode("utf-8", "surrogateescape") if proc is not None and proc.returncode == 0 else ""
+    if stdout.strip():
+        first_line = stdout.strip().splitlines()[0]
         candidate = first_line.split()[0] if first_line else ""
         if candidate:
             try:

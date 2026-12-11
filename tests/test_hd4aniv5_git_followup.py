@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -445,10 +446,61 @@ def _calls(log: Path) -> list[tuple[str, list[str]]]:
     return out
 
 
+
+def _trace_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make every git process of the scan, in this process and in every child, log itself through trace2.
+
+    WHY (lane-534, 2026-12-11): _git_run no longer searches PATH, so the PATH shim sees only bare `git` calls.
+    git reads trace2.eventTarget from the global config ($XDG_CONFIG_HOME/git/config), never from repository
+    config, `-c` or the GIT_* variables _git_run drops; XDG_CONFIG_HOME is inherited by the validator child and
+    its workers, so the calls _git_run makes there, by a fixed install location, are logged too.
+    """
+    xdg = tmp_path / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    trace = tmp_path / "git-trace.json"
+    (xdg / "git" / "config").write_text(f"[trace2]\n\teventTarget = {trace}\n", encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    return trace
+
+
+def _traced(trace: Path) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """(calls, executables) of the top-level git processes in ``trace``: calls are ("", argv without argv[0]).
+
+    A git started by another git has a nested sid ("parent/child") and is skipped: it is not a CPV call.
+    """
+    calls: list[tuple[str, list[str]]] = []
+    exes: list[str] = []
+    lines = trace.read_text(encoding="utf-8", errors="surrogateescape").splitlines() if trace.exists() else []
+    for line in lines:
+        event = json.loads(line)
+        if event.get("event") != "start" or "/" in str(event.get("sid", "")):
+            continue
+        argv = [str(a) for a in event.get("argv", [])]
+        exes.append(argv[0])
+        calls.append(("", argv[1:]))
+    return calls, exes
+
+
+def _is_fixed_location(exe: str) -> bool:
+    """``exe`` is one of the literal install locations. On macOS /usr/bin/git re-execs the developer-tools git,
+    whose trace2 argv[0] is that path: only the two standard ones (Xcode.app, Command Line Tools) are accepted."""
+    if exe in cvc._GIT_LOCATIONS:
+        return True
+    return (
+        sys.platform == "darwin"
+        and "/usr/bin/git" in cvc._GIT_LOCATIONS
+        and exe
+        in (
+            "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+            "/Library/Developer/CommandLineTools/usr/bin/git",
+        )
+    )
+
+
 def _aimed_at(call: tuple[str, list[str]], targets: list[Path]) -> bool:
-    """Does the call run in, or `-C` into, a target folder?"""
+    """Does the call run in, or `-C` into, a target folder? (A traced call has no cwd: an empty one is skipped.)"""
     cwd, argv = call
-    places = [cwd] + [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-C"]
+    places = ([cwd] if cwd else []) + [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "-C"]
     for place in places:
         resolved = Path(place).resolve()
         if any(resolved == t or t in resolved.parents for t in targets):
@@ -487,6 +539,7 @@ def test_every_git_call_of_a_scan_on_the_target_is_hardened(
     root = _e2e_repo(tmp_path, kind)
     log = tmp_path / "git-calls.log"
     monkeypatch.setenv("PATH", f"{_shim(tmp_path, log)}{os.pathsep}{os.environ.get('PATH', '')}")
+    trace = _trace_config(tmp_path, monkeypatch)
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
     if source == "archive":
@@ -501,8 +554,18 @@ def test_every_git_call_of_a_scan_on_the_target_is_hardened(
     _rc, summary = scan._run_scan(fetched, kind)
 
     assert not summary.get("error"), summary
-    calls = _calls(log)
-    assert calls, "SANITY: no git call went through the shim, so the test proves nothing"
+    traced_calls, traced_exes = _traced(trace)
+    shim_calls = _calls(log)
+    calls = shim_calls + traced_calls
+    assert calls, "SANITY: no git call was logged (shim or trace2), so the test proves nothing"
+    # lane-534: no git ran by bare name through PATH (the shim would have logged it), and every git CPV started,
+    # in this process or in the validator child and its workers, ran from one of the literal install locations
+    # (cvc._GIT_LOCATIONS, not patched here).
+    assert shim_calls == [], f"git ran by bare name through PATH: {shim_calls}"
+    assert traced_exes and all(_is_fixed_location(e) for e in traced_exes), traced_exes
+    # A traced call carries no cwd, so it is only judged by its -C: every one must name its folder that way
+    # (_git_run always passes -C), or a git started with cwd= on the target would go unseen.
+    assert all("-C" in argv for _cwd, argv in traced_calls), traced_calls
     aimed = [c for c in calls if _aimed_at(c, targets)]
     if source == "archive":
         assert aimed == [], f"git ran on the .git of an unpacked archive: {aimed}"

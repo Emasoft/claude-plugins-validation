@@ -26,7 +26,7 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -1950,12 +1950,212 @@ _GIT_INDEX_PATHS: dict[str, Path] = {}
 _GIT_INDEX_NEGATIVE: dict[str, None] = {}
 
 
+def _cpv_lint_sandbox() -> Any | None:
+    """CPV's own ``cpv_lint_sandbox`` module, or None when that name would load from anywhere else.
+
+    WHY lazy and origin-checked: the sandbox imports this module lazily (``run_tool``), so a function-level import
+    makes no cycle; and a module of that name found outside CPV's scripts/ directory (sys.path can hold a cwd)
+    must never run, so the file is located with ``find_spec`` BEFORE the import executes anything.
+    """
+    here = Path(__file__).resolve().parent
+    loaded = sys.modules.get("cpv_lint_sandbox")
+    if loaded is None:
+        import importlib.util  # noqa: PLC0415
+
+        try:
+            spec = importlib.util.find_spec("cpv_lint_sandbox")
+        except (ImportError, ValueError):
+            return None
+        if spec is None or not spec.origin or Path(spec.origin).resolve().parent != here:
+            return None
+        import cpv_lint_sandbox as loaded  # noqa: PLC0415
+    mod_file = getattr(loaded, "__file__", None)
+    if not mod_file or Path(mod_file).resolve().parent != here:
+        return None
+    return loaded
+
+
+def _marked_ancestors(real_path: str, markers: tuple[str, ...]) -> list[str]:
+    """``real_path`` and every ancestor of it that holds one of ``markers``, OUTERMOST first."""
+    found: list[str] = []
+    cur = real_path
+    while True:
+        if any(os.path.lexists(os.path.join(cur, m)) for m in markers):
+            found.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return found[::-1]
+        cur = parent
+
+
+def _executable_names(name: str) -> list[str]:
+    """``name`` plus the PATHEXT spellings Windows looks up for a bare name (just ``name`` elsewhere)."""
+    if os.name == "nt" and not os.path.splitext(name)[1]:
+        return [name + ext for ext in os.environ.get("PATHEXT", ".EXE").split(os.pathsep) if ext] + [name]
+    return [name]
+
+
+def resolve_tool_outside_tree(name: str, roots: Sequence[str], path_value: str | None = None) -> tuple[str, str] | None:
+    """Resolve program ``name`` to an absolute file that lives outside every one of ``roots``.
+
+    Returns ``(absolute binary, filtered PATH)`` or None. The PATH (``path_value``, default the process PATH) loses
+    its empty and relative entries and every entry inside a root (``cpv_lint_sandbox.filter_path``, the rule the
+    lint sandbox applies to linters); the remaining entries are tried in order and a candidate whose realpath is
+    inside a root is skipped, so a planted symlink outside the tree that points into it is passed over, not run.
+    An absolute ``name`` (a pinned binary) gets the same containment check; a relative name with a separator is
+    refused. Pass the filtered PATH as the child PATH, so nothing the program starts by name comes from a root
+    either. lane-534 / TRDD-HD4ANIV5.
+
+    WHY containment through ``filter_path``: it keeps an absolute entry only when it is NOT inside the root,
+    compared by inode (a string compare failed on case-insensitive APFS, TRDD-Y633WUHQ A2), so one realpath given
+    as a one-entry PATH answers "is this file inside the root" by the sandbox's own rule. WHY a file check and not
+    ``shutil.which``/``resolve_spawn_argv``: several test suites replace ``shutil.which`` module-wide with a
+    one-argument fake, and every ``_git_run`` under them then raised TypeError (measured 2026-12-11 in 36 tests).
+    """
+    sandbox = _cpv_lint_sandbox()
+    if sandbox is None:
+        return None
+    reals = [os.path.realpath(r) for r in roots]
+    filtered = os.environ.get("PATH", os.defpath) if path_value is None else path_value
+    for real in reals:
+        filtered = sandbox.filter_path(filtered, real)
+
+    def _outside(path: str) -> bool:
+        # A realpath holding the PATH separator cannot be judged as a one-entry PATH: refuse it.
+        return os.pathsep not in path and all(sandbox.filter_path(path, real) for real in reals)
+
+    if os.path.isabs(name):
+        candidates = [name]
+    elif os.sep in name or (os.altsep is not None and os.altsep in name):
+        return None
+    else:
+        candidates = [
+            os.path.join(entry, exe) for entry in filtered.split(os.pathsep) if entry for exe in _executable_names(name)
+        ]
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and _outside(os.path.realpath(cand)):
+            return cand, filtered
+    return None
+
+
+# WHY literal install locations (lane-534 / TRDD-HD4ANIV5, 2026-12-11): every PATH-based lookup left a case where a
+# git planted in the inspected tree ran (a marked ancestor at HOME with no other git; a target with no .git or
+# .claude-plugin at its root, validated through a subfolder). git is now chosen ONLY from these constants, never
+# from PATH, HOME, the environment or an argument. Order: package-manager installs first, so on macOS the
+# /usr/bin/git xcrun shim (which opens an install dialog when the developer tools are missing) comes after them.
+if os.name == "nt":
+    _GIT_LOCATIONS: tuple[str, ...] = (
+        r"C:\Program Files\Git\cmd\git.exe",
+        r"C:\Program Files\Git\bin\git.exe",
+        r"C:\Program Files\Git\mingw64\bin\git.exe",
+        r"C:\Program Files (x86)\Git\cmd\git.exe",
+        r"C:\Program Files (x86)\Git\bin\git.exe",
+    )
+else:
+    _GIT_LOCATIONS = (
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/opt/local/bin/git",
+        "/usr/bin/git",
+        "/bin/git",
+        "/home/linuxbrew/.linuxbrew/bin/git",
+        "/run/current-system/sw/bin/git",
+    )
+# One stderr line per process when no usable git is found (reset by the conftest pollution fixture).
+_GIT_MISSING_WARNED = False
+
+
+@functools.lru_cache(maxsize=256)
+def _git_tree_bound(root_str: str, tree: str | None, lexicals: tuple[str, ...]) -> tuple[str, ...]:
+    """The realpaths that make up the inspected tree for ``_git_run``: root, ``tree`` and every marked ancestor.
+
+    ``root_str`` and ``tree`` arrive as realpaths; ``lexicals`` holds the caller spellings (``abspath``) of both,
+    because a symlink inside a plugin or marketplace that points outside has a realpath that leaves it, so its
+    marked ancestors are walked from the spelling too (tested). A marked ancestor holds ``.claude-plugin`` or
+    ``.git``: a caller may pass a subfolder, and the plugin root, a marketplace holding it, or its repository
+    root still count as the tree. No ancestor is ever dropped (the old HOME exception let a planted git run).
+    """
+    roots = [root_str] if tree is None else [root_str, tree]
+    bound = list(roots)
+    for start in (*roots, *lexicals):
+        for found in _marked_ancestors(start, (".claude-plugin", ".git")):
+            real_found = os.path.realpath(found)
+            if real_found not in bound:
+                bound.append(real_found)
+    return tuple(bound)
+
+
+@functools.lru_cache(maxsize=256)
+def _resolve_git_outside_tree(
+    root_str: str, git_bin: str, tree: str | None, lexicals: tuple[str, ...], locations: tuple[str, ...]
+) -> str | None:
+    """The git binary for ``_git_run``: an element of ``locations`` (``_GIT_LOCATIONS``) that is outside the tree.
+
+    The returned string is always one of the constants, never ``git_bin``: a pin equal to a constant is only
+    tried first. A candidate is skipped when its realpath (by the sandbox inode rule, ``filter_path``) or its
+    literal spelling lies inside the tree (``_git_tree_bound``). None: no safe git (callers scan everything).
+    WHY memoised: the inode comparison costs milliseconds and some callers run git once per scanned file.
+    """
+    sandbox = _cpv_lint_sandbox()
+    if sandbox is None:
+        return None
+    bound = _git_tree_bound(root_str, tree, lexicals)
+    lexical_bound = (*bound, *lexicals)
+
+    def _outside(cand: str) -> bool:
+        # filter_path keeps a one-entry PATH only when its realpath is NOT inside the root; a realpath holding the
+        # PATH separator cannot be judged that way and is refused.
+        real = os.path.realpath(cand)
+        if os.pathsep in real or not all(sandbox.filter_path(real, b) for b in bound):
+            return False
+        spelled = os.path.normcase(os.path.abspath(cand))
+        for b in lexical_bound:
+            b_norm = os.path.normcase(b)
+            try:
+                if os.path.commonpath([spelled, b_norm]) == b_norm:
+                    return False
+            except ValueError:  # different drives on Windows: not inside
+                continue
+        return True
+
+    for cand in sorted(locations, key=lambda c: c != git_bin):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and _outside(cand):
+            return cand
+    return None
+
+
+@functools.lru_cache(maxsize=256)
+def _git_child_path(root_str: str, tree: str | None, lexicals: tuple[str, ...], path_value: str) -> str | None:
+    """The PATH handed to the git child: ``path_value`` without empty, relative or in-tree entries (or None)."""
+    sandbox = _cpv_lint_sandbox()
+    if sandbox is None:
+        return None
+    filtered = path_value
+    for b in _git_tree_bound(root_str, tree, lexicals):
+        filtered = sandbox.filter_path(filtered, b)
+    return filtered
+
+
+def _warn_no_git() -> None:
+    """Say once per process, on stderr, that no safe git was found and git-based checks fall back."""
+    global _GIT_MISSING_WARNED
+    if _GIT_MISSING_WARNED:
+        return
+    _GIT_MISSING_WARNED = True
+    print(
+        "CPV warning: no git found at a fixed install location outside the inspected tree; "
+        "git-based checks are skipped and every file is scanned",
+        file=sys.stderr,
+    )
+
+
 def _git_run(
     root_str: str,
     *args: str,
     timeout: int,
     input: bytes | str | None = None,  # noqa: A002 - mirrors subprocess.run's own name
     git_bin: str = "git",
+    tree: str | os.PathLike[str] | None = None,
 ) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in ``root_str`` with an environment the caller cannot steer.
 
@@ -1977,8 +2177,11 @@ def _git_run(
     --stdin``). Output is always bytes: callers that want text decode with
     ``errors="surrogateescape"`` so a non-UTF-8 path survives round-trip.
 
-    ``git_bin`` lets a caller that pinned the git binary at import time (``cc_scope_rules.GIT_BIN``, so a later
-    PATH change cannot substitute a shim) keep that pin; the default resolves ``git`` on PATH.
+    ``git_bin`` lets a caller that pinned the git binary at import time (``cc_scope_rules.GIT_BIN``) keep that
+    pin, but only when it equals one of the literal ``_GIT_LOCATIONS`` (it is then tried first); any other pin is
+    ignored and git is chosen from those constants alone (see ``_resolve_git_outside_tree``). ``tree`` names the
+    plugin when ``root_str`` is not inside it (a neutral cwd), so its files are excluded too. git always runs by
+    absolute path with the filtered PATH.
     """
     # WHY (TRDD-HD4ANIV5, owner ruling "Ignore it" of 2026-11-29 on TRDD-AQDK6633): a `.git` that arrived inside a
     # downloaded archive is treated as ABSENT. git is never started on a tree `distrust_git_in` marked (the
@@ -2018,10 +2221,28 @@ def _git_run(
         for key in ("gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program")
         for arg in ("-c", f"{key}=false")
     ]
+    # WHY (lane-534, measured 2026-12-11, reports/cpv-lane-534/20261211_013516+0100-planted-binary.md): a bare
+    # "git" was looked up on the caller PATH, so a plugin bin/ on PATH (Claude Code puts an installed plugin bin/
+    # there) or a relative or empty entry with the cwd in the plugin ran a `git` the plugin planted. git is now one
+    # of the literal install locations in _GIT_LOCATIONS, checked to live outside the inspected tree; PATH, HOME and
+    # the caller never choose it. The child gets the filtered PATH, so nothing git starts by name can come from the
+    # tree either. No safe git: None (one stderr warning per process), which every caller reads as "scan all".
+    # WHY realpaths in the memo key: a relative root_str names another tree after a cwd change. WHY the lexical
+    # spellings as well: a root or tree that is a symlink inside a plugin or marketplace pointing outside has a
+    # realpath that leaves it, so the outer root is found only by walking the spelling the caller gave (tested).
+    root_real = os.path.realpath(root_str)
+    tree_real = None if tree is None else os.path.realpath(os.fspath(tree))
+    lexicals = (os.path.abspath(root_str),) if tree is None else (os.path.abspath(root_str), os.path.abspath(tree))
+    git_abs = _resolve_git_outside_tree(root_real, git_bin, tree_real, lexicals, _GIT_LOCATIONS)
+    child_path = _git_child_path(root_real, tree_real, lexicals, os.environ.get("PATH", os.defpath))
+    if git_abs is None or child_path is None:
+        _warn_no_git()
+        return None
+    env["PATH"] = child_path
     try:
         return subprocess.run(
             # --no-pager: the pager is a repository/user-configured program too.
-            [git_bin, "--no-pager", "-c", "core.fsmonitor=false", *no_transport, *no_signature_programs,
+            [git_abs, "--no-pager", "-c", "core.fsmonitor=false", *no_transport, *no_signature_programs,
              "-C", root_str, *args],
             capture_output=True,
             input=input,

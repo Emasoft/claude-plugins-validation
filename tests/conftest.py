@@ -94,6 +94,10 @@ def _trdd_fa70f9b8_reset_global_state():
         import cpv_validation_common as _cvc
 
         _cvc._git_tracked_sets.cache_clear()
+        _cvc._resolve_git_outside_tree.cache_clear()  # lane-534: memoised git resolution
+        _cvc._git_tree_bound.cache_clear()
+        _cvc._git_child_path.cache_clear()  # keyed on PATH
+        _cvc._GIT_MISSING_WARNED = False  # the once-per-process "no git" warning
         _cvc._GIT_INDEX_PATHS.clear()
         _cvc._GIT_INDEX_NEGATIVE.clear()
         _load_cpv_config_cached.cache_clear()
@@ -137,6 +141,10 @@ def _trdd_fa70f9b8_reset_global_state():
         import cpv_validation_common as _cvc
 
         _cvc._git_tracked_sets.cache_clear()
+        _cvc._resolve_git_outside_tree.cache_clear()  # lane-534: memoised git resolution
+        _cvc._git_tree_bound.cache_clear()
+        _cvc._git_child_path.cache_clear()  # keyed on PATH
+        _cvc._GIT_MISSING_WARNED = False  # the once-per-process "no git" warning
         _cvc._GIT_INDEX_PATHS.clear()
         _cvc._GIT_INDEX_NEGATIVE.clear()
         _load_cpv_config_cached.cache_clear()

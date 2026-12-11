@@ -298,8 +298,14 @@ def parse_gitmodules_urls(
     # read as "no .gitmodules" and dropped every submodule finding (fail-open).
     gm_abs = str(gm.resolve())
     with tempfile.TemporaryDirectory(prefix="cpv-gitmodules-") as neutral:
-        urls_result = _git_run(neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.url$", timeout=10)
-        paths_result = _git_run(neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.path$", timeout=10)
+        # WHY tree=plugin_root (lane-534): the cwd is a neutral temp dir, so the plugin must be named for _git_run
+        # to refuse a git (or PATH entry) inside it.
+        urls_result = _git_run(
+            neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.url$", timeout=10, tree=plugin_root
+        )
+        paths_result = _git_run(
+            neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.path$", timeout=10, tree=plugin_root
+        )
     # WHY (TRDD-HD4ANIV5, measured git 2.56.1): `config --file F --get-regexp` exits 0 with matches, 1 when no key
     # matches (also an empty file), and 128 when F is malformed ("fatal: bad config line N"). Only exit 1 means
     # "no submodules". A malformed file, any other exit, or git not starting raises GitmodulesUnreadable, which
