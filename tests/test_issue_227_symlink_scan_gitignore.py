@@ -8,6 +8,7 @@ fail the control, not pass vacuously.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,11 +31,28 @@ def _tree(root: Path) -> None:
     (root / "outside.txt").write_text("x")
 
 
+def _commit_tree(root: Path) -> None:
+    """Make ``root`` a real repository (a commit and tracked files).
+
+    TRDD-AQDK6633 WHY: .gitignore may hide a symlink only in a repository git proves; with no git, or a git
+    with no commit, every symlink is reported. Hooks and global excludes are off so the machine config cannot
+    decide what the fixture tracks.
+    """
+    base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    for args in (
+        ["init", "-q"],
+        ["add", ".claude-plugin/plugin.json", "sub/.gitignore", "outside.txt"],
+        ["-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "x"],
+    ):
+        subprocess.run([*base, *args], cwd=root, check=True, capture_output=True, text=True)
+
+
 def test_symlink_under_nested_ignored_dir_is_not_reported(tmp_path: Path) -> None:
     """A symlink inside sub/target/ (ignored by sub/.gitignore) is not reported; one in sub/src/ is."""
     _tree(tmp_path)
     (tmp_path / "sub" / "target" / "ignored_link").symlink_to(tmp_path / "outside.txt")
     (tmp_path / "sub" / "src" / "kept_link").symlink_to(tmp_path / "outside.txt")
+    _commit_tree(tmp_path)
     labels = {label for label, _ in vp._iter_declared_component_symlinks(tmp_path, {})}
     assert "sub/src/kept_link" in labels
     assert not any(label.startswith("sub/target/") for label in labels)
@@ -47,6 +65,7 @@ def test_symlinked_dir_under_nested_ignored_dir_is_not_reported(tmp_path: Path) 
     real.mkdir()
     (tmp_path / "sub" / "target" / "ignored_dir").symlink_to(real, target_is_directory=True)
     (tmp_path / "sub" / "src" / "kept_dir").symlink_to(real, target_is_directory=True)
+    _commit_tree(tmp_path)
     labels = {label for label, _ in vp._iter_declared_component_symlinks(tmp_path, {})}
     assert "sub/src/kept_dir" in labels
     assert "sub/target/ignored_dir" not in labels
@@ -59,11 +78,40 @@ def test_symlink_scan_prunes_when_root_is_reached_via_symlinked_prefix(tmp_path:
     _tree(real)
     (real / "sub" / "target" / "ignored_link").symlink_to(real / "outside.txt")
     (real / "sub" / "src" / "kept_link").symlink_to(real / "outside.txt")
+    _commit_tree(real)
     alias = tmp_path / "alias"
     alias.symlink_to(real, target_is_directory=True)
     labels = {label for label, _ in vp._iter_declared_component_symlinks(alias, {})}
     assert "sub/src/kept_link" in labels
     assert not any(label.startswith("sub/target/") for label in labels)
+
+
+def test_no_git_symlinks_under_nested_ignored_dir_are_reported(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 twin: with no git, .gitignore proves nothing, so symlinks under sub/target/ are reported."""
+    _tree(tmp_path)
+    real = tmp_path / "real_dir"
+    real.mkdir()
+    (tmp_path / "sub" / "target" / "ignored_link").symlink_to(tmp_path / "outside.txt")
+    (tmp_path / "sub" / "target" / "ignored_dir").symlink_to(real, target_is_directory=True)
+    (tmp_path / "sub" / "src" / "kept_link").symlink_to(tmp_path / "outside.txt")
+    labels = {label for label, _ in vp._iter_declared_component_symlinks(tmp_path, {})}
+    assert "sub/src/kept_link" in labels
+    assert "sub/target/ignored_link" in labels
+    assert "sub/target/ignored_dir" in labels
+
+
+def test_no_git_alias_root_reports_symlinks_under_nested_ignored_dir(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 twin of the alias-root case: no git, so nothing under sub/target/ is pruned."""
+    real = tmp_path / "real"
+    real.mkdir()
+    _tree(real)
+    (real / "sub" / "target" / "ignored_link").symlink_to(real / "outside.txt")
+    (real / "sub" / "src" / "kept_link").symlink_to(real / "outside.txt")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    labels = {label for label, _ in vp._iter_declared_component_symlinks(alias, {})}
+    assert "sub/src/kept_link" in labels
+    assert "sub/target/ignored_link" in labels
 
 
 def test_gitignore_filter_public_api_tolerates_unresolved_root(tmp_path: Path) -> None:

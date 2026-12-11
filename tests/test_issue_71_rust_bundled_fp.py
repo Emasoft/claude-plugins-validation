@@ -33,6 +33,7 @@ skill touching agent memory) still fires.
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -134,9 +135,8 @@ class TestBug1BuildDirsSkipped:
     """The private-path and absolute-path scans must skip build-output dirs
     (``target/`` etc.) while still flagging a leaked path in a tracked,
     shipped file."""
-
     @staticmethod
-    def _make_tree(tmp_path: Path) -> Path:
+    def _make_tree(tmp_path: Path, *, commit: bool = False) -> Path:
         root = tmp_path / "plugin"
         # A nested Rust build artifact with the builder's $HOME baked in.
         target = root / "tools" / "memgrep" / "target"
@@ -154,15 +154,36 @@ class TestBug1BuildDirsSkipped:
             "Config lives at /Users/leakuser/secret/config.toml\n",
             encoding="utf-8",
         )
+        if commit:
+            # TRDD-AQDK6633 WHY: a name or .gitignore skip drops only content git PROVES unshipped, which
+            # needs a real repository (a commit and a tracked file). Hooks and global excludes are off so
+            # the machine pre-commit hook cannot refuse the leak payload of the fixture.
+            base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+            for args in (
+                ["init", "-q"],
+                ["add", "skills/demo/SKILL.md", "tools/memgrep/.gitignore"],
+                ["-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "x"],
+            ):
+                subprocess.run([*base, *args], cwd=root, check=True, capture_output=True, text=True)
         return root
 
     def test_build_artifact_private_path_is_not_flagged(self, tmp_path: Path) -> None:
         """A /Users/<builder>/ path inside target/ build output is skipped."""
-        root = self._make_tree(tmp_path)
+        root = self._make_tree(tmp_path, commit=True)
         report = ValidationReport()
         validate_no_private_info(root, report, additional_usernames={"builduser", "leakuser"})
         target_hits = [r for r in report.results if "target" in (r.file or "") or "rustc_info" in (r.file or "")]
         assert not target_hits, f"build artifact should be skipped, got: {[r.message for r in target_hits]}"
+        leak_hits = [r for r in report.results if "skills/demo/SKILL.md" in (r.file or "").replace("\\", "/")]
+        assert leak_hits, "a leaked private path in a tracked file must still fire"
+
+    def test_build_artifact_private_path_is_flagged_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 twin: with no git nothing is proven unshipped, so target/ build output is scanned."""
+        root = self._make_tree(tmp_path)
+        report = ValidationReport()
+        validate_no_private_info(root, report, additional_usernames={"builduser", "leakuser"})
+        target_hits = [r for r in report.results if "rustc_info" in (r.file or "")]
+        assert target_hits, "an unproven target/ build artifact must be scanned"
 
     def test_tracked_file_private_path_still_flagged(self, tmp_path: Path) -> None:
         """A /Users/ path in a tracked, shipped SKILL.md STILL fires (FN-safe)."""
@@ -184,11 +205,25 @@ class TestBug1BuildDirsSkipped:
         import cpv_validation_common as cvc
 
         monkeypatch.setattr(cvc, "PRIVATE_USERNAMES", {"builduser", "leakuser"})
-        root = self._make_tree(tmp_path)
+        root = self._make_tree(tmp_path, commit=True)
         report = ValidationReport()
         validate_no_absolute_paths(root, report)
         files = {(r.file or "").replace("\\", "/") for r in report.results}
         assert not any("target" in f for f in files), f"target/ absolute paths must be skipped: {files}"
+        assert any("skills/demo/SKILL.md" in f for f in files), "tracked absolute path must still fire"
+
+    def test_absolute_path_scan_walks_build_dir_without_git(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """TRDD-AQDK6633 twin: with no git the target/ build output is not proven unshipped, so it is scanned."""
+        import cpv_validation_common as cvc
+
+        monkeypatch.setattr(cvc, "PRIVATE_USERNAMES", {"builduser", "leakuser"})
+        root = self._make_tree(tmp_path)
+        report = ValidationReport()
+        validate_no_absolute_paths(root, report)
+        files = {(r.file or "").replace("\\", "/") for r in report.results}
+        assert any("target/.rustc_info.json" in f for f in files), f"unproven target/ must be scanned: {files}"
         assert any("skills/demo/SKILL.md" in f for f in files), "tracked absolute path must still fire"
 
 

@@ -233,5 +233,20 @@ def test_platform_coverage_reports_a_gap(tmp_path: Path) -> None:
 def test_gitignored_bin_is_not_credited_as_shipped(tmp_path: Path) -> None:
     """A gitignored+untracked bin/ does not ship, so the WARNING must remain."""
     root = _make_tree(tmp_path / "p", gitignore="bin/\n").resolve()
+    # TRDD-AQDK6633 WHY: git proves bin/ unshipped only in a real repository (a commit and a tracked file);
+    # hooks and global excludes are off so the machine config cannot decide what the fixture tracks.
+    base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run([*base, "add", "src/main.rs", "Cargo.toml", ".gitignore"], cwd=root, check=True)
+    subprocess.run([*base, "commit", "-qm", "x"], cwd=root, check=True)
     msgs = _messages(_validate(root))
     assert [m for m in msgs if "Users will need to compile before use" in m]
+
+
+def test_gitignored_bin_in_a_repo_with_no_commit_is_credited(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 twin: with no commit git proves nothing unshipped, so the gitignored bin/ may ship and counts."""
+    root = _make_tree(tmp_path / "p", gitignore="bin/\n").resolve()
+    report = _validate(root)
+    _assert_report_is_non_vacuous(report)
+    msgs = _messages(report)
+    assert not [m for m in msgs if "Users will need to compile before use" in m]
+    assert [m for m in msgs if "with compiled binaries in bin/" in m]

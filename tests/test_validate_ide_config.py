@@ -15,6 +15,7 @@ future regex tweak that silently weakens the detector is caught.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -389,10 +390,31 @@ class TestPluginOrchestration:
         vscode = plugin / ".vscode"
         vscode.mkdir()
         (vscode / "settings.json").write_text('{\n  "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"\n}\n')
+        # TRDD-AQDK6633 WHY: .gitignore proves a file unshipped only in a real repository (a commit and a
+        # tracked file); hooks and global excludes are off so the machine config cannot decide the fixture.
+        base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+        for args in (
+            ["init", "-q"],
+            ["add", ".claude-plugin/plugin.json", ".gitignore"],
+            ["-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "x"],
+        ):
+            subprocess.run([*base, *args], cwd=plugin, check=True, capture_output=True, text=True)
 
         report = scan_plugin_for_ide_config_hygiene(plugin)
         nits = [r for r in report.results if r.level == "NIT"]
         assert nits == [], f"Gitignored IDE configs must not produce NITs, got: {nits}"
+
+    def test_gitignored_ide_configs_are_scanned_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 twin: with no git, .gitignore proves nothing, so the IDE config is scanned."""
+        plugin = _make_plugin(tmp_path)
+        (plugin / ".gitignore").write_text(".vscode/\n")
+        vscode = plugin / ".vscode"
+        vscode.mkdir()
+        (vscode / "settings.json").write_text('{\n  "ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"\n}\n')
+
+        report = scan_plugin_for_ide_config_hygiene(plugin)
+        nits = [r for r in report.results if r.level == "NIT"]
+        assert any(".vscode/settings.json" in (r.file or "") for r in nits), nits
 
     def test_missing_plugin_root_emits_critical(self, tmp_path: Path) -> None:
         """Validator must fail-fast on a non-existent plugin path."""
