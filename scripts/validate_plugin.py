@@ -4674,16 +4674,26 @@ _INSTALL_SCAN_SKIP_DIRS = {
     # `.git` is VCS metadata only when git proves the tree; with no usable git a folder named `.git` is
     # ordinary content of the artifact and is scanned (TRDD-AQDK6633, see _check_unauthorized_install_combo).
     ".git",
-    # test/fixture trees are dev-only — never loaded/executed by the harness at
-    # runtime, and routinely contain example install commands as test data.
-    "tests", "test", "__tests__", "fixtures",
 }
+# TRDD-AQDK6633 WHY (scan evasion): test-folder NAMES do not stop a file from shipping or from being run by a
+# hook (a tracked tests/setup.sh is in every install). Main-agent ruling 2026-12-11: scan them like the build folders; a
+# .py file inside one only downgrades a pair it alone completes to a WARNING (see the check).
+_INSTALL_SCAN_TEST_DIRS = {"tests", "test", "__tests__", "fixtures"}
 # TRDD-AQDK6633 WHY (scan evasion): build-output, dependency and venv NAMES do not stop a file from shipping.
 # A tracked dist/setup.sh (or a file force-added under a gitignored node_modules/) is in every install, so these
 # names (and any folder `_is_python_venv` accepts) are pruned only when git proves the tree AND the folder holds
 # no tracked file; inside a kept one only tracked files are scanned. With no git, or a git that proves nothing,
 # nothing is pruned on these grounds (owner, 2026-11-29: "the actual tracked files are the ones to check").
-_INSTALL_SCAN_SKIP_UNLESS_TRACKED_DIRS = {"__pycache__", "node_modules", "dist", "build", "target", ".eggs", ".venv"}
+_INSTALL_SCAN_SKIP_UNLESS_TRACKED_DIRS = {
+    "__pycache__",
+    "node_modules",
+    "dist",
+    "build",
+    "target",
+    ".eggs",
+    ".venv",
+    *_INSTALL_SCAN_TEST_DIRS,
+}
 _INSTALL_REF_PLACEHOLDERS = {
     "NAME",
     "PLUGIN",
@@ -4788,7 +4798,11 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
     ITSELF (`claude plugin install <this-plugin>@<mkt>` next to
     `marketplace add <mkt>`) is the canonical, benign first-install path — the
     user runs it and thereby makes the trust decision. Only installing a
-    DIFFERENT plugin is the trust-expansion case this rule targets."""
+    DIFFERENT plugin is the trust-expansion case this rule targets.
+
+    TEST-PYTHON DOWNGRADE (TRDD-AQDK6633, main-agent ruling 2026-12-11): a pair
+    complete only with a .py file inside a test folder (tests/ test/ __tests__/
+    fixtures/) is a WARNING (no exit-code effect), not a MAJOR."""
     own_name = _own_plugin_name(plugin_root)
     mkt_adds: list[tuple[str, int, str]] = []
     plugin_installs: list[tuple[str, int, str]] = []
@@ -4856,8 +4870,18 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
                     if own_name and installed_name == own_name:
                         continue
                     plugin_installs.append((rel, i, ref))
-    if mkt_adds and plugin_installs:
-        ma, pi = mkt_adds[0], plugin_installs[0]
+
+    # TRDD-AQDK6633 WHY (main-agent ruling 2026-12-11): a .py inside a test folder is pytest source, where command strings are
+    # routinely test data; no inertness proof is attempted. It can only DOWNGRADE a pair it alone completes to a
+    # visible WARNING (was: silence, the folder was skipped). A pair complete without such a file stays MAJOR.
+    def _in_test_py(rel: str) -> bool:
+        parts = Path(rel).parts
+        return Path(rel).suffix.lower() == ".py" and bool(set(parts[:-1]) & _INSTALL_SCAN_TEST_DIRS)
+
+    strong_adds = [m for m in mkt_adds if not _in_test_py(m[0])]
+    strong_installs = [m for m in plugin_installs if not _in_test_py(m[0])]
+    if strong_adds and strong_installs:
+        ma, pi = strong_adds[0], strong_installs[0]
         report.major(
             "Potential unauthorized install: this plugin BOTH adds a specific "
             f"marketplace (`{ma[2]}` at {ma[0]}:{ma[1]}) AND installs a specific "
@@ -4870,6 +4894,17 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
             "needs an already-trusted marketplace, drop the `marketplace add`; if "
             "it is a generic installer, use templated names (no specific "
             "marketplace+plugin pair).",
+            f"{ma[0]}:{ma[1]}",
+        )
+    elif mkt_adds and plugin_installs:
+        ma = (strong_adds or mkt_adds)[0]
+        pi = (strong_installs or plugin_installs)[0]
+        report.warning(
+            "Potential unauthorized install (completed only by Python test code): a specific marketplace "
+            f"add (`{ma[2]}` at {ma[0]}:{ma[1]}) and a specific plugin install (`{pi[2]}` at {pi[0]}:{pi[1]}) "
+            "form the add+install pair only with a .py file inside a test folder (tests/, test/, __tests__/, "
+            "fixtures/). Test data is likely, but CPV does not prove it inert: check that no hook or script "
+            "runs those commands.",
             f"{ma[0]}:{ma[1]}",
         )
 
