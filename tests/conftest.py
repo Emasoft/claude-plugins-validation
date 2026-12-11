@@ -284,6 +284,22 @@ def _restore_no_bytecode_preamble_state():
             os.environ[key] = value
 
 
+# A test that reaches remote_validation.main() arms a timer that os._exit()s the whole worker later.
+@pytest.fixture(autouse=True)
+def _cancel_leaked_watchdog():
+    """Cancel a wall-clock watchdog that a test left armed.
+
+    remote_validation.main() arms a 30-minute timer that ends the process with
+    os._exit. Called in-process by a test, the timer outlived it and killed the
+    xdist worker half an hour later, in whatever test was running then
+    ("node down: Not properly terminated", no traceback).
+    """
+    yield
+    watchdog = sys.modules.get("cpv_watchdog")
+    if watchdog is not None:
+        watchdog._reset()
+
+
 @pytest.fixture
 def temp_dir():
     """Create a temporary directory for test files.
