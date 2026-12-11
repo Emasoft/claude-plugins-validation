@@ -191,3 +191,84 @@ class TestEmit:
         root = _plugin(tmp_path)
         root2 = _plugin(tmp_path, attest=emit_attestations(root))
         assert "RC-ATTEST-MALFORMED" in _rules(verify_attestations(root2))
+
+
+def _real_git() -> str | None:
+    import os
+
+    import cpv_validation_common as cvc
+
+    return next((c for c in cvc._GIT_LOCATIONS if os.path.isfile(c) and os.access(c, os.X_OK)), None)
+
+
+def _commit_repo(root: Path, git: str) -> str:
+    """Make ``root`` a real repository with one commit; return its HEAD sha."""
+    import subprocess
+
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(root.parent), "GIT_CONFIG_NOSYSTEM": "1"}
+    for argv in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"],
+    ):
+        subprocess.run([git, "-C", str(root), *argv], check=True, env=env, capture_output=True)
+    out = subprocess.run([git, "-C", str(root), "rev-parse", "HEAD"], check=True, env=env, capture_output=True)
+    return out.stdout.decode().strip()
+
+
+@pytest.mark.skipif(_real_git() is None, reason="no git at a fixed install location")
+class TestEmitGitIsHardened:
+    """G-HD4-ATT (lane-534): `emit_attestations` reads HEAD of the plugin with git. It used to start a bare
+    "git" found on the caller PATH with cwd = the plugin, so a `git` planted first on PATH ran, and an
+    inherited GIT_DIR made it read another repository. It now goes through `_git_run`."""
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the planted git is a POSIX shell script")
+    def test_planted_git_first_on_path_is_not_run(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        import os
+
+        git = _real_git()
+        assert git is not None
+        root = _plugin(tmp_path)
+        head = _commit_repo(root, git)
+        marker = tmp_path / "planted-git-ran"
+        planted = tmp_path / "evil-bin" / "git"
+        planted.parent.mkdir()
+        fake_sha = "0" * 40
+        planted.write_text(f"#!/bin/sh\necho ran >> \x27{marker}\x27\necho {fake_sha}\n", encoding="utf-8")
+        planted.chmod(0o755)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(planted.parent), os.path.dirname(git)]))
+        records = emit_attestations(root)
+        assert not marker.exists()
+        assert records[0]["source_commit"] == head  # positive control: the real git answered
+
+    def test_inherited_git_dir_does_not_redirect_the_read(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        git = _real_git()
+        assert git is not None
+        root = _plugin(tmp_path)
+        head = _commit_repo(root, git)
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "f.txt").write_text("other", encoding="utf-8")
+        other_head = _commit_repo(other, git)
+        assert other_head != head
+        monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+        records = emit_attestations(root)
+        assert records[0]["source_commit"] == head
+
+    def test_repo_configured_fsmonitor_is_not_run(self, tmp_path: Path) -> None:
+        import subprocess
+
+        git = _real_git()
+        assert git is not None
+        root = _plugin(tmp_path)
+        head = _commit_repo(root, git)
+        marker = tmp_path / "fsmonitor-ran"
+        hook = tmp_path / "hook.sh"
+        hook.write_text(f"#!/bin/sh\necho ran >> \x27{marker}\x27\n", encoding="utf-8")
+        hook.chmod(0o755)
+        subprocess.run([git, "-C", str(root), "config", "core.fsmonitor", str(hook)], check=True, capture_output=True)
+        records = emit_attestations(root)
+        assert not marker.exists()
+        assert records[0]["source_commit"] == head

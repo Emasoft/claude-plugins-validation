@@ -17,7 +17,7 @@ Parallel fix skill for one OR many plugins. Two dispatch shapes:
   is the original `/cpv-batch-fix` behaviour and still applies.
 
 - **Marketplace / list** (NEW in v2.101.0): resolves the spec via
-  `scripts/cpv_marketplace_input.py`, then dispatches one
+  `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py`, then dispatches one
   `cpv-plugin-fixer-agent` per plugin from a single main-session message.
   Each per-plugin agent runs the standard fix loop on its
   assigned plugin — including its own internal sharding if its
@@ -29,9 +29,9 @@ The orchestrator body lives in this plugin's
 ## Prerequisites
 
 - `claude-plugins-validation` plugin installed (provides
-  `scripts/cpv_batch_planner.py`, `scripts/cpv_batch_aggregator.py`,
-  `scripts/cpv_marketplace_input.py`,
-  `scripts/cpv_batch_orchestrator.py`, and the `cpv-plugin-fixer-agent`
+  `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py`,
+  `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py`,
+  `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py`, and the `cpv-plugin-fixer-agent`
   agent).
 - For URL inputs: `git` on PATH and network access to `github.com`.
 - Write access to every plugin's tree — this skill MUTATES source

@@ -146,7 +146,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_plugin_folder.py" owner/repo
 
 ## Resources
 
-- `scripts/cpv_validate_plugin_folder.py` — the single script this
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_plugin_folder.py` — the single script this
   skill runs; it composes `remote_validation.py`'s `plugin`,
   `marketplace`, `skill`, and `security` modes based on the detected
   folder shape (see "What it covers" above).

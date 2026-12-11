@@ -27,7 +27,7 @@ doubt, the engine classifies it ship-always.
 
 **Profile note (submodule-build / binary-release plugins).** When the
 plugin's pipeline profile (`resolve_pipeline_profile()` in
-`scripts/cpv_pipeline_profile.py`) is `submodule-build` or
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pipeline_profile.py`) is `submodule-build` or
 `binary-release`, the build-source submodule and the committed `bin/`
 binaries are BY-DESIGN shipped artifacts — the diagnosis EXCLUDES them
 from strip/gitignore recommendations. So an `UNKNOWN`-category dir on
@@ -69,7 +69,7 @@ references.
 
 ## Workflow
 
-Treat the engine `scripts/cpv_diagnose_architecture.py` as a BLACK BOX.
+Treat the engine `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_diagnose_architecture.py` as a BLACK BOX.
 Invoke it via the documented CLI and parse the documented JSON — do not
 read or reason about its internals.
 

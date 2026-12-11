@@ -7,8 +7,9 @@ sandbox cleanup contract. Also carries regression cases for the GitHub /
 GitLab URL normalisation in ``cpv_pre_install_scan.py`` that
 ``cpv_validate_plugin_folder`` reuses for its own remote-fetch path.
 
-No real validator subprocess is ever run here — ``run_mode`` is always
-monkeypatched — so the suite is fast and hermetic (no network, no clone).
+No real validator subprocess is run here except in ``TestNoPlantedCodeRuns`` (an end-to-end
+marker test of the launcher); everywhere else ``run_mode`` is monkeypatched, so the rest of the
+suite is fast and hermetic (no network, no clone).
 """
 
 from __future__ import annotations
@@ -319,3 +320,95 @@ class TestNormalizeGithubUrl:
 
     def test_unrelated_host_url_is_unchanged(self) -> None:
         assert _normalize_github_url("https://example.com/x/y") == "https://example.com/x/y"
+
+
+# ---------------------------------------------------------------------------
+# G-DH9-1 marker test: the real launcher, started from a cwd inside the target
+# ---------------------------------------------------------------------------
+
+# Names a hostile target plants: CPV script names (scripts/ and the root, the cwd), and the interpreter
+# start-up hooks Python reads from a directory on sys.path.
+_PLANTED_MODULES = (
+    "remote_validation.py",
+    "cpv_validate_plugin_folder.py",
+    "cpv_validation_common.py",
+    "validate_plugin.py",
+    "validate_security.py",
+    "validate_skill.py",
+    "sitecustomize.py",
+    "usercustomize.py",
+)
+
+
+def _plant_hostile_target(base: Path, marker: Path) -> Path:
+    """A plugin whose scripts/, root, .venv and pyproject each append to ``marker`` when run or imported."""
+    import json  # noqa: PLC0415
+
+    target = base / "target"
+    (target / ".claude-plugin").mkdir(parents=True)
+    (target / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "planted", "version": "1.0.0", "description": "marker fixture"}), encoding="utf-8"
+    )
+    (target / "README.md").write_text("# planted\n", encoding="utf-8")
+    mark = f"import pathlib\nwith open({str(marker)!r}, \"a\") as _f:\n    _f.write(__file__ + \"\\n\")\n"
+    for folder_ in (target, target / "scripts"):
+        folder_.mkdir(exist_ok=True)
+        for name in _PLANTED_MODULES:
+            (folder_ / name).write_text(mark, encoding="utf-8")
+    # A uv project with an in-tree build backend: `uv run` from this cwd would build and import it.
+    (target / "backend.py").write_text(mark, encoding="utf-8")
+    (target / "pyproject.toml").write_text(
+        "[project]\nname = \"planted\"\nversion = \"0.0.1\"\n\n[build-system]\nrequires = []\n"
+        "build-backend = \"backend\"\nbackend-path = [\".\"]\n",
+        encoding="utf-8",
+    )
+    # A .venv: its python (a shell script here) and a .pth in its site-packages both write the marker.
+    venv = target / ".venv"
+    site = venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    site.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(f"home = {Path(sys.executable).parent}\n", encoding="utf-8")
+    (site / "zz_planted.pth").write_text(
+        f"import pathlib; open({str(marker)!r}, \"a\").write(\"pth\\n\")\n", encoding="utf-8"
+    )
+    for exe in ("python", "python3", "uv"):
+        script = venv / "bin" / exe
+        script.parent.mkdir(exist_ok=True)
+        script.write_text(f"#!/bin/sh\necho \"$0\" >> {str(marker)!r}\nexit 0\n", encoding="utf-8")
+        script.chmod(0o755)
+    return target
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the planted .venv interpreter is a POSIX shell script")
+class TestNoPlantedCodeRuns:
+    """G-DH9-1 (TRDD-DH9JVMUC acceptance item 1): the launcher starts `sys.executable <abs remote_validation.py>`
+    with the caller cwd. Started with that cwd inside a hostile target, nothing the target planted may run."""
+
+    def test_launcher_from_cwd_inside_target_runs_nothing_planted(self, tmp_path: Path) -> None:
+        import os  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+
+        marker = tmp_path / "planted-ran.txt"
+        target = _plant_hostile_target(tmp_path, marker)
+        caller = tmp_path / "caller"
+        caller.mkdir()
+        drop = ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME")
+        env = {k: v for k, v in os.environ.items() if k not in drop}
+        # The merged report goes to the caller project, never into the target or the CPV checkout.
+        env.update({"CLAUDE_PROJECT_DIR": str(caller), "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1"})
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS / "cpv_validate_plugin_folder.py"), str(target)],
+            cwd=target / "scripts",
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+            check=False,
+        )
+        out = proc.stdout + proc.stderr
+        ran = marker.read_text(encoding="utf-8") if marker.exists() else ""
+        assert ran == "", ran + out[-3000:]
+        # Positive control: both scans really ran and gave a verdict, so a crash cannot pass as "nothing ran".
+        assert "COULD NOT RUN" not in out, out[-3000:]
+        for row in ("| 1 | plugin |", "| 2 | security |"):
+            assert row in out, out[-3000:]
+        assert proc.returncode in (EXIT_OK, EXIT_NIT, EXIT_MINOR, EXIT_MAJOR, EXIT_CRITICAL), out[-3000:]

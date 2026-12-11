@@ -149,7 +149,7 @@ Remember: the user may not know which applies. If they say "I don't know", walk 
 1. Pick a layout with `AskUserQuestion` — Layout A (separate plugin + marketplace repos, default) or Layout B (marketplace repo contains the plugin as a subfolder).
 2. **Plugin repo** (Layout A): run the full "Publish Plugin as GitHub Repo" workflow from `agents/cpv-plugin-creator-agent.md` step-by-step. This gives the plugin its own GitHub repo with `scripts/publish.py`, CI, pre-push hooks, first tag + GitHub release.
 3. **Marketplace repo**: invoke the `cpv-setup-github-marketplace` skill's setup guide. Create `<owner>/<marketplace>`, install `marketplace.json` + CI/CD templates + `update-submodules.yml` dispatch receiver.
-4. **Link the plugin**: invoke the `cpv-publish-to-marketplace` skill to wire `notify-marketplace.yml` on the plugin repo + set `MARKETPLACE_PAT` via `scripts/set_marketplace_pat.py` (never pipe to `gh secret set`).
+4. **Link the plugin**: invoke the `cpv-publish-to-marketplace` skill to wire `notify-marketplace.yml` on the plugin repo + set `MARKETPLACE_PAT` via `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py` (never pipe to `gh secret set`).
 5. **First sync**: push the plugin → notify workflow fires → marketplace receives dispatch → `marketplace.json` updated → commit lands on marketplace default branch.
 6. **Verify end-to-end**: poll marketplace Actions tab; fetch `marketplace.json` via `gh api` and confirm the plugin entry with the correct version.
 7. **Branch rules**: apply `cpv-setup-branch-rules` to both repos.

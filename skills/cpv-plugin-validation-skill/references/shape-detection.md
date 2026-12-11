@@ -80,7 +80,7 @@ produce an empty install (no plugin components would actually load).
 
 Pick one:
   1. Wrap this <skill / agent / commands> into a NEW plugin — I will
-     run the multi-select packer (scripts/cpv_pack_components.py) so
+     run the multi-select packer (${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py) so
      you can choose which detected components to include and where to
      write the new plugin (see menu §3.4.8).
   2. ADD this <skill / agent / commands> into an existing plugin's

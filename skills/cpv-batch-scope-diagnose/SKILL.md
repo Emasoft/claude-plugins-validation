@@ -92,6 +92,6 @@ Assistant: /cpv-batch-scope-diagnose --scope user
 - TRDD-a175f78d — full design
 - `commands/cpv-batch-scope-diagnose.md` — orchestrator body (in this plugin)
 - `agents/cpv-doctor-agent.md` — `batch_scope_diagnose` mode contract
-- `scripts/cpv_scope_doctor_input.py` — local-only input resolver
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_scope_doctor_input.py` — local-only input resolver
 - Sibling batch skills (this plugin): `cpv-batch-scope-fix`,
   `cpv-batch-scope-diagnose-and-fix`

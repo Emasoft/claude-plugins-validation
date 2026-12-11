@@ -165,7 +165,7 @@ The Layout C `publish.py` differs from Layout A or B in two ways:
 1. The bump function modifies `.claude-plugin/plugin.json::version`, the canonical `.claude-plugin/marketplace.json::plugins[N].version` (the self-entry), AND — for backward compatibility only — `.claude-plugin/marketplace.json::metadata.version` when already present.
 2. There is exactly ONE tag per release (matching the new version), and ONE git push that carries both manifests.
 
-Scaffold the publish.py with `scripts/generate_plugin_repo.py` — its `gen_publish_py()` emits a single unified publish pipeline, and the Layout C version sync is performed by `update_self_marketplace_json()` (bumps the canonical `source: "./"` self-entry's version, and `metadata.version` too when already present, for backward compatibility) alongside `update_python_versions()` (bumps `plugin.json` + `pyproject.toml`). Pass `--self-marketplace` when generating so the Layout C marketplace.json is emitted too.
+Scaffold the publish.py with `${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py` — its `gen_publish_py()` emits a single unified publish pipeline, and the Layout C version sync is performed by `update_self_marketplace_json()` (bumps the canonical `source: "./"` self-entry's version, and `metadata.version` too when already present, for backward compatibility) alongside `update_python_versions()` (bumps `plugin.json` + `pyproject.toml`). Pass `--self-marketplace` when generating so the Layout C marketplace.json is emitted too.
 
 ### Single Atomic Commit
 

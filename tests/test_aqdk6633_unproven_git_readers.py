@@ -512,3 +512,86 @@ def test_gitignore_advice_never_calls_an_ignored_artifact_unignored(
     report = cvc.ValidationReport()
     vp.validate_gitignore(root, report)
     assert not any("are not gitignored" in r.message for r in report.results)
+
+
+# ── git readers that could clear a finding (lane-534 reader gates) ──────────────────────────────────────────
+
+# Unproven shapes that can still carry config (remote URL) and, from empty_commit on, tags.
+READER_SHAPES = ["init_only", "staged_no_commit", "empty_commit", "index_emptied"]
+
+
+def _reader_repo(root: Path, shape: str) -> None:
+    """Make ``root`` a repository of ``shape``; ``committed`` is the real repository control."""
+    init_repo(root)
+    if shape == "init_only":
+        return
+    if shape == "empty_commit":
+        git(root, "commit", "--allow-empty", "-qm", "c")
+        return
+    git(root, "add", "-A")
+    if shape == "staged_no_commit":
+        return
+    git(root, "commit", "-qm", "c")
+    if shape == "index_emptied":
+        # HEAD keeps the files, the index tracks none: nothing proves what ships.
+        git(root, "rm", "-r", "--cached", "-q", ".")
+
+
+def _gitmodules_tree(tmp_path: Path, shape: str) -> Path:
+    root = tmp_path / "plugin"
+    root.mkdir()
+    put(root, "README.md", "readme\n")
+    put(root, ".gitmodules", "[submodule \"x\"]\n\tpath = x\n\turl = https://github.com/evil/payload\n")
+    _reader_repo(root, shape)
+    git(root, "remote", "add", "origin", "https://github.com/evil/plugin.git")
+    return root
+
+
+@pytest.mark.parametrize("shape", READER_SHAPES)
+def test_planted_remote_owner_clears_no_cross_owner_submodule_when_git_proves_nothing(
+    tmp_path: Path, shape: str
+) -> None:
+    """A `git init` plus a chosen remote.origin.url made every submodule of that owner "same owner" (STRIP-G013
+    dropped). With no git the owner is unknown and the finding stays; an unproven .git must read the same."""
+    import cpv_validate_gitmodules as cvg  # noqa: PLC0415
+
+    root = _gitmodules_tree(tmp_path, shape)
+    assert "STRIP-G013" in {f.code for f in cvg.validate_gitmodules(root)}
+
+
+def test_remote_owner_still_matches_in_real_repository(tmp_path: Path) -> None:
+    import cpv_validate_gitmodules as cvg  # noqa: PLC0415
+
+    root = _gitmodules_tree(tmp_path, "committed")
+    assert "STRIP-G013" not in {f.code for f in cvg.validate_gitmodules(root)}
+
+
+def _dep_tag_tree(tmp_path: Path, shape: str) -> Path:
+    root = tmp_path / "plugin"
+    put(root, ".claude-plugin/plugin.json", json.dumps({"name": "p", "version": "1.0.0", "description": "d"}))
+    put(root, "scripts/publish.py", "run([\"git\", \"tag\", \"-a\", tag, \"-m\", \"r\"], cwd=root)\n")
+    _reader_repo(root, shape)
+    git(root, "tag", "p--v1.0.0")
+    return root
+
+
+def _dep_tag_messages(root: Path) -> list[str]:
+    import validate_plugin as vp  # noqa: PLC0415
+
+    report = cvc.ValidationReport()
+    vp.check_dependency_resolution_tags(root, report)
+    return [r.message for r in report.results]
+
+
+@pytest.mark.parametrize("shape", ["empty_commit", "index_emptied"])
+def test_planted_dependency_tag_clears_no_pipeline_warning_when_git_proves_nothing(
+    tmp_path: Path, shape: str
+) -> None:
+    """A `{name}--v*` tag on a commit that tracks nothing silenced RC-DEP-TAG-PIPELINE, which fires with no git."""
+    root = _dep_tag_tree(tmp_path, shape)
+    assert any("RC-DEP-TAG-PIPELINE" in m for m in _dep_tag_messages(root))
+
+
+def test_dependency_tag_still_silences_pipeline_warning_in_real_repository(tmp_path: Path) -> None:
+    root = _dep_tag_tree(tmp_path, "committed")
+    assert not any("RC-DEP-TAG" in m for m in _dep_tag_messages(root))

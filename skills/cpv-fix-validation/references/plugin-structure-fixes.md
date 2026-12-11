@@ -1136,7 +1136,7 @@ Add the `<!--BADGES-START-->` / `<!--BADGES-END-->` HTML comments around the exi
 <description>...
 ```
 
-The `scripts/generate_plugin_repo.py` scaffold emits this form by default, so new plugins get the markers for free. For existing READMEs, just add the two comments around whatever badges are already there.
+The `${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py` scaffold emits this form by default, so new plugins get the markers for free. For existing READMEs, just add the two comments around whatever badges are already there.
 
 **Valid CI-placeholder variant**: if the plugin's CI populates badges on push, the wrapped region can be left empty — CI fills it in:
 

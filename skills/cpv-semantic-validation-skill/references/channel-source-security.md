@@ -72,7 +72,7 @@ The entry-point file is the one named in `args[0]`. If the build output is a bun
 ## Deterministic Prefilter Helper
 
 Before invoking Opus, the agent SHOULD call the Python prefilter
-`scripts/cpv_channel_source_predicate.py` to bound the LLM's reading
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_channel_source_predicate.py` to bound the LLM's reading
 and short-circuit when the answer is unambiguous. The helper:
 
 - Detects pillar scope (`plugin_declares_channels()` — non-empty

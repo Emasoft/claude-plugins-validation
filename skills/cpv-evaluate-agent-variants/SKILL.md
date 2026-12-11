@@ -9,7 +9,7 @@ user-invocable: false
 
 ## Overview
 
-Drives `scripts/cpv_agent_eval.py`, which compares the ORIGINAL agent against any
+Drives `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_eval.py`, which compares the ORIGINAL agent against any
 subset of the three architectures:
 
 | Architecture | `skills:` lists | Skills execute in |
@@ -34,7 +34,7 @@ never simulated, never folded into a passing result.
 - `uv` on PATH.
 - The ORIGINAL agent `.md` file (the baseline every delta is measured against).
 - Any variant `.md` files to compare, normally produced by
-  `scripts/convert_agent.py --to all-in-one|one-for-all|plugin-omni`.
+  `${CLAUDE_PLUGIN_ROOT}/scripts/convert_agent.py --to all-in-one|one-for-all|plugin-omni`.
 - The skills the agents reference resolvable on disk — either inside the agent's own
   plugin (auto-resolved) or passed with `--skills-root`. A wrong root makes every
   preload unresolvable and the cost model vacuous, so a bad root is a hard error.
@@ -169,8 +169,8 @@ uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT
 
 ## Resources
 
-- `scripts/cpv_agent_eval.py` — the evaluator this skill drives.
-- `scripts/convert_agent.py` — converts ONE agent to any of the three architectures.
-- `scripts/cpv_agent_closure.py` — the closure SSOT both of the above read.
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_eval.py` — the evaluator this skill drives.
+- `${CLAUDE_PLUGIN_ROOT}/scripts/convert_agent.py` — converts ONE agent to any of the three architectures.
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_closure.py` — the closure SSOT both of the above read.
 - `cpv-create-mono-agent` — build an ALL-IN-ONE agent.
 - `cpv-create-micro-agents-workflow` — build a ONE-FOR-ALL agent.

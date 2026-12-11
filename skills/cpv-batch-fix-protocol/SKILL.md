@@ -57,7 +57,7 @@ Fan-out is a LAST resort, not a default (cost ≈ turns × per-turn-context):
    > 1. Top-level index (`index.json`) · 2. Per-shard manifest (`shard-K.json`) · 3. Per-shard status (`shard-K.status.json`) · Schema version bumps
 2. For consumers of the batch protocol: open the planner CLI help via `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py" --help` to see the available flags.
 3. For consumers of the batch protocol: open the aggregator CLI help via `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py" --help` to see the available flags.
-4. For schema changes: bump `SCHEMA_VERSION` in BOTH `scripts/cpv_batch_planner.py` and `scripts/cpv_batch_aggregator.py` to the new version.
+4. For schema changes: bump `SCHEMA_VERSION` in BOTH `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py` and `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py` to the new version.
 5. For schema changes: update the corresponding tests in `tests/test_cpv_batch_planner.py` and `tests/test_cpv_batch_aggregator.py`.
 6. For new consumers (e.g. an alternative orchestrator): write a manifest reading function that mirrors the schema in step 1; do NOT write a parallel format.
 
@@ -102,7 +102,7 @@ Re-run `/cpv-batch-fix` to retry the residual — the planner re-validates and r
 - [agent-modes](references/agent-modes.md) — cpv-plugin-fixer-agent per-mode workflow + the two agent-side status shapes (`batch_per_plugin`, `batch_same_turn`)
   > 1. Batch-shard mode (`mode: batch_shard`, TRDD-71e68ab5) · 2. Batch-per-plugin mode (`mode: batch_per_plugin`, TRDD-3dcbb37c) · 3. Batch same-turn modes (`batch_same_turn_validate_fix` / `batch_same_turn_full`, TRDD-3dcbb37c §3)
 - TRDD-71e68ab5 — design (`design/tasks/`)
-- `scripts/cpv_batch_planner.py` — planner source
-- `scripts/cpv_batch_aggregator.py` — aggregator source
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py` — planner source
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py` — aggregator source
 - `agents/cpv-plugin-fixer-agent.md` — `batch_shard` mode contract
 - `commands/cpv-batch-fix.md` — orchestrator slash command

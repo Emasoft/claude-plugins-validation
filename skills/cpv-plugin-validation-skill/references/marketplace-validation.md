@@ -118,7 +118,7 @@ All `version` fields (marketplace and plugin) must follow strict semver format: 
 ### Reserved Marketplace Names
 
 The following exact marketplace names are reserved and rejected at CRITICAL
-(from `RESERVED_MARKETPLACE_NAMES` in `scripts/validate_marketplace.py`):
+(from `RESERVED_MARKETPLACE_NAMES` in `${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py`):
 
 | Reserved Name | Reason |
 |---------------|--------|
@@ -241,7 +241,7 @@ The `source` field can be either:
 - A **string path** (e.g. `"./my-plugin"`) for local plugin subdirectories, OR
 - An **object** with a `source` key (the discriminator) that identifies one of the six valid source types.
 
-**Valid source types** (from `VALID_SOURCE_TYPES` in `scripts/validate_marketplace.py`):
+**Valid source types** (from `VALID_SOURCE_TYPES` in `${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py`):
 
 | Type | Purpose |
 |------|---------|

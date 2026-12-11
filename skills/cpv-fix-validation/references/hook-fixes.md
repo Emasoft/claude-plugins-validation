@@ -237,7 +237,7 @@ Prior editions of this document INCORRECTLY claimed hooks used milliseconds — 
 **Root cause**: An event name in the `"hooks"` object is not recognized by Claude Code.
 **Fix**:
 1. Check the event name for typos (names are case-sensitive)
-2. Valid event names are (all 31 — 30 official + Setup legacy WARNING-only; this list is the documentation mirror of `VALID_HOOK_EVENTS` in `scripts/cpv_validation_common.py`, the single source of truth):
+2. Valid event names are (all 31 — 30 official + Setup legacy WARNING-only; this list is the documentation mirror of `VALID_HOOK_EVENTS` in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py`, the single source of truth):
    - `PreToolUse`
    - `PostToolUse`
    - `PostToolUseFailure`

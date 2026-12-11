@@ -72,8 +72,10 @@ uvx --python '>=3.12' --with pyyaml --with pathspec python "$CLAUDE_PLUGIN_ROOT/
 
 On exit:
 
-* On exit 0, report no blocking findings; review static mod capabilities
-  before deciding whether to install.
+* On exit 0, report no blocking findings, relay the "Mod capabilities:"
+  block the script prints (each capability line, or its "No mod
+  capabilities reported." line), and tell the user to review those static
+  mod capabilities before deciding whether to install.
 * Blocked → list the top 5 most severe findings inline, relay the
   "Mod capabilities:" block the script prints (each capability line, or its
   "No mod capabilities reported." line), and tell the user **NOT** to

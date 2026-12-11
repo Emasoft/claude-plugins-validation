@@ -175,7 +175,7 @@ summary table:
 ## Phase 9 — Follow-up menu (render recipe)
 
 After writing the report, render this menu via the claude-menu-system bridge
-(`scripts/print_menu.py`) and end the turn immediately. The user's next-turn
+(`"${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py"`) and end the turn immediately. The user's next-turn
 reply is routed through the FIXED letter→action map below — NEVER inspect the
 rendered menu to decide what a key means.
 
@@ -222,7 +222,7 @@ cat > "$PLUGIN_DIAGNOSER_PHASE9_SPEC" <<'JSON'
   "footer": "Type a key:"
 }
 JSON
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py" "$PLUGIN_DIAGNOSER_PHASE9_SPEC"
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py" "$PLUGIN_DIAGNOSER_PHASE9_SPEC"
 ```
 
 End the turn immediately after this call. NEVER print this menu inline.
@@ -245,7 +245,7 @@ End the turn immediately after this call. NEVER print this menu inline.
        `Which environment variable holds your GitHub PAT? (e.g. PAT_MARKETPLACE, GITHUB_PAT, GH_PAT)`. Read the answer; if blank, abort the (d) sub-step with a clear message and continue to (a)/(b)/(c).
     4. Run:
        ```bash
-       uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" \
+       uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" \
          --env-var "<NAME>" "<owner>/<plugin>"
        ```
        The helper reads `os.environ[<NAME>]` and feeds the value to

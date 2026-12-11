@@ -52,7 +52,7 @@ The strip records a `{path, url, sha}` reference in `.claude-plugin/plugin.json`
 - `git clone -- <url>` is used so a URL can never be read as an option
 - `path` must resolve inside the plugin tree; `sha` must be a full commit SHA, and `--restore` checks out that SHA detached, then strips the nested `.git` so the restored files are plain files
 
-`scripts/cpv_validate_gitmodules.py` still guards any `.gitmodules` a plugin carries for its own reasons, but this engine no longer creates one.
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_gitmodules.py` still guards any `.gitmodules` a plugin carries for its own reasons, but this engine no longer creates one.
 
 ## Idempotent state machine
 
@@ -73,8 +73,8 @@ INIT -> REPO_VERIFIED -> CONTENT_PUSHED ->
 
 ## References
 
-- `scripts/cpv_strip_dev.py` — engine
-- `scripts/cpv_validate_gitmodules.py` — `.gitmodules` allowlist helper (no longer written by this engine)
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py` — engine
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_gitmodules.py` — `.gitmodules` allowlist helper (no longer written by this engine)
 - `tests/test_cpv_strip_dev_unit.py` — engine tests
 - `tests/test_cpv_validate_gitmodules.py` — allowlist tests
 - TRDD-793ac32a — original design rationale + risk register (its no-recurse premise is superseded)

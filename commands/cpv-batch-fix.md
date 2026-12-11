@@ -21,7 +21,7 @@ cannot parallelise itself.
 This command does the parallelisation **from the main session**, which
 is the only place the Agent tool can fan out:
 
-1. Runs `scripts/cpv_batch_planner.py` to slice the findings into
+1. Runs `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py` to slice the findings into
    shards of ~30 (zero LLM cost). The planner uses **scope-based
    grouping**: every finding inside `skills/<name>/` belongs to the
    `skills/<name>/` scope (with refactor rights), every other finding
@@ -33,7 +33,7 @@ is the only place the Agent tool can fan out:
    inside `skill_dir` scopes — including the right to split an
    oversized SKILL.md into multiple smaller focused skills,
    externalise content into `references/*.md`, etc.
-3. Runs `scripts/cpv_batch_aggregator.py` once the shards have all
+3. Runs `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py` once the shards have all
    returned, producing one consolidated report (zero LLM cost).
 4. Main-session token cost: ~3-4K total (just paths, no report
    bodies).
@@ -145,7 +145,7 @@ the path to ``print_menu.py``:
 Read the planner's index from ``$INDEX_PATH`` (captured in Step 1 — it
 resolves to ``$SESSION_DIR/index.json``). Each entry in its ``shards[]``
 array carries ``shard_id``, ``file_count``, ``finding_count``, and
-``manifest_path`` (shape defined by ``scripts/cpv_batch_planner.py``).
+``manifest_path`` (shape defined by ``${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py``).
 Map one shard per CMS ``status_table`` row — ``status: pending`` is the
 right enum for queued rows — then write the spec to a tempfile and hand
 the path to ``print_menu.py``:
@@ -330,7 +330,7 @@ for plugin_index in group:
         When the plugin's finding count exceeds your context-safe
         ceiling (per your `model:` frontmatter), DELEGATE to your
         own internal `batch_shard` protocol by invoking
-        `scripts/cpv_batch_planner.py` on that one plugin and
+        `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py` on that one plugin and
         consuming the resulting shard manifests sequentially — do
         NOT spawn parallel sub-subagents (Anthropic spec forbids).
 
@@ -416,7 +416,7 @@ post-scan menus extend this contract with letter→action rows.
 - TRDD-3dcbb37c — per-plugin fix protocol (marketplace / list input)
 - `agents/cpv-plugin-fixer-agent.md` — `batch_shard` + `batch_per_plugin` mode contracts
 - `skills/cpv-batch-fix-protocol/SKILL.md` — per-shard schema reference
-- `scripts/cpv_batch_planner.py` — per-shard planner source
-- `scripts/cpv_batch_aggregator.py` — per-shard aggregator source
-- `scripts/cpv_marketplace_input.py` — universal input resolver (TRDD-3dcbb37c)
-- `scripts/cpv_batch_orchestrator.py` — per-plugin plan / status helper (TRDD-3dcbb37c)
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py` — per-shard planner source
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py` — per-shard aggregator source
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py` — universal input resolver (TRDD-3dcbb37c)
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py` — per-plugin plan / status helper (TRDD-3dcbb37c)

@@ -58,7 +58,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from cpv_validation_common import _git_run, git_is_distrusted
+from cpv_validation_common import _git_run, git_is_distrusted, git_proves_tree
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -160,6 +160,11 @@ def _read_remote_owner(plugin_root: Path) -> str | None:
     Used to compute the same-owner allowlist rule (the only rule besides the
     CPV-defined CPV_SUBMODULE_URL_ALLOWLIST).
     """
+    # WHY (TRDD-AQDK6633 rule, lane-534 reader gates): a .git with no commit or no tracked file proves nothing and
+    # is read like no git. Without this gate `git init` plus a chosen remote.origin.url made every submodule URL of
+    # that owner "same owner", which dropped the CRITICAL STRIP-G013 that a tree with no git keeps (owner None).
+    if git_proves_tree(plugin_root) is None:
+        return None
     # WHY the hardened helper (TRDD-HD4ANIV5): this reads the config of the plugin under
     # validation, whose .git can come from an archive or a local folder. Every git call on
     # that tree goes through `_git_run` (inherited GIT_* dropped, fsmonitor and pager off),

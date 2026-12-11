@@ -8891,7 +8891,12 @@ def check_dependency_resolution_tags(plugin_root: Path, report: ValidationReport
     # which is exactly the uninstalled/tag-less source Signal 1 exists to cover.
     dep_prefix = f"{name}--v"
     tags = _git_tags(plugin_root)
-    ships_dep_tag = any(t.startswith(dep_prefix) for t in tags or ())
+    has_dep_tag = any(t.startswith(dep_prefix) for t in tags or ())
+    # WHY (TRDD-AQDK6633 rule, lane-534 reader gates): a tag is ground truth only in a repository that PROVES what
+    # ships. A .git with no commit or no tracked file (an empty commit, or a commit whose index was emptied) can
+    # carry any `{name}--v*` tag, and that silenced RC-DEP-TAG-PIPELINE, which a tree with no git keeps. Such a
+    # .git is read like no git for this suppression. Signal 2 below still reads the raw tags: it only adds a finding.
+    ships_dep_tag = has_dep_tag and git_proves_tree(plugin_root) is not None
 
     # --- Signal 1: the release pipeline never emits the dependency tag ----------
     publish_py = plugin_root / "scripts" / "publish.py"
@@ -8923,7 +8928,7 @@ def check_dependency_resolution_tags(plugin_root: Path, report: ValidationReport
     # --- Signal 2: the repo has releases but no resolvable tags -----------------
     if not tags:
         return
-    if ships_dep_tag:
+    if has_dep_tag:
         return  # resolvable — nothing to say
 
     release_tags = [t for t in tags if re.fullmatch(r"v?\d+\.\d+\.\d+.*", t)]

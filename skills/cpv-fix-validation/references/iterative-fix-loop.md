@@ -21,7 +21,7 @@ Copy this checklist into your fix log and tick each item as you go:
 - [ ] Re-validate AFTER every batch (never chain speculative fixes); read the DELTA ledger, never a fresh full report
 - [ ] Evaluate every remaining WARNING against the publish-blocker rules
 - [ ] Fix publish-blocker WARNINGs; leave truly-advisory WARNINGs with per-entry justification
-- [ ] Stop when findings empty AND no blocking warnings (CONVERGED), OR escalate when the finding set RECURS vs **any** prior iteration (oscillation — tracked deterministically by `scripts/cpv_fix_loop_state.py`, not just vs N-1). NO fixed iteration cap.
+- [ ] Stop when findings empty AND no blocking warnings (CONVERGED), OR escalate when the finding set RECURS vs **any** prior iteration (oscillation — tracked deterministically by `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py`, not just vs N-1). NO fixed iteration cap.
 - [ ] **For migration runs only (`/cpv-upgrade-plugin`)**: run `run_all_checks` from `references/canonical-pipeline-migration-checklist.md` — every BLOCKER + MAJOR must pass.
 - [ ] **For migration runs only**: run `uv run python scripts/publish.py --print-gates` then `--dry-run` then `--patch`, then `gh run watch <run-id> --exit-status` on the resulting tag (and on the marketplace tag if Layout C / Layout A).
 - [ ] Write the iteration-by-iteration fix log to `$MAIN_ROOT/reports_dev/cpv-plugin-fixer-agent/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md` (at the **main-repo root** — first entry of `git worktree list`, never a linked worktree; `reports_dev/` is gitignored, `reports/` is tracked and holds only final, sanitized reports). NEVER write to `docs_dev/`, the worktree-local `reports_dev/`, or any other path.
@@ -62,7 +62,7 @@ shape the agent's behaviour follows:
 
 It is FIX-AND-LOOP-UNTIL-VALIDATION-PASSES: CPV's rules are never relaxed to converge —
 the scanned plugin changes to comply. The oscillation guard
-(`scripts/cpv_fix_loop_state.py`) is the deterministic terminator — see "Termination
+(`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py`) is the deterministic terminator — see "Termination
 and safety".
 
 Key properties:
@@ -111,7 +111,7 @@ The old contract ("fixer never validates") is superseded by this one: the fixer 
 
 - **NO hardcoded iteration cap.** Most small plugins converge in 1-2 iterations, but plugins with hundreds of findings legitimately need 20+ iterations. Let the loop run until convergence (empty finding set) or oscillation (next bullet). The agent decides when to stop — not a magic number.
 - **NO hardcoded per-iteration timeout.** Some fixes (e.g. running `gh run watch` on a tag) legitimately take many minutes. Use judgement: if a single iteration runs absurdly long with no progress, surface that to the user with the partial state — but do not let an arbitrary `300s` ceiling kill a legitimate long-running step.
-- **Full-history oscillation guard (THE termination check) — `scripts/cpv_fix_loop_state.py`.** A `record` call each iteration hashes the finding multiset and compares it against **every** prior iteration (not just N-1). A repeat = `CYCLE`. The old single-step "same as N-1" guard MISSED multi-step cycles: the TOC-embed catch-22 oscillates over two iterations (embed-verbatim → over-cap MAJOR → shrink → TOC MINOR returns → A,B,A,B…), so consecutive iterations always differ and the single-step guard NEVER fired → the loop ran forever and the agent exhausted its context (the field report this loop hardening fixes). The state file lives on disk, so detection survives the very context-exhaustion that was the failure mode — the agent does not have to remember 20+ prior signatures itself. Reset it once at loop start.
+- **Full-history oscillation guard (THE termination check) — `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py`.** A `record` call each iteration hashes the finding multiset and compares it against **every** prior iteration (not just N-1). A repeat = `CYCLE`. The old single-step "same as N-1" guard MISSED multi-step cycles: the TOC-embed catch-22 oscillates over two iterations (embed-verbatim → over-cap MAJOR → shrink → TOC MINOR returns → A,B,A,B…), so consecutive iterations always differ and the single-step guard NEVER fired → the loop ran forever and the agent exhausted its context (the field report this loop hardening fixes). The state file lives on disk, so detection survives the very context-exhaustion that was the failure mode — the agent does not have to remember 20+ prior signatures itself. Reset it once at loop start.
 - **`CYCLE` ≠ give up — it means "switch strategy".** The fixer's job is to FIX UNTIL VALIDATION PASSES, all on the scanned-plugin side. A `CYCLE` says the fix you keep applying is futile because it pulls against another finding; STOP repeating it and apply the DEEPER plugin-side remediation that resolves the root tension (the canonical case: TOC catch-22 → `skill-fixes.md` §8 Fix B, MERGE the reference file's headings into fewer broad chapters so the TOC fits *and* stays under the body cap). Return `[BLOCKED]` ONLY when the SAME cycle recurs *after* the deeper remediation was applied — i.e. no plugin-side fix can break it and a human/CPV decision is genuinely needed. The finite finding space guarantees the loop still terminates (pigeonhole) — no magic number required.
 - **Never disable/suppress rules to converge.** The goal is a genuinely clean report. Lowering severity, adding ignores, or patching the validator to skip a rule is never a valid fix — the plugin changes to comply, never CPV.
 - **Each fix batch commits** (or at minimum stages) changes, so `git status` + `git diff` stays inspectable between iterations. If the fixer crashes mid-loop, the in-progress fixes are not lost.
@@ -218,7 +218,7 @@ This is a BEHAVIOUR owned by the agent that runs `publish.py` —
 the agent applies. The shape: publish (`publish.py --patch`) → `gh run watch
 <run-id> --exit-status` → on a red run, read the failing job (`gh run view`), fix
 the CAUSE on the plugin side, re-publish, re-watch — until every required run is
-green. The set of FAILING CI jobs is tracked with `scripts/cpv_fix_loop_state.py`
+green. The set of FAILING CI jobs is tracked with `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py`
 exactly like a finding set (a second `--state` file), so a non-landing CI fix
 *oscillates* → `[PARTIAL]` with the `gh run view` URL, never an infinite spin.
 

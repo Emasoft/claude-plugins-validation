@@ -83,10 +83,10 @@ Primary fix guide: [plugin-structure-fixes.md](plugin-structure-fixes.md)
 | `[RC-USERCFG-SHELL-INJECT] plugin.json inline <Event> hook interpolates ${user_config.<key>}` (CRITICAL, CC v2.1.207) **[NEW v2.158.0]** | [hook-fixes.md](hook-fixes.md) §14 — exec form (`args` array), or read `$CLAUDE_PLUGIN_OPTION_<KEY>` in the script. Exec form is legal and must NOT be flagged. |
 | `[RC-USERCFG-PROJECT-SETTINGS] .claude/settings.json sets 'pluginConfigs'` (WARNING, non-blocking, CC v2.1.207) **[NEW v2.158.0]** | plugin-structure-fixes §18 — move the block to user settings (`~/.claude/settings.json`), `--settings`, or managed settings; project-level values are silently ignored at runtime. |
 | `RC-TRACKED-REGENERABLE` — a dependency tree, cache or compile intermediate is git-tracked (MAJOR, publish-blocking, owner src/ ruling 2026-11-28, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-TRACKED-REGENERABLE" — `git rm -r --cached <dir>` and add it to `.gitignore`; never untrack `src/`, `bin/` or a lockfile. |
-| `RC-BIN-WITHOUT-SRC` — compiled binaries ship in `bin/` and no compile source is tracked (MAJOR, publish-blocking, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-BIN-WITHOUT-SRC" — commit the source under `src/` (`scripts/cpv_strip_dev.py --restore` for a source extracted under the retired canon). |
+| `RC-BIN-WITHOUT-SRC` — compiled binaries ship in `bin/` and no compile source is tracked (MAJOR, publish-blocking, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-BIN-WITHOUT-SRC" — commit the source under `src/` (`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py --restore` for a source extracted under the retired canon). |
 | `RC-SRC-OUTSIDE-SRC` — binaries ship in `bin/`, source is tracked but none of it under `src/` (WARNING, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-SRC-OUTSIDE-SRC" — move the source under `src/`. |
 | `RC-BUILD-OUTPUT-SHIPS-SOURCE` — build output committed outside the top-level `bin/` beside its source (MAJOR, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-BUILD-OUTPUT-SHIPS-SOURCE" — build into `bin/`, untrack and gitignore the build directory. |
-| `RC-EXTRACT-COMPILE-SOURCE` — a `cpv.strip.extract[]` record points at compile source (MAJOR, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-EXTRACT-COMPILE-SOURCE" — `scripts/cpv_strip_dev.py --restore`, commit the source under `src/`, drop the record. |
+| `RC-EXTRACT-COMPILE-SOURCE` — a `cpv.strip.extract[]` record points at compile source (MAJOR, TRDD-NFKQ65E1) | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-EXTRACT-COMPILE-SOURCE" — `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py --restore`, commit the source under `src/`, drop the record. |
 | `RC-MIXED-COMPILED` — script-primary plugin (profile `standard`) also ships a compiled component (INFO, non-blocking, issue #175) **[NEW v3.13.0]** | [ship-binary-only-fixes.md](ship-binary-only-fixes.md) "RC-MIXED-COMPILED" — informational, no action; the compiled build is already covered by the src/ canon checks + the publish.py G2e gate. The old `RC-SHIP-BINARY-ONLY` family and `cpv.canon` are retired (see ship-binary-only-fixes.md). |
 | `RC-TEST-COVERAGE` — N of M testable components have no discoverable test (WARNING, non-blocking, issue #155) **[NEW v5.1.1]** | plugin-structure-fixes §19 — **do NOT "fix" this by writing a stub test per named file.** It is an advisory about DISCOVERABILITY, and the honest resolutions are: (a) the component genuinely lacks a test → write a real one; (b) it IS tested through a dispatcher → name the module in the test (a docstring/import mention is enough, and a test that names its subject is better anyway); (c) it is not meant to be unit-tested (a bench harness, a one-shot generator) → leave it listed. NEVER blocks a publish. |
 | `'userConfig.<key>.options' …(plugin fails to load)` (MAJOR ×8 rules) / `requires Claude Code v2.1.271+` (WARNING) | plugin-structure-fixes §20 |
@@ -464,7 +464,7 @@ Added in v2.36+ (TRDD-26446eed). Runs ONLY under `/cpv-semantic-validation` (Opu
 
 Primary reference: [`skills/cpv-semantic-validation-skill/references/channel-source-security.md`](../../cpv-semantic-validation-skill/references/channel-source-security.md)
 
-Deterministic prefilter: `scripts/cpv_channel_source_predicate.py` (`classify_channel_source(plugin_root)`) — the agent runs it first to bound LLM reading. When the prefilter returns `in_scope=False` the pillar is skipped entirely.
+Deterministic prefilter: `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_channel_source_predicate.py` (`classify_channel_source(plugin_root)`) — the agent runs it first to bound LLM reading. When the prefilter returns `in_scope=False` the pillar is skipped entirely.
 
 | Error topic | Severity | Fix guide |
 |---|---|---|
@@ -480,7 +480,7 @@ Fix shape (all rules): add an early-return that compares the transport-specific 
 ## 20. validate_marketplace cross-validation rules
 
 Added in v2.81.0 (TRDD-c0ee9543, Phase A + Phase B). The validator
-`scripts/validate_marketplace.py` now cross-references every plugin
+`${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py` now cross-references every plugin
 entry against its upstream `plugin.json` (Phase B) and enforces a
 strict field allowlist (Phase A). All RC-MKPL-* codes are documented
 in [marketplace-error-index.md §1.1](marketplace-error-index.md#11-rc-mkpl-upstream-cross-validation-codes-v2810);

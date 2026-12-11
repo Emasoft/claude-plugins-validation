@@ -71,7 +71,7 @@ pre-v2.104.0 behaviour.
 ## SQLite schema
 
 A single table with a composite quadruple-key for invalidation safety
-(mirrors `_SCHEMA_SQL` in `scripts/cpv_scan_cache.py`):
+(mirrors `_SCHEMA_SQL` in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_scan_cache.py`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS scan_cache (
@@ -206,7 +206,7 @@ installed.
 
 ## Introspection helpers
 
-`scripts/cpv_scan_cache.py` exposes three top-level functions for
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_scan_cache.py` exposes three top-level functions for
 introspection and maintenance (it is a library module, not a standalone
 CLI — there is no `cpv-scan-cache` console command):
 
@@ -331,9 +331,9 @@ miss), so wall time tracks the diff size rather than the repo size.
   rewrite that the cache layers on top of; cache hits skip the
   ProcessPool fan-out entirely, so the two optimisations compose
   multiplicatively, not additively.
-- `scripts/cpv_skillaudit_native.py` — the scanner whose findings the
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_skillaudit_native.py` — the scanner whose findings the
   cache stores (`scan_content`, `__version__`).
 - `scripts/rules/skillaudit_patterns.json` — the catalog whose sha256 is
   part of the cache key.
-- `gen_ci_yml` in `scripts/generate_plugin_repo.py` — emits the
+- `gen_ci_yml` in `${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py` — emits the
   `actions/cache@v4` block for every scaffolded plugin.

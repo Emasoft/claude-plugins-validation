@@ -35,7 +35,7 @@ so individual launcher leaves do not need to set it again.
 
 Every menu in CPV is rendered by the `claude-menu-system` plugin's
 `Stop` / `SubagentStop` / `StopFailure` hook (`menu_emit.py`). The
-orchestrator queues a spec via `scripts/print_menu.py` and ENDS its
+orchestrator queues a spec via `${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py` and ENDS its
 turn. The hook then prints the rendered menu via the hook JSON
 `systemMessage` field — so the menu is shown to the user but NEVER
 enters the agent's transcript or prompt cache. Zero token cost
@@ -994,8 +994,8 @@ fans N parallel subagent dispatches out of ONE main-session message
 Inputs are universal: a single plugin path / URL, marketplace path /
 URL, comma-separated list, `@/path/to/list.txt`, single skill folder,
 skill pack, OR mixed marketplace.json entries. Resolved by
-`scripts/cpv_marketplace_input.py`; planned + status-tabled by
-`scripts/cpv_batch_orchestrator.py`.
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py`; planned + status-tabled by
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py`.
 
 Fixed key→action map (slug `validate-batch`):
 

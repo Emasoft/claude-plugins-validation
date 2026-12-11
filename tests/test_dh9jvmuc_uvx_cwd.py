@@ -316,7 +316,7 @@ _UVX_VALUE_OPTS = frozenset(
 _CPV_DISTRIBUTIONS = frozenset({"claude-plugins-validation", "complete-plugin-validation"})
 # `python -c` / `python -m` put the working folder on sys.path, so a planted module there runs.
 _INLINE_PY = re.compile(r"(?:uv run|uvx)\b[^`|;&]*?\bpython[0-9.]*\s+(?:-\w*\s+)*-[cm]\b")
-_DOC_AREAS = ("agents", "commands", "skills")
+_DOC_AREAS = ("agents", "commands", "references", "skills")
 # Scripts CPV writes into the user's own repository: generate_plugin_repo.py (its file list),
 # standardize_plugin.STANDARD_FILES, generate_marketplace_repo.py and the
 # setup_marketplace_automation templates. A relative path to one of these runs the user's
@@ -562,3 +562,61 @@ def test_validate_plugin_recommendations_name_the_cpv_source() -> None:
     joined = re.sub(r"\"\s*\n\s*(?:f|r|rf|fr)?\"", "", source)
     bad = [hit for _n, line in _logical_lines(joined) for hit in _uvx_cpv_without_source(line)]
     assert not bad, "uvx cpv-* without --from in validate_plugin.py:\n" + "\n".join(bad)
+
+
+# ---------------------------------------------------------------------------
+# Docs: every mention of a CPV script is rooted at the plugin, never a bare scripts/<name>.py
+# ---------------------------------------------------------------------------
+# An agent that follows prose such as "run `scripts/cpv_fix_loop_state.py`" while its working
+# folder is inside an untrusted plugin runs THAT plugin's file of the same name. So agents/,
+# commands/ and skills/ spell every CPV script "${CLAUDE_PLUGIN_ROOT}/scripts/<name>.py", even in
+# a pure citation. publish.py is excluded: CPV does not ship it to targets, so a bare
+# scripts/publish.py is always the target plugin's own file.
+_PROSE_AREAS = ("agents", "commands", "skills")
+# Also the ./ and ../ spellings, which resolve against the working folder just the same.
+_BARE_SCRIPT = re.compile(r"(?<![\w/.${}-])(?:\.{1,2}/)*scripts/(\w+\.py)")
+# Lines that name a file of the TARGET plugin (a file CPV tells the user to create, list or
+# check in their own repository): (path under the repo root, substring of that line).
+_TARGET_FILE_LINES: tuple[tuple[str, str], ...] = (
+    ("skills/cpv-setup-plugin-repo/references/plugin-hooks-and-scripts.md", "Save as `scripts/setup_git_hooks.py`"),
+    ("skills/cpv-setup-plugin-repo/references/plugin-hooks-and-scripts.md", "into scripts/publish.py and scripts/setup_git_hooks.py"),
+    ("skills/cpv-setup-plugin-repo/references/plugin-hooks-and-scripts.md", "uv run python scripts/setup_git_hooks.py"),
+    ("skills/cpv-setup-plugin-repo/references/plugin-repo-templates.md", "uv run python scripts/setup_git_hooks.py"),
+    ("skills/cpv-setup-plugin-repo/references/plugin-workflows.md", "to vendor scripts/validate_plugin.py"),
+    ("skills/cpv-setup-plugin-repo/SKILL.md", "plugins do NOT vendor `scripts/validate_plugin.py`"),
+    ("skills/cpv-fix-validation/references/pipeline-migration.md", "scripts/cpv_network_resilience.py"),
+    ("skills/cpv-fix-validation/references/pipeline-migration.md", "| `scripts/bump_version.py` "),
+    ("skills/cpv-fix-validation/references/pipeline-migration.md", "`scripts/validate_plugin.py` which already invokes"),
+    ("skills/cpv-migrate-marketplace-architecture/references/layout-a-migration.md", "scripts/validate_plugin.py symlinks"),
+    ("skills/cpv-plugin-validation-skill/references/validation-checklist.md", "thin wrapper calling scripts/validate_plugin.py"),
+    ("skills/cpv-plugin-validation-skill/references/validation-procedures.md", "delegates to scripts/validate_plugin.py"),
+)
+
+
+def _bare_cpv_script_mentions(root: Path, names: frozenset[str]) -> list[str]:
+    """Every bare relative scripts/<name>.py naming a CPV script in agents/, commands/, skills/."""
+    allowed: dict[str, list[str]] = {}
+    for rel, substring in _TARGET_FILE_LINES:
+        allowed.setdefault(rel, []).append(substring)
+    out: list[str] = []
+    for area in _PROSE_AREAS:
+        for doc in sorted((root / area).rglob("*.md")):
+            rel = doc.relative_to(root).as_posix()
+            for number, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+                hits = [m.group(1) for m in _BARE_SCRIPT.finditer(line) if m.group(1) in names]
+                # An allowlisted line excuses only the script its entry names, so a second,
+                # different bare mention added to the same line still fails.
+                excused = [s for s in allowed.get(rel, ()) if s in line]
+                left = [name for name in hits if not any(f"scripts/{name}" in s for s in excused)]
+                out.extend(f"{rel}:{number}: scripts/{name}" for name in left)
+    return out
+
+
+def test_prose_names_cpv_scripts_by_plugin_root() -> None:
+    names = _cpv_script_names() - {"publish.py"}
+    assert "cpv_fix_loop_state.py" in names
+    left = _bare_cpv_script_mentions(REPO_ROOT, names)
+    assert not left, "bare scripts/<name>.py (use ${CLAUDE_PLUGIN_ROOT}/scripts/<name>.py):\n" + "\n".join(left)
+    # Each allowlist entry still matches a line, so a stale entry cannot hide a future mention.
+    for rel, substring in _TARGET_FILE_LINES:
+        assert substring in (REPO_ROOT / rel).read_text(encoding="utf-8"), (rel, substring)

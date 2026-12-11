@@ -388,7 +388,9 @@ def test_windows_bare_name_spawn_does_not_search_the_cwd(tmp_path: Path, monkeyp
 
 def _run_entry(argv: list[str], home: Path, entry: str, cwd: Path, timeout: int = 600) -> str:
     env = {k: v for k, v in os.environ.items() if k not in ("PATH", "CLAUDE_CONFIG_DIR")}
-    env.update({"HOME": str(home), "PATH": entry, "PYTHONDONTWRITEBYTECODE": "1"})
+    # GIT_TERMINAL_PROMPT=0: a git the child starts (a clone, a fetch) must fail at once instead of waiting on a
+    # credential prompt that no one in a test run can answer.
+    env.update({"HOME": str(home), "PATH": entry, "PYTHONDONTWRITEBYTECODE": "1", "GIT_TERMINAL_PROMPT": "0"})
     proc = subprocess.run(
         [sys.executable, *argv], cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False
     )

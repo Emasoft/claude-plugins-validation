@@ -78,7 +78,7 @@ Ask the user — do NOT choose for them — with `AskUserQuestion`:
 5. Apply branch-rules: `cpv-setup-branch-rules <owner>/<plugin-name>`.
 6. After all plugins have GitHub repos, rewrite `marketplace.json`: replace each `"source": "./plugins/<name>"` entry with `{"source": "github", "repo": "<owner>/<plugin-name>"}`. Keep `version`, `description`, `author`, `category`, `license`, `keywords`, `homepage`.
 7. Turn the marketplace folder into a Layout A hub repo: `git init` at the marketplace root, install Layout-A templates from `generate_marketplace_repo.py --layout A`, commit, `gh repo create <owner>/<marketplace-repo> --public --source . --push`.
-8. Wire per-plugin auto-notify: for each plugin, install `notify-marketplace.yml` targeting the marketplace repo AND set `MARKETPLACE_PAT` via `scripts/set_marketplace_pat.py <owner>/<plugin> <owner>/<marketplace>`. This is the setup the `cpv-setup-marketplace-auto-notification` skill automates — load it for this phase.
+8. Wire per-plugin auto-notify: for each plugin, install `notify-marketplace.yml` targeting the marketplace repo AND set `MARKETPLACE_PAT` via `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py <owner>/<plugin> <owner>/<marketplace>`. This is the setup the `cpv-setup-marketplace-auto-notification` skill automates — load it for this phase.
 9. Apply marketplace branch-rules: `cpv-setup-branch-rules <owner>/<marketplace-repo>`.
 
 **Outcome**: N+1 GitHub repos (N plugins + 1 hub marketplace). Each plugin has independent versioning; the marketplace repo's `marketplace.json` is auto-updated via GitHub Actions dispatch whenever any plugin pushes.
@@ -123,7 +123,7 @@ Ask the user — do NOT choose for them — with `AskUserQuestion`:
 4. Add the plugin entry to its `marketplace.json` (or `.claude-plugin/marketplace.json` for Layout B) with full metadata gathered from the user via `AskUserQuestion`: `name`, `source={github, repo=<owner>/<plugin-name>}`, `version`, `description`, `category`, `author`, `license`, `keywords`, `homepage`.
 5. Validate: `validate_marketplace.py --strict /tmp/target-market`. If clean, commit.
 6. If user has write access: push directly. Otherwise: `gh pr create --title "Add <plugin-name>" --body "..."` and tell the user a PR has been opened.
-7. Configure per-plugin auto-notify on THIS plugin repo targeting the target marketplace: `scripts/set_marketplace_pat.py <owner>/<plugin-name> <target-owner>/<target-marketplace>`. Requires the target maintainer to have already set up `plugin-updated` repository_dispatch receiver on their end.
+7. Configure per-plugin auto-notify on THIS plugin repo targeting the target marketplace: `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py <owner>/<plugin-name> <target-owner>/<target-marketplace>`. Requires the target maintainer to have already set up `plugin-updated` repository_dispatch receiver on their end.
 
 **Outcome**: plugin is on GitHub, registered in a public community marketplace. The user's original local marketplace is untouched.
 

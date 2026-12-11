@@ -197,7 +197,7 @@ Pre-commit validations passed
 
 **Error output**:
 ```
-scripts/validate_marketplace.py:123:5: F841 Local variable 'total_issues' is assigned to but never used
+${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py:123:5: F841 Local variable 'total_issues' is assigned to but never used
 ```
 
 **WORKING SOLUTION** (Verified):

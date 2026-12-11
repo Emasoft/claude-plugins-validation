@@ -61,12 +61,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Final
 
 from cpv_pipeline_profile import _load_manifest
+from cpv_validation_common import _git_run
 
 __all__ = [
     "ATTEST_REQUIRED_FIELDS",
@@ -274,18 +274,15 @@ def verify_attestations(plugin_root: Path) -> list[tuple[str, str]]:
 
 
 def _git(plugin_root: Path, *args: str) -> str:
-    try:
-        res = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", *args],
-            cwd=plugin_root,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # WHY the hardened helper (G-HD4-ATT, lane-534, TRDD-HD4ANIV5): this used to start a bare "git" looked up on
+    # the caller PATH with cwd = the plugin, so a `git` planted first on PATH (or in a plugin bin/ Claude Code put
+    # there) ran, an inherited GIT_DIR / GIT_INDEX_FILE made it read another repository, and the plugin own
+    # .git/config could name programs git starts. `_git_run` picks git from fixed install locations outside the
+    # tree, drops every GIT_* variable and turns fsmonitor, the pager, transports and signature programs off.
+    res = _git_run(str(plugin_root), *args, timeout=30)
+    if res is None or res.returncode != 0:
         return ""
-    return res.stdout.strip() if res.returncode == 0 else ""
+    return res.stdout.decode("utf-8", "surrogateescape").strip()
 
 
 def emit_attestations(plugin_root: Path) -> list[dict[str, Any]]:

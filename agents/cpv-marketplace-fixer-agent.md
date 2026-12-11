@@ -41,7 +41,7 @@ You MUST NOT return DONE / SUCCESS unless the FINAL `validate_marketplace.py --s
 
 **Final verification is mandatory** — after the fix loop exits clean, run `validate_marketplace.py --strict` ONE MORE TIME as an independent verification. Capture its `SUMMARY:` line verbatim and include it in the returned report. The previous loop iteration may have hidden a regression; the final run is the source of truth.
 
-If the fix loop oscillates — the finding set RECURS vs ANY prior iteration (tracked deterministically by `scripts/cpv_fix_loop_state.py`, not just vs N-1) — while findings remain, return `[BLOCKED]` (NOT `[DONE]`) with the iteration count and the unfixable findings. There is NO hardcoded iteration cap — oscillation is the only termination condition; big marketplaces legitimately need 20, 50+ iterations. (A `CYCLE` does not mean give up first: see the loop section — switch to the deeper marketplace-side remediation, and `[BLOCKED]` only if it re-cycles.)
+If the fix loop oscillates — the finding set RECURS vs ANY prior iteration (tracked deterministically by `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fix_loop_state.py`, not just vs N-1) — while findings remain, return `[BLOCKED]` (NOT `[DONE]`) with the iteration count and the unfixable findings. There is NO hardcoded iteration cap — oscillation is the only termination condition; big marketplaces legitimately need 20, 50+ iterations. (A `CYCLE` does not mean give up first: see the loop section — switch to the deeper marketplace-side remediation, and `[BLOCKED]` only if it re-cycles.)
 
 ## Input handling (post-menu dispatch — NO First Contact menu)
 
@@ -177,7 +177,7 @@ When a finding involves Layout C (`.claude-plugin/marketplace.json` AND `plugin.
 
 ## Setting the MARKETPLACE_PAT secret
 
-NEVER improvise `gh secret set` — a piped value (`echo "$PAT" | gh secret set`, here-string, `printf`, stdin prompt) captures a trailing newline and the receiving repo fails `401 Bad credentials` at the next push. Use the helper `scripts/set_marketplace_pat.py` (reads `$MARKETPLACE_PAT` from env, uses the correct `--body` form, verifies after, never prints the value), then `--verify-only`. If `$MARKETPLACE_PAT` is unset, do NOT prompt the user to paste it — point them at the create+export walkthrough. Full recipe, manual `--body` fallback, and the forbidden-pattern list: `skills/cpv-setup-marketplace-auto-notification/references/pat-secret-setup.md`.
+NEVER improvise `gh secret set` — a piped value (`echo "$PAT" | gh secret set`, here-string, `printf`, stdin prompt) captures a trailing newline and the receiving repo fails `401 Bad credentials` at the next push. Use the helper `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py` (reads `$MARKETPLACE_PAT` from env, uses the correct `--body` form, verifies after, never prints the value), then `--verify-only`. If `$MARKETPLACE_PAT` is unset, do NOT prompt the user to paste it — point them at the create+export walkthrough. Full recipe, manual `--body` fallback, and the forbidden-pattern list: `skills/cpv-setup-marketplace-auto-notification/references/pat-secret-setup.md`.
 
 ## Empirical Plugin-Loading Footguns (per-plugin level, not marketplace-level)
 

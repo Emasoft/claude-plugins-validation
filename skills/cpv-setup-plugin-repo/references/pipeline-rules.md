@@ -25,7 +25,7 @@
 - [ ] Pre-push hook installed and enforcing --strict
 - [ ] All findings above WARNING fixed before push
 - [ ] CPV scripts invoked with `uvx --python '>=3.12' --with pyyaml --with pathspec python`
-- [ ] GitHub secrets set via `scripts/set_marketplace_pat.py` (never pipe to `gh secret set`, never pass via `--body`)
+- [ ] GitHub secrets set via `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py` (never pipe to `gh secret set`, never pass via `--body`)
 - [ ] Plugin scripts are all Python (no ad-hoc shell)
 - [ ] README has install/update/uninstall sections
 - [ ] Dry-run passes before the first real publish

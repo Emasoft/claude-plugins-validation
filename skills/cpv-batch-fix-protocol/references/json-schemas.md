@@ -157,8 +157,8 @@ follow-up `/cpv-batch-fix` run.
 When changing any of the three schemas, bump `schema_version` and
 update both:
 
-- `scripts/cpv_batch_planner.py:SCHEMA_VERSION`
-- `scripts/cpv_batch_aggregator.py:SCHEMA_VERSION`
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py:SCHEMA_VERSION`
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_aggregator.py:SCHEMA_VERSION`
 
 Plus the tests in:
 

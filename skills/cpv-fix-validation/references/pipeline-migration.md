@@ -67,7 +67,7 @@ uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT
 If a specific file SHOULD legitimately diverge from the standard (rare —
 usually for a plugin with bespoke release infrastructure), document the
 divergence in `CHANGELOG.md` and explicitly opt out by editing
-`scripts/standardize_plugin.py::_FORCE_TEMPLATE_FILES` in your fork. CPV
+`${CLAUDE_PLUGIN_ROOT}/scripts/standardize_plugin.py::_FORCE_TEMPLATE_FILES` in your fork. CPV
 itself is auto-skipped (the templates ARE its own files).
 
 How the cpv-plugin-fixer-agent auto-migrates a legacy plugin's CI/CD + release
@@ -157,7 +157,7 @@ with `file:line` for every stale reference in:
 
 - `.github/workflows/*.{yml,yaml}` — CI / release / notify-marketplace workflows
 - `.git/hooks/*` — locally-installed pre-push / pre-commit / post-merge hooks
-- `scripts/setup_plugin_pipeline.py` — the PRE_PUSH_HOOK template literal
+- `${CLAUDE_PLUGIN_ROOT}/scripts/setup_plugin_pipeline.py` — the PRE_PUSH_HOOK template literal
 - `skills/cpv-plugin-validation-skill/references/*` — reference hooks copied into new plugins
 
 ### Fix recipe (§1 )
@@ -491,7 +491,7 @@ refuse and ask for manual intervention.
 already matches `chore: bump version to <new_ver>` AND the tree is
 clean. Skip the tag when it already exists locally. The push always runs.
 
-Reference implementation: `scripts/generate_plugin_repo.py:gen_publish_py`
+Reference implementation: `${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py:gen_publish_py`
 (canonical) and `scripts/publish.py` (CPV's own — same helpers).
 
 ### Verify (§4 )
