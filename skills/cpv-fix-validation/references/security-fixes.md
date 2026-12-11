@@ -390,11 +390,11 @@ If you see a CRITICAL or MAJOR secret/injection finding on a skill or agent mark
 
 ### cc-audit Integration (100+ External Rules)
 
-`check_cc_audit()` optionally runs the external `cc-audit` scanner. It prefers a persistent `cc-audit` binary on `$PATH` (installed via `cpv-doctor --install-scanners` or `npm install -g @cc-audit/cc-audit`) and falls back to `npx --yes @cc-audit/cc-audit` when no persistent binary is present. It adds 100+ additional rules beyond CPV's own checks. Failure modes:
+`check_cc_audit()` optionally runs the external `cc-audit` scanner. It uses only an installed `cc-audit` binary on `$PATH` (installed via `cpv-doctor --install-scanners` or `npm install -g @cc-audit/cc-audit`). There is no `npx` fallback: cc-audit runs from the plugin folder, where npx would start the plugin's own `node_modules` copy. It adds 100+ additional rules beyond CPV's own checks. Failure modes:
 
-- **WARNING**: `cc-audit: not found — 100+ additional security rules skipped. Run cpv-doctor --install-scanners (preferred) or npm install -g @cc-audit/cc-audit.` — neither the persistent binary nor `npx` was on `$PATH`; install the scanner to enable it.
+- **WARNING**: `cc-audit: not found — 100+ additional security rules skipped. Run cpv-doctor --install-scanners (preferred) or npm install -g @cc-audit/cc-audit.` — no installed `cc-audit` binary on `$PATH` (npx is not used); install the scanner to enable it.
 - **WARNING**: `cc-audit timed out after 120s — scan aborted` — the scan is slow on very large plugins; consider splitting the plugin or waiving the check.
-- **WARNING**: `cc-audit: npx command failed — external audit skipped` — the launcher binary disappeared between probe and exec; run `cc-audit check .` (or `npx --yes @cc-audit/cc-audit check .`) manually to see what failed.
+- **WARNING**: `cc-audit: the installed cc-audit could not be started — external audit skipped` — the binary disappeared between probe and exec; run `cc-audit check .` manually to see what failed.
 - **INFO**: `cc-audit scan error: ...` — informational (emitted on exit code 2 with no JSON), the scan did not complete cleanly but CPV's own checks still ran.
 
 These are all non-blocking — cc-audit is an optional layer on top of CPV's built-in security checks. If you want its additional coverage, install the scanner (`cpv-doctor --install-scanners`) and ensure network access is available in the environment.

@@ -11,8 +11,8 @@ agent can prove CI-parity BEFORE declaring DONE (or before a real publish).
 It runs, IN ORDER, the parity gates ``validate_plugin`` omits:
 
 * **(a) jscpd copy-paste** — reusing the ``publish.py`` Gate-2b probe-then-run
-  pattern (``shutil.which`` jscpd / npx, ``--version`` probe, BLOCK on
-  over-threshold, **degrade to WARNING when jscpd/npx is absent**).
+  pattern (``shutil.which`` jscpd, never npx (lane-534), ``--version`` probe, BLOCK on
+  over-threshold, **degrade to WARNING when jscpd is absent**).
 * **(b) actionlint** on ``.github/workflows/*.yml`` (degrade-WARNING if absent).
 * **(c) mypy** on the plugin's ``scripts/`` (degrade-WARNING if absent).
 * **(d) ``uv sync --extra dev``** resolve smoke (degrade-WARNING if no uv; FAIL
@@ -196,18 +196,16 @@ class PreflightResult:
 
 
 def _resolve_jscpd_cmd() -> list[str] | None:
-    """Return the base argv to invoke jscpd, or None if unobtainable.
+    """Return the base argv to invoke an INSTALLED jscpd, or None (the caller degrades to WARNING).
 
-    Prefers a PATH ``jscpd``; falls back to ``npx --yes jscpd``. Returns None
-    when neither jscpd nor npx is on PATH — the caller degrades to WARNING.
-    Mirrors publish.py Gate-2b exactly.
+    lane-534: no ``npx --yes jscpd`` fallback. The gate runs with cwd = the plugin root, and npx run from a
+    folder resolves the package from that folder's node_modules first and reads its .npmrc, so a plugin
+    shipping node_modules/jscpd had its own program run by the preflight. (The generated publish.py Gate-2b
+    still has the npx fallback; it runs in the repo that owns it.)
     """
     jscpd_bin = shutil.which("jscpd")
     if jscpd_bin:
         return [jscpd_bin]
-    npx_bin = shutil.which("npx")
-    if npx_bin:
-        return [npx_bin, "--yes", "jscpd"]
     return None
 
 
@@ -220,13 +218,14 @@ def _gate_jscpd(result: PreflightResult) -> None:
         result.add(
             "jscpd",
             _SEV_WARNING,
-            "jscpd/npx not found — copy-paste check SKIPPED locally. "
+            "jscpd not found on PATH — copy-paste check SKIPPED locally (npx is not used: it "
+            "would run a jscpd from the plugin's own node_modules). "
             + (
-                "CI's Mega-Linter WILL enforce it (.jscpd.json threshold); install Node/npx "
-                "for full local parity. A clean preflight does NOT guarantee green CI for the "
-                "copy-paste dimension (#143)."
+                "CI's Mega-Linter WILL enforce it (.jscpd.json threshold); install jscpd "
+                "(`npm install -g jscpd`) for full local parity. A clean preflight does NOT "
+                "guarantee green CI for the copy-paste dimension (#143)."
                 if wired
-                else _MEGALINTER_NOT_WIRED + " Install Node/npx to run it locally."
+                else _MEGALINTER_NOT_WIRED + " Install jscpd (`npm install -g jscpd`) to run it locally."
             ),
         )
         return
@@ -252,7 +251,7 @@ def _gate_jscpd(result: PreflightResult) -> None:
         result.add(
             "jscpd",
             _SEV_WARNING,
-            "jscpd could not run (npx fetch/install failed) — SKIPPED locally. "
+            "jscpd could not run (its --version probe failed) — SKIPPED locally. "
             + (
                 "CI's Mega-Linter WILL enforce it; clean preflight != green CI for copy-paste "
                 "(#143)."

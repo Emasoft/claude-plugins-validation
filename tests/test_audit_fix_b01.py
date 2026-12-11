@@ -425,11 +425,11 @@ class TestRc87Phase4Intact:
 # #135 — cc-audit step log gate must honour the persistent binary
 # ---------------------------------------------------------------------------
 class TestCcAuditLauncherGate:
-    """check_cc_audit's launcher gate honours the persistent binary OR npx.
+    """check_cc_audit's launcher gate: the persistent binary only (lane-534: never npx).
 
     _task_cc_audit's step-log gate is a nested closure that cannot be imported
     in isolation, but it shares check_cc_audit's launcher resolution verbatim
-    (`shutil.which("cc-audit")` preferred, `shutil.which("npx")` fallback).
+    (`shutil.which("cc-audit")` only; npx alone is not a launcher).
     These tests exercise that REAL public resolution — patching the live
     ``shutil.which`` that validate_security calls — instead of re-deriving the
     gate expression in the test (a self-comparison proves nothing).
@@ -481,6 +481,21 @@ class TestCcAuditLauncherGate:
         rep = vs.ValidationReport()
         rc = vs.check_cc_audit(tmp_path, rep)
         assert rc == 0
+        assert [r for r in rep.results if r.level == "WARNING" and "cc-audit: not found" in r.message], [
+            r.message for r in rep.results
+        ]
+
+    def test_npx_alone_is_not_a_launcher(self, monkeypatch, tmp_path):
+        """lane-534: with npx present but no `cc-audit` binary, nothing is spawned and the
+        not-found WARNING is emitted. The old npx fallback ran from the plugin root, where npx
+        resolves the plugin's own node_modules/@cc-audit/cc-audit first.
+        """
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/local/bin/npx" if name == "npx" else None)
+        spawned: list[list[str]] = []
+        monkeypatch.setattr(vs.subprocess, "run", lambda cmd, *a, **kw: spawned.append(list(cmd)))
+        rep = vs.ValidationReport()
+        assert vs.check_cc_audit(tmp_path, rep) == 0
+        assert spawned == []
         assert [r for r in rep.results if r.level == "WARNING" and "cc-audit: not found" in r.message], [
             r.message for r in rep.results
         ]

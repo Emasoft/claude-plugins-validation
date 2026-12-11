@@ -21,7 +21,7 @@ Security Checks Implemented:
 13. Hook Abuse Detection (PreToolUse denying all, PostToolUse sending externally)
 14. MCP Server Abuse Detection (non-localhost servers flagged as warning)
 15. Sandbox Escape Detection (--no-verify, git config modification, hook bypass)
-16. cc-audit External Scanner (100+ rules via npx, optional)
+16. cc-audit External Scanner (100+ rules via the installed cc-audit binary — never npx, optional)
 17. Tirith External Scanner (terminal-security rules: homograph URLs, ANSI/bidi/zero-width
     injection, pipe-to-shell, hidden Unicode, config poisoning — runs scan-only, no hooks)
 """
@@ -7304,34 +7304,34 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
 
 
 def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
-    """Run cc-audit external scanner if available (optional, non-blocking).
+    """Run the installed cc-audit external scanner if available (optional, non-blocking).
 
-    v2.48 — prefer the persistent ``cc-audit`` binary on PATH (installed via
-    ``npm install -g @cc-audit/cc-audit`` by ``cpv-doctor --install-scanners``)
-    so we skip the ~5-15s ``npx --yes`` resolve cost on every scan. Fall back
-    to ``npx --yes @cc-audit/cc-audit`` when no persistent binary is present.
+    Only the persistent ``cc-audit`` binary on PATH is used (installed via
+    ``npm install -g @cc-audit/cc-audit`` by ``cpv-doctor --install-scanners``).
+    Without it the scan is reported as not found (a visible WARNING), never run
+    some other way.
 
     Output is saved to a temp JSON file to avoid context bloat, then parsed.
-    Returns the number of issues found. Returns 0 if neither path is available.
+    Returns the number of issues found. Returns 0 if cc-audit is not installed.
     """
-    # Resolve the launch prefix: persistent binary (faster) > npx (slower).
+    # lane-534: no `npx --yes @cc-audit/cc-audit` fallback. cc-audit must run with cwd = the plugin root
+    # (issue #67: it finds nothing when given an absolute target), and npx run from a folder resolves the
+    # package from that folder's node_modules first and reads its .npmrc, so a plugin shipping
+    # node_modules/@cc-audit/cc-audit had its own program run by the scan. A launch from a cwd outside the
+    # plugin would lose the relative target, so the fallback is removed, not moved.
     persistent = safe_which("cc-audit")
     # TRDD-N4GLZXZ6 (#270): the segment filters below route through the judge,
     # the same predicate PathJudge.exempt/is_fp_corpus give the other scanner
     # chains, so a later change to that ladder cannot miss this chain.
     judge = make_path_judge(plugin_path)
-    npx_path = safe_which("npx")
-    if persistent:
-        launcher: list[str] = ["cc-audit"]
-    elif npx_path:
-        launcher = ["npx", "--yes", "@cc-audit/cc-audit"]
-    else:
+    if not persistent:
         report.warning(
             "cc-audit: not found — 100+ additional security rules skipped. "
             "Run `cpv-doctor --install-scanners` (preferred) or "
             "`npm install -g @cc-audit/cc-audit`."
         )
         return 0
+    launcher: list[str] = ["cc-audit"]
 
     issues_found = 0
     # Write output to temp file — never floods context
@@ -7342,8 +7342,8 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     # `finally` (which references both) can never hit a NameError. The
     # `init` subprocess that may CREATE the temp/config files lives INSIDE
     # the try — if it raises (e.g. a transient OSError; FileNotFoundError
-    # can't occur, `shutil.which`/npx-launch already resolved the
-    # launcher), the `finally` still unlinks the temp file. (audit w4)
+    # can't occur, `safe_which` already resolved the cc-audit binary), the
+    # `finally` still unlinks the temp file. (audit w4)
     config_file = plugin_path / ".cc-audit.yaml"
     created_config = False
 
@@ -7608,7 +7608,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     except subprocess.TimeoutExpired:
         report.warning("cc-audit timed out after 120s — scan aborted")
     except FileNotFoundError:
-        report.warning("cc-audit: npx command failed — external audit skipped")
+        report.warning("cc-audit: the installed cc-audit could not be started — external audit skipped")
     finally:
         # Clean up temp file and auto-generated config
         try:
@@ -7699,7 +7699,9 @@ def _resolve_tirith_runner() -> tuple[list[str], str] | None:
         if not safe_which(probe):
             continue
         try:
-            subprocess.run(install_cmd, capture_output=True, text=True, timeout=300, check=False)
+            # lane-534: an installer (brew/npm/cargo) never inherits a working folder inside the scanned tree
+            # (CPV may be started from inside the plugin); it runs from the home folder.
+            subprocess.run(install_cmd, capture_output=True, text=True, timeout=300, check=False, cwd=str(Path.home()))
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             continue
         # After install, re-probe PATH (npm/cargo write to ~/.npm/bin or
@@ -7748,6 +7750,9 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
     # unverifiable, so we do not run the scan at all. Fail-safe: a probe that
     # cannot run is a WARNING ("cannot check is never clean"), never a pass and
     # never a suppression of the scanner-unavailable advisory above.
+    # lane-534: `nix run` (probe and scan) must not inherit a working folder inside the scanned tree (CPV may be
+    # started from inside the plugin), so it runs from the home folder.
+    run_cwd = str(Path.home()) if mode == "nix" else None
     if mode == "docker":
         # Drop -i: a version probe needs no stdin (a tty-less one-shot run).
         probe_cmd = ["docker", "run", "--rm", TIRITH_IMAGE, "--version"]
@@ -7755,7 +7760,9 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         probe_cmd = prefix + ["--version"]
     try:
         # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; probe_cmd is fixed literals (`docker run ... --version`) or prefix + ["--version"] from _resolve_tirith_runner()
-        probe = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=_TIRITH_PROBE_TIMEOUT, check=False)
+        probe = subprocess.run(
+            probe_cmd, capture_output=True, text=True, timeout=_TIRITH_PROBE_TIMEOUT, check=False, cwd=run_cwd
+        )
         probe_output = (probe.stdout or "") + "\n" + (probe.stderr or "")
         if _TIRITH_VERSION_RE.search(probe_output):
             # Identity plausible — proceed to the scan exactly as before.
@@ -7783,8 +7790,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         return 0
 
     # Build the scan command. Docker mode bind-mounts the plugin path to /scan
-    # inside the container — same convention as the cc-audit integration uses
-    # for npx temp paths.
+    # inside the container.
     if mode == "docker":
         # Insert the bind-mount BEFORE the image name (-v image is wrong).
         # prefix is ["docker", "run", "--rm", "-i", TIRITH_IMAGE]
@@ -7796,11 +7802,14 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
             "--ci",
         ]
     else:
-        cmd = prefix + ["scan", str(plugin_path), "--format", "json", "--ci"]
+        # lane-534: nix mode runs from the home folder (run_cwd, set before the identity probe), so its
+        # target must be absolute.
+        target = os.path.abspath(plugin_path) if mode == "nix" else str(plugin_path)
+        cmd = prefix + ["scan", target, "--format", "json", "--ci"]
 
     try:
         # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is `docker` or the `prefix` literal from _resolve_tirith_runner(), plugin_path is a data argument only
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False, cwd=run_cwd)
     except subprocess.TimeoutExpired:
         report.warning(f"tirith ({mode}) timed out after 180s — scan aborted")
         return 0
@@ -11174,7 +11183,7 @@ def validate_security(
     AI-specific: prompt injection, data exfiltration, supply chain, credential harvest,
     sandbox escape, hook abuse, MCP abuse, agent impersonation, permission escalation
     Phase 1-4 net-new: ~75 RC-NN rules (unicode, MCP, persistence, exfil, evasion, etc.)
-    External: cc-audit (npx), tirith (PATH/docker/nix), trufflehog, semgrep, Cisco
+    External: cc-audit (installed binary, never npx), tirith (PATH/docker/nix), trufflehog, semgrep, Cisco
 
     Args:
         plugin_path: Path to the plugin directory
@@ -11504,8 +11513,8 @@ def validate_security(
     # knobs for hermetic unit tests — production callers pass True.
 
     # Phase B (v2.76.0) — run cc-audit, tirith, trufflehog, semgrep in
-    # parallel. Each scanner is a long subprocess (npx download +
-    # network-bound npm pull, docker pull, full-tree filesystem scan,
+    # parallel. Each scanner is a long subprocess (cc-audit scan,
+    # docker pull, full-tree filesystem scan,
     # registry config download); even on a 4-core machine running them
     # concurrently shaves ~50–70% off the wall clock when more than
     # one scanner is installed. Each scanner self-times-out (180s for
@@ -11697,32 +11706,24 @@ def validate_security(
         """Run cc-audit into a private report; record one step entry.
 
         Phase D — wraps the actual scanner call with a content-hash
-        cache lookup so a warm run skips the ~5-15s `npx` resolve +
-        ~30s scan against an unchanged tree.
+        cache lookup so a warm run skips the ~30s scan against an
+        unchanged tree.
         """
         local = ValidationReport()
         steps: list[dict[str, Any]] = []
-        # cc-audit can launch via EITHER the persistent `cc-audit` binary
-        # (preferred — installed by `cpv-doctor --install-scanners`) OR an
-        # `npx --yes @cc-audit/cc-audit` fallback — see check_cc_audit's
-        # launcher resolution. The previous gate keyed on `npx` ALONE, so on
-        # a host with the persistent binary but no `npx` the step log
-        # recorded "SKIPPED / 0 findings / npx not on PATH" while
-        # check_cc_audit actually RAN cc-audit via the binary and merged its
-        # findings into the report — a lying step row. Gate on either
-        # launcher and derive RAN vs SKIPPED from what actually happened.
-        # (audit row 135)
+        # cc-audit runs ONLY through the installed `cc-audit` binary — see
+        # check_cc_audit (lane-534: the `npx --yes @cc-audit/cc-audit`
+        # fallback ran from the plugin root, so npx picked the plugin's own
+        # node_modules/@cc-audit/cc-audit). The step row therefore keys on
+        # the binary alone: an npx-only host is SKIPPED, never RAN.
+        # (audit row 135: the row must say what actually happened.)
         cc_persistent = safe_which("cc-audit")
-        cc_npx = safe_which("npx")
-        if cc_persistent or cc_npx:
+        if cc_persistent:
             cc_count = _run_scanner_with_cache(
                 "cc-audit",
                 check_cc_audit,
                 ["check", "-t", "plugin", "--format", "json", "--ci"],
                 local,
-            )
-            launcher_label = (
-                "cc-audit (persistent binary)" if cc_persistent else "npx @cc-audit/cc-audit (auto-fetched)"
             )
             steps.append(
                 {
@@ -11730,7 +11731,7 @@ def validate_security(
                     "name": "External: cc-audit (100+ AI rules)",
                     "status": "RAN",
                     "findings": cc_count,
-                    "files": launcher_label,
+                    "files": "cc-audit (persistent binary)",
                     "details": "",
                 }
             )
@@ -11743,7 +11744,7 @@ def validate_security(
                     "status": "SKIPPED",
                     "findings": 0,
                     "files": "",
-                    "details": "neither `cc-audit` binary nor `npx` on PATH — run `cpv-doctor --install-scanners`",
+                    "details": "`cc-audit` binary not on PATH — run `cpv-doctor --install-scanners` (npx is not used)",
                 }
             )
         return local, steps
@@ -12714,8 +12715,8 @@ Security Checks Performed:
   5. Dangerous file detection (.env, credentials.json)
   6. Script permission check (executable, shebang, world-writable)
   7. Plugin-wide recursive scan of all text files
-  16. cc-audit external scanner (npx remote fetch — always runs unless
-      the package can't be resolved at its source URL)
+  16. cc-audit external scanner (the installed `cc-audit` binary only —
+      never npx, lane-534; reported not found when it is not installed)
   17. tirith external scanner (PATH/docker/nix/auto-install — always runs
       unless every resolution path fails;
       CPV_NO_TIRITH_INSTALL=1 to disable the install fallback)

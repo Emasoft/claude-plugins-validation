@@ -177,7 +177,7 @@ def test_scanner_block_wall_time_is_slowest_not_sum(tmp_path: Path):
     # Force shutil.which to claim every binary IS installed so the
     # scanner block actually invokes our fakes (not the SKIPPED branch).
     def fake_which(name: str) -> str | None:
-        if name in ("npx", "trufflehog", "semgrep"):
+        if name in ("cc-audit", "trufflehog", "semgrep"):  # lane-534: cc-audit never runs through npx
             return f"/usr/bin/{name}"
         return None
 
@@ -261,7 +261,7 @@ def test_scanner_step_log_order_is_declaration_order(tmp_path: Path):
     fake_semgrep = _make_sleeping_scanner("semgrep", 0.05, count=4)  # finishes 1st
 
     def fake_which(name: str) -> str | None:
-        if name in ("npx", "trufflehog", "semgrep"):
+        if name in ("cc-audit", "trufflehog", "semgrep"):  # lane-534: cc-audit never runs through npx
             return f"/usr/bin/{name}"
         return None
 

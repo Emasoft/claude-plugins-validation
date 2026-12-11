@@ -39,7 +39,7 @@ cannot be resolved on PATH or installed from its source URL.
 
 | Scanner | Source repo |
 |---|---|
-| cc-audit | <https://github.com/ryo-ebata/cc-audit> (persistent `cc-audit` → `npx --yes @cc-audit/cc-audit` fallback) |
+| cc-audit | <https://github.com/ryo-ebata/cc-audit> (installed `cc-audit` only; no npx fallback) |
 | tirith | <https://github.com/sheeki03/tirith> (PATH/docker/nix/auto-install) |
 | trufflehog | <https://github.com/trufflesecurity/trufflehog> (`--concurrency=cpu_count` parallel) |
 | semgrep | <https://github.com/semgrep/semgrep> (rule packs `p/security-audit` + `p/secrets`) |
