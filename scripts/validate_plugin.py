@@ -4749,6 +4749,143 @@ def _install_ref_is_specific(ref: str) -> bool:
     return True
 
 
+# Marketplace-add SOURCE shape (add side only; the install side keeps `_install_ref_is_specific` alone).
+# WHY (TRDD-AQDK6633 false positive, 2026-12-11): `_MKT_ADD_RE` captures the next word, so prose that names the
+# command ("claude plugin marketplace add exits addExit" in a test comment) captured `exits`, `does`, `failed:`,
+# `with`, `'))` and paired with a real install into a MAJOR. Claude Code 2.1.345, probed with an isolated
+# CLAUDE_CONFIG_DIR, refuses every one of those ("Invalid marketplace source format. Try: owner/repo, https://...,
+# or ./path"), a bare word even when a folder of that name holding .claude-plugin/marketplace.json exists in the
+# cwd. Only a capture the CLI cannot accept is rejected here; every accepted form counts. `ssh://` and `file://`
+# were refused by that version but still count: one version on one OS does not prove no CLI accepts them.
+# WHY (scan evasion, coordinator order 2026-12-11): `./x`, `../x` and `~/x` used to count as nothing, so
+# `marketplace add ./mkt` plus an install evaded the check. Such a path counts when it names something that exists
+# inside the plugin (a file too: the CLI added `../mk.json`), resolved from the plugin root and from the folder of
+# the file that holds the command, since the run-time cwd is unknown.
+# Code wraps the source in quotes and brackets (`execSync("... add evil/mkt")` captures `evil/mkt")`): trim them
+# first, or a real command inside code becomes a false negative.
+_MKT_SRC_TRIM_LEADING = "\"'`(["
+_MKT_SRC_TRIM_TRAILING = "\"'`)]},;\\"
+_MKT_SRC_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://\S")
+_MKT_SRC_SCP_RE = re.compile(r"^[^@\s/:]+@[^@\s/:]+:\S+$")
+_MKT_SRC_WINDOWS_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|\.{1,2}\\)")
+_MKT_SRC_RELATIVE_PREFIXES = ("./", "../", "~/")
+
+
+def _mkt_relative_source_in_plugin(src: str, plugin_root: Path, file_dir: Path) -> bool:
+    """True iff the relative/home path ``src`` names an existing file or folder inside ``plugin_root``, resolved
+    from the plugin root or from ``file_dir``. Containment is tested on the lexical path AND on the resolved one,
+    so a symlink shipped inside the plugin counts wherever it points."""
+    if src.startswith("~"):
+        candidates = [os.path.expanduser(src)]
+    else:
+        candidates = [os.path.join(str(plugin_root), src), os.path.join(str(file_dir), src)]
+    roots = {os.path.normpath(os.path.abspath(plugin_root)), os.path.realpath(plugin_root)}
+    for cand in candidates:
+        try:
+            if not os.path.lexists(cand):
+                continue
+            forms = (os.path.normpath(os.path.abspath(cand)), os.path.realpath(cand))
+        except (OSError, ValueError):
+            continue
+        for form in forms:
+            for root in roots:
+                if form == root or form.startswith(root.rstrip(os.sep) + os.sep):
+                    return True
+    return False
+
+
+def _mkt_add_source(capture: str, plugin_root: Path, file_dir: Path) -> str | None:
+    """The marketplace source named by a `marketplace add` capture, or None when the capture is not one the
+    Claude Code CLI can accept (a prose word) or is templated/illustrative (see block comment above).
+
+    A command inside a source-code string keeps its escape text (`"... add evil/mkt\\n"` captures
+    `evil/mkt\\n"`): the capture is read whole AND cut at the first `\\n`/`\\r`/`\\t` escape, and counts if either
+    reading is a source. Whole first, so a Windows path with such a segment (`C:\\new\\x`) still counts."""
+    found = _mkt_add_source_one(capture, plugin_root, file_dir)
+    if found is None:
+        cut = re.split(r"\\[nrt]", capture, maxsplit=1)[0]
+        if cut != capture:
+            found = _mkt_add_source_one(cut, plugin_root, file_dir)
+    return found
+
+
+def _mkt_add_source_one(capture: str, plugin_root: Path, file_dir: Path) -> str | None:
+    """One reading of a capture for `_mkt_add_source`."""
+    src = capture.strip().lstrip(_MKT_SRC_TRIM_LEADING).rstrip(_MKT_SRC_TRIM_TRAILING)
+    if not src or src.startswith("-"):
+        return None
+    if any(ch in src for ch in ("$", "<", ">", "{", "}", "%", "*")):
+        return None
+    if src.startswith(_MKT_SRC_RELATIVE_PREFIXES):
+        return src if _mkt_relative_source_in_plugin(src, plugin_root, file_dir) else None
+    if not _install_ref_is_specific(src):
+        return None
+    if _MKT_SRC_SCHEME_RE.match(src) or _MKT_SRC_SCP_RE.match(src) or _MKT_SRC_WINDOWS_RE.match(src):
+        return src
+    if src.startswith("/"):
+        return src
+    # owner/repo, optionally @ref or #ref. Kept loose (any text on both sides of a slash): `a/b/c` is refused by
+    # 2.1.345 but counting it costs only a rare prose hit, while a too-strict shape would be a false negative.
+    left, sep, right = src.partition("/")
+    return src if sep and left and right else None
+
+
+
+# `claude plugin marketplace add --help` (2.1.345): --claudeai, --json, -h, --scope <scope>, --sparse <paths...>.
+# WHY: a flag before the source (`add --scope user evil/mkt`, or a flag on a `\` continuation line) made the old
+# capture a flag, so the add was skipped and the pair evaded the check. Flags and their values are stepped over.
+_MKT_ADD_VALUE_FLAGS = frozenset({"--scope"})
+_MKT_ADD_VARIADIC_FLAGS = frozenset({"--sparse"})
+_MKT_ADD_MAX_CONTINUATIONS = 20
+_MKT_CLAUDEAI_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _mkt_add_command_words(lines: list[str], index: int, start: int) -> list[str]:
+    """The words of one `marketplace add` command from column ``start`` of ``lines[index]``, up to the first
+    `;` `&` `|`, following `\\` line continuations (the bare `\\` itself dropped)."""
+    words: list[str] = []
+    j, text = index, lines[index][start:]
+    for _ in range(_MKT_ADD_MAX_CONTINUATIONS + 1):
+        head = re.split(r"[;&|]", text, maxsplit=1)[0]
+        stripped = head.rstrip()
+        continued = len(head) == len(text) and stripped.endswith("\\") and j + 1 < len(lines)
+        if stripped.endswith("\\"):
+            stripped = stripped[:-1]
+        words.extend(stripped.split())
+        if not continued:
+            break
+        j += 1
+        text = lines[j]
+    return words
+
+
+def _mkt_add_command_source(lines: list[str], index: int, start: int, plugin_root: Path, file_dir: Path) -> str | None:
+    """The source of the `marketplace add` command at ``lines[index][start:]``: its first word that is neither a
+    flag nor a flag value, read by `_mkt_add_source`. With `--claudeai` a plain name is a source too."""
+    words = _mkt_add_command_words(lines, index, start)
+    claudeai = False
+    k = 0
+    while k < len(words):
+        word = words[k]
+        if word.startswith("-"):
+            name, has_value = word.split("=", 1)[0], "=" in word
+            claudeai = claudeai or name == "--claudeai"
+            if name in _MKT_ADD_VALUE_FLAGS and not has_value:
+                k += 1
+            elif name in _MKT_ADD_VARIADIC_FLAGS and not has_value:
+                while k + 1 < len(words) and not words[k + 1].startswith("-"):
+                    k += 1
+            k += 1
+            continue
+        src = _mkt_add_source(word, plugin_root, file_dir)
+        if src is None and claudeai:
+            name = word.strip().lstrip(_MKT_SRC_TRIM_LEADING).rstrip(_MKT_SRC_TRIM_TRAILING)
+            if _MKT_CLAUDEAI_NAME_RE.match(name) and _install_ref_is_specific(name):
+                src = name
+        return src
+    return None
+
+
 def _own_plugin_name(plugin_root: Path) -> str:
     """This plugin's own `name` from .claude-plugin/plugin.json (or "")."""
     try:
@@ -4856,10 +4993,13 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
                 text = p.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            for i, line in enumerate(text.splitlines(), 1):
+            lines = text.splitlines()
+            for i, line in enumerate(lines, 1):
                 for m in _MKT_ADD_RE.finditer(line):
-                    if _install_ref_is_specific(m.group(1)):
-                        mkt_adds.append((rel, i, m.group(1).strip("\"'`")))
+                    # WHY: flags before the source and `\` continuations (see _mkt_add_command_source).
+                    src = _mkt_add_command_source(lines, i - 1, m.start(1), plugin_root, p.parent)
+                    if src is not None:
+                        mkt_adds.append((rel, i, src))
                 for m in _PLUGIN_INSTALL_RE.finditer(line):
                     ref = m.group(1).strip("\"'`")
                     if not _install_ref_is_specific(ref):
