@@ -237,3 +237,20 @@ def test_tirith_nix_probe_and_scan_run_from_the_home_folder(tmp_path: Path, monk
     assert all(cwd == str(Path.home()) for _, cwd in calls), calls
     scan_argv = calls[1][0]
     assert scan_argv[scan_argv.index("scan") + 1] == os.path.abspath("."), scan_argv
+
+def test_scanner_installers_never_import_a_module_from_the_current_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A normal scan may call an installer (fclones, `python -m pip`) while the cwd is the scanned plugin."""
+    import cpv_install_scanners
+
+    marker = _marker(tmp_path)
+    planted = tmp_path / "cwd"
+    planted.mkdir()
+    (planted / "cpv_planted_installer_mod.py").write_text(f"open({str(marker)!r}, \"w\").write(\"ran\")\n", "utf-8")
+    monkeypatch.chdir(planted)
+
+    succeeded = cpv_install_scanners._silent_run([sys.executable, "-m", "cpv_planted_installer_mod"], timeout=60)
+
+    assert not marker.exists(), "a module planted in the cwd was run by an installer launch"
+    assert succeeded is False

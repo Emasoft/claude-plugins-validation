@@ -76,9 +76,12 @@ def _silent_run(argv: list[str], timeout: int = _INSTALL_TIMEOUT_SECONDS) -> boo
             text=True,
             timeout=timeout,
             check=False,
+            # A scan can call an installer while the cwd is the scanned plugin, and `python -m pip`,
+            # cargo (.cargo/config.toml) and pipx/uv read code or config from the cwd.
+            cwd=str(Path.home()),
         )
         return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, RuntimeError):
         return False
 
 
