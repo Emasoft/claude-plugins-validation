@@ -17,7 +17,7 @@ Bumps the plugin version AND runs the full publish pipeline (TRDD-bbff5bc5 — s
 - Clean git working tree (no uncommitted changes)
 - `gh` CLI authenticated for GitHub release creation
 - Network access for git push / GitHub API
-- `PLUGIN_SKIP_GITHUB_INTEGRITY=1` NOT set unless intentionally skipping integrity gate
+- `PLUGIN_SKIP_GITHUB_INTEGRITY` is not set: never skip the integrity check when publishing
 
 ## Instructions
 

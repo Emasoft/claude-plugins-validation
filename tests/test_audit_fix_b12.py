@@ -182,8 +182,9 @@ class TestDocReferencesAreCorrect:
         assert "CPV_SKIP_GITHUB_INTEGRITY" not in path.read_text()
 
     def test_preflight_recipe_never_skips_integrity(self):
-        """The recipe must not tell anyone to switch off the self-integrity check (CPV never bypasses it)."""
-        assert "SKIP_GITHUB_INTEGRITY" not in PREFLIGHT.read_text()
+        """Neither the recipe nor the doctor agent may tell anyone to switch off the self-integrity check."""
+        for doc in (PREFLIGHT, REPO_ROOT / "agents" / "cpv-doctor-agent.md"):
+            assert "SKIP_GITHUB_INTEGRITY" not in doc.read_text(), doc.name
 
     def test_source_shape_uses_nested_form(self):
         """source-shape.md teaches the nested object form, not the flat sibling form."""
