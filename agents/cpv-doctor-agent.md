@@ -66,7 +66,7 @@ The report combines two passes into ONE file: the **validator pass** (first) yie
 
 ### Validator pass — invoke the matching validator script
 
-Set `PLUGIN_SKIP_GITHUB_INTEGRITY=1` and `CPV_SKIP_GITHUB_INTEGRITY=1` when scanning the CPV tree itself (in-progress edits won't match the GitHub-canonical manifest).
+When the target is the CPV tree itself with in-progress edits, the self-integrity check refuses to run, because the files do not match the GitHub-canonical manifest. Never switch that check off: report the refusal to the user.
 
 | mode | validator(s) |
 |---|---|
