@@ -143,7 +143,7 @@ jobs:
     # Aggregate gate that produces the required bare "Test" status check. The
     # branch ruleset requires a check named exactly "Test"; the matrix legs above
     # report "Test Shard (N)", NOT a bare "Test". This job depends on every shard
-    # and is fail-closed: if any shard failed or was cancelled it FAILS the
+    # and the Windows job, and is fail-closed: if any of them failed or was cancelled it FAILS the
     # required "Test" check instead of leaving it unsatisfied. Do NOT rename this
     # job without also updating the branch ruleset's required status checks.
     name: Test
@@ -152,7 +152,7 @@ jobs:
     if: always()
     timeout-minutes: 5
     steps:
-      - name: Require all test shards to have passed
+      - name: Require all test shards and the Windows job to have passed
         run: |
           if [ "${{ needs.test-shard.result }}" != "success" ]; then
             echo "::error::a test shard failed"
@@ -162,7 +162,7 @@ jobs:
             echo "::error::the Windows PATH hardening job failed"
             exit 1
           fi
-          echo "All test shards passed"
+          echo "All test shards and the Windows job passed"
 
   windows-path-hardening:
     # The PATH hardening has Windows-only behaviour (CreateProcess searches the cwd) that no Linux job reaches.
