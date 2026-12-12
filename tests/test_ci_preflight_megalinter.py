@@ -294,7 +294,7 @@ def test_cspell_not_enabled_passes_skipped(
     result = PreflightResult(plugin_path=root)
     cpv_ci_preflight._gate_megalinter(result)
     f = _finding(result, "cspell")
-    assert f.severity == "PASS"
+    assert f.severity == "SKIPPED"
     assert "not enabled" in f.message
     assert "cspell" not in calls  # the not-enabled probe never invokes the tool
 
@@ -360,7 +360,7 @@ def test_checkov_not_enabled_passes_skipped(
     result = PreflightResult(plugin_path=root)
     cpv_ci_preflight._gate_megalinter(result)
     f = _finding(result, "checkov")
-    assert f.severity == "PASS"
+    assert f.severity == "SKIPPED"  # #299 C4: a linter not opted into is SKIPPED, never PASS
     assert "not enabled" in f.message
 
 
@@ -391,7 +391,7 @@ def test_bandit_not_enabled_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     result = PreflightResult(plugin_path=root)
     cpv_ci_preflight._gate_megalinter(result)
     f = _finding(result, "bandit")
-    assert f.severity == "PASS"
+    assert f.severity == "SKIPPED"
     assert "not enabled" in f.message
 
 
@@ -487,7 +487,7 @@ def test_shfmt_not_enabled_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     result = PreflightResult(plugin_path=root)
     cpv_ci_preflight._gate_megalinter(result)
     f = _finding(result, "shfmt")
-    assert f.severity == "PASS"
+    assert f.severity == "SKIPPED"
     assert "not enabled" in f.message
 
 
@@ -512,7 +512,7 @@ def test_megalinter_no_config_all_probes_skip(
     cpv_ci_preflight._gate_megalinter(result)
     for gate in ("cspell", "checkov", "trivy", "bandit", "shellcheck", "shfmt"):
         f = _finding(result, gate)
-        assert f.severity == "PASS"
+        assert f.severity == "SKIPPED"
         assert "not enabled" in f.message
 
 
@@ -595,7 +595,7 @@ def test_megalinter_unreadable_config_skips_all(
     result = PreflightResult(plugin_path=root)
     cpv_ci_preflight._gate_megalinter(result)
     for gate in ("cspell", "checkov", "trivy", "bandit", "shellcheck", "shfmt"):
-        assert _finding(result, gate).severity == "PASS"
+        assert _finding(result, gate).severity == "SKIPPED"
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ It runs, IN ORDER, the parity gates ``validate_plugin`` omits:
   preflight, publishes, and CI fails on checkov/trivy/cspell/bandit/shellcheck
   (MODE 2 of the #137-143 recurrence). EACH probe runs ONLY when the plugin's
   ``.mega-linter.yml`` actually ENABLES that linter (absent file / linter not
-  listed → clean PASS "linter not enabled, skipped"), and only adds LOCAL
+  listed → SKIPPED "linter not enabled, skipped", never PASS), and only adds LOCAL
   visibility — it NEVER changes the default-enabled Mega-Linter set and NEVER
   weakens any gate. Tool on PATH → run → FAIL on a real error; tool absent →
   WARNING. The cspell probe additionally FAILs when SPELL_CSPELL is enabled but
@@ -79,6 +79,9 @@ __all__ = ["PreflightFinding", "PreflightResult", "run_ci_preflight", "main"]
 _SEV_FAIL = "FAIL"  # a real CI gate would fail → non-zero exit
 _SEV_WARNING = "WARNING"  # tool-absent / advisory → never blocks
 _SEV_PASS = "PASS"  # the gate ran and was clean
+# Issue #299 C4: a linter the plugin did not opt into is NOT a pass. Nothing ran, so a
+# report that prints "PASS" for it reads as proof of a check that never happened.
+_SEV_SKIPPED = "SKIPPED"  # nothing ran (not opted in); never blocks
 # CIP static findings carry their own severities; MAJOR/MINOR map to FAIL,
 # WARNING maps to WARNING.
 _CIP_SEVERITY_IS_BLOCKING = {"MAJOR", "MINOR"}
@@ -183,6 +186,10 @@ class PreflightResult:
     @property
     def passes(self) -> list[PreflightFinding]:
         return [f for f in self.findings if f.severity == _SEV_PASS]
+
+    @property
+    def skipped(self) -> list[PreflightFinding]:
+        return [f for f in self.findings if f.severity == _SEV_SKIPPED]
 
     @property
     def exit_code(self) -> int:
@@ -934,7 +941,7 @@ def _gate_megalinter_tool(
     The exact ``_gate_actionlint`` / ``_gate_mypy`` shape, plus the enable gate:
 
     * ``.mega-linter.yml`` does NOT enable ``linter_id`` (or has no config at
-      all) → clean PASS "linter not enabled, skipped". This is what keeps the
+      all) → SKIPPED "linter not enabled, skipped" (#299 C4). This is what keeps the
       probe from ever forcing a tool on a plugin that did not opt into it, and
       from changing the default-enabled Mega-Linter set.
     * linter enabled, ``tool_name`` ABSENT on PATH → non-blocking WARNING.
@@ -949,7 +956,7 @@ def _gate_megalinter_tool(
     if enabled is None or linter_id not in enabled:
         result.add(
             gate,
-            _SEV_PASS,
+            _SEV_SKIPPED,
             f"{tool_name} ({linter_id}) not enabled in .mega-linter.yml — skipped.",
         )
         return
@@ -1078,7 +1085,7 @@ def _gate_cspell(result: PreflightResult, enabled: set[str] | None) -> None:
 
     The four cases, and why each severity is what it is:
 
-    * SPELL_CSPELL not enabled (or no `.mega-linter.yml`) → clean PASS "skipped".
+    * SPELL_CSPELL not enabled (or no `.mega-linter.yml`) → SKIPPED "skipped".
       CI does not run cspell, so there is nothing to reproduce.
     * enabled, ships NO cspell config, AND a workflow actually runs Mega-Linter
       (#228 follow-up, w9-followups #3a) → **FAIL**. This is a real,
@@ -1107,7 +1114,7 @@ def _gate_cspell(result: PreflightResult, enabled: set[str] | None) -> None:
     if enabled is None or _CSPELL_LINTER_ID not in enabled:
         result.add(
             "cspell",
-            _SEV_PASS,
+            _SEV_SKIPPED,
             f"cspell ({_CSPELL_LINTER_ID}) not enabled in .mega-linter.yml — skipped.",
         )
         return
@@ -1334,7 +1341,7 @@ def _gate_shellcheck(result: PreflightResult, enabled: set[str] | None) -> None:
     if enabled is None or _SHELLCHECK_LINTER_ID not in enabled:
         result.add(
             "shellcheck",
-            _SEV_PASS,
+            _SEV_SKIPPED,
             f"shellcheck ({_SHELLCHECK_LINTER_ID}) not enabled in .mega-linter.yml — skipped.",
         )
         return
@@ -1362,7 +1369,7 @@ def _gate_shfmt(result: PreflightResult, enabled: set[str] | None) -> None:
     if enabled is None or _SHFMT_LINTER_ID not in enabled:
         result.add(
             "shfmt",
-            _SEV_PASS,
+            _SEV_SKIPPED,
             f"shfmt ({_SHFMT_LINTER_ID}) not enabled in .mega-linter.yml — skipped.",
         )
         return
@@ -1425,7 +1432,7 @@ def _gate_bandit(result: PreflightResult, enabled: set[str] | None) -> None:
     if enabled is None or _BANDIT_LINTER_ID not in enabled:
         result.add(
             "bandit",
-            _SEV_PASS,
+            _SEV_SKIPPED,
             f"bandit ({_BANDIT_LINTER_ID}) not enabled in .mega-linter.yml — skipped.",
         )
         return
@@ -1478,7 +1485,7 @@ def _gate_ruff(result: PreflightResult, enabled: set[str] | None) -> None:
     if enabled is None or _RUFF_LINTER_ID not in enabled:
         result.add(
             "ruff",
-            _SEV_PASS,
+            _SEV_SKIPPED,
             f"ruff ({_RUFF_LINTER_ID}) not enabled in .mega-linter.yml — skipped.",
         )
         return
@@ -1502,7 +1509,7 @@ def _gate_megalinter(result: PreflightResult) -> None:
     """Run every Mega-Linter sub-linter parity probe, gated on `.mega-linter.yml`.
 
     Reads the enabled-linter set ONCE, then runs each probe — each of which is a
-    clean PASS "skipped" when its linter is not enabled (so a plugin without a
+    SKIPPED when its linter is not enabled (so a plugin without a
     `.mega-linter.yml`, or one that disabled checkov/trivy, never draws a probe).
     """
     enabled = _megalinter_enabled_linters(result.plugin_path)
@@ -1626,6 +1633,7 @@ def _print_report(result: PreflightResult) -> None:
     n_fail = len(result.fails)
     n_warn = len(result.warnings)
     n_pass = len(result.passes)
+    n_skip = len(result.skipped)
 
     if result.fails:
         print(f"\nFAIL ({n_fail}) — these gates would fail GitHub CI:")
@@ -1649,10 +1657,14 @@ def _print_report(result: PreflightResult) -> None:
         print(f"\nPASS ({n_pass}):")
         for f in result.passes:
             print(f"  ✓ {f.gate}: {f.message}")
+    if result.skipped:
+        print(f"\nSKIPPED ({n_skip}) — not opted in, nothing ran (does NOT block):")
+        for f in result.skipped:
+            print(f"  - {f.gate}: {f.message}")
 
     print("\n" + "-" * 72)
     verdict = "PARITY-CLEAN" if result.exit_code == 0 else "CI WOULD FAIL"
-    print(f"VERDICT: {verdict}  (FAIL={n_fail}  WARNING={n_warn}  PASS={n_pass})")
+    print(f"VERDICT: {verdict}  (FAIL={n_fail}  WARNING={n_warn}  PASS={n_pass}  SKIPPED={n_skip})")
     if result.exit_code == 0 and result.warnings:
         print(
             # #228: no blanket "CI still enforces those gates" — whether a CI
