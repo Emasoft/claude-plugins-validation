@@ -82,8 +82,8 @@ def test_fs_namespace_import() -> None:
         'existsSync(ensure(join(home, "Library", "LaunchAgents")));\n',
         # a second argument: Dirents carry .parentPath
         'const e = readdirSync(join(home, "Library", "LaunchAgents"), { withFileTypes: true });\n',
-        # an earlier regex holding a quote may misplace string boundaries
-        'const q = /["\x27]/;\nconst a = readdirSync(join(h, "Library", "LaunchAgents"));\n',
+        # an earlier regex holding a quote is lexed whole (issue 317); a write after it still fires
+        'const q = /["\x27]/;\nwriteFileSync(join(h, "Library", "LaunchAgents", "x.plist"), p);\n',
     ],
 )
 def test_persistence_controls_still_fire(body: str) -> None:

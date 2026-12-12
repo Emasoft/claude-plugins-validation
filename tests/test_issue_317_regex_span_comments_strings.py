@@ -38,9 +38,18 @@ def test_real_unterminated_regex_opener_is_still_doubt() -> None:
     assert ctx._js_regex_literal_spans("const r = /abc") is None
 
 
-def test_regex_with_quote_in_body_is_still_found_and_flagged_as_doubt() -> None:
-    src = "const r = /[\"]+/g\\n"
-    assert ctx._lexer_may_misread_strings(src) is True
+def test_regex_with_quote_in_body_is_lexed_whole_and_is_not_doubt() -> None:
+    src = "const q = /[\"\x27`]/g;\nconst a = 1;\n"
+    toks = ctx._ts_lex(src)
+    assert toks is not None and ("other", 10, 18) in toks
+    assert ctx._lexer_may_misread_strings(src) is False
+
+
+def test_quote_regex_then_tested_regex_clears_but_exec_after_it_does_not() -> None:
+    rx = "if (/(?:curl|wget)\\s+[^|]*\\|\\s*(?:ba)?sh/.test(cmd))"
+    src = "const q = /[\"\x27]/;\n" + rx + " {}\nexec(userInput);\n"
+    assert ctx._cmd_injection_only_in_tested_regex(src, 1) is True
+    assert ctx._cmd_injection_only_in_tested_regex(src, 2) is False
 
 
 def test_unclosed_quote_keeps_doubt_and_cannot_hide_a_later_regex_with_quote() -> None:

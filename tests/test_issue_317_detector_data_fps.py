@@ -66,8 +66,8 @@ def test_tested_regex_literal_is_not_cmd_injection() -> None:
         'const s = "(/x|sh\\b/.test(c))";\n',
         # a second match outside the literal
         'if (/x|sh\\b/.test(c) || run("a; bash")) {}\n',
-        # an earlier regex holding a quote may misplace string boundaries
-        'const q = /["\x27]/;\nif (/x|sh\\b/.test(c)) return true;\n',
+        # an earlier regex holding a quote is lexed whole (issue 317); an exec after it still fires
+        'const q = /["\x27]/;\nif (/x|sh\\b/.test(c)) execSync("y");\n',
         # a backtick in an earlier regex makes the lexer read a string as code
         'const q = /`/;\nconst s = "`; if (/x|sh\\b/.test(c)) {} `";\nconst z = 1; // `\n',
         # a deny-table row: later uses are not proven

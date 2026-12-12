@@ -2191,19 +2191,25 @@ def _lexer_may_misread_strings(source: str) -> bool:
 
 
 def _lexer_may_misread_strings_uncached(source: str) -> bool:
-    """True iff ``_ts_lex`` may misplace string boundaries in ``source``: it has
-    no regex-literal state, so a quote or backtick inside a regex literal opens
-    a phantom string and flips code and text for the lines after it. Any line
-    holding a regex-position literal with a quote or backtick in its body, or an
-    unterminated one, is doubt for the clears that trust token kinds (issues
-    #312, #314, #317)."""
+    """True iff ``_ts_lex`` may misplace string boundaries in ``source``. A regex
+    literal in regex position is lexed as one token (issue #317), so a quote or
+    backtick inside it is no longer doubt when the lexer took exactly that literal
+    as one token. Doubt remains for an unterminated opener, a regex literal with a
+    quote or backtick that the lexer did not take whole, and an unlexable source
+    (issues #312, #314, #317)."""
+    toks = _ts_lex(source)
+    if toks is None:
+        return True
+    whole = {(start, end) for kind, start, end in toks if kind == "other"}
+    offset = 0
     for text in source.split("\n"):
         spans = _js_regex_literal_spans(text)
         if spans is None:
             return True
-        for opener, body_end, _end in spans:
-            if any(q in text[opener + 1 : body_end] for q in '\x27"`'):
+        for opener, body_end, end in spans:
+            if any(q in text[opener + 1 : body_end] for q in "\x27\"`") and (offset + opener, offset + end) not in whole:
                 return True
+        offset += len(text) + 1
     return False
 
 
@@ -4831,6 +4837,43 @@ def _is_benign_global_property_assignment(line: str) -> bool:
     return not _EXTERNAL_CODE_LOAD_RE.search(line)
 
 
+def _regex_literal_end(source: str, pos: int) -> int | None:
+    """End (after flags) of a regex literal opening at ``source[pos]`` (a slash), on
+    the same line, or ``None`` when it does not close there. Issue #317: a quote or
+    backtick inside a regex body must not open a phantom string in the lexer."""
+    n = len(source)
+    j = pos + 1
+    in_class = False
+    while j < n and source[j] != "\n":
+        ch = source[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            k = j + 1
+            while k < n and source[k] in "dgimsuyv":
+                k += 1
+            return k
+        j += 1
+    return None
+
+
+def _ts_regex_position(toks: list[tuple[str, int, int]], source: str) -> bool:
+    """True iff a slash after the tokens lexed so far starts a regex literal: the
+    last non-comment token ends in one of ``_JS_REGEX_POSITION_CHARS`` or is the word
+    ``return``, or there is none (same rule as ``_js_regex_literal_spans``)."""
+    for kind, start, end in reversed(toks):
+        if kind == "comment":
+            continue
+        text = source[start:end]
+        return text == "return" or text[-1:] in _JS_REGEX_POSITION_CHARS
+    return True
+
+
 # Issue #267 (CREDENTIAL_DISCOVERY half) — a credential FILENAME literal that
 # sits only in a deny-list is a name comparison, not discovery.
 #
@@ -4890,10 +4933,17 @@ _CRED_STMT_END_RE: Final[re.Pattern[str]] = re.compile(
 
 
 def _ts_lex(source: str) -> list[tuple[str, int, int]] | None:
-    """Tokenize ``source`` into (kind, start, end); ``None`` when any char is unlexable (fail closed)."""
+    """Tokenize ``source`` into (kind, start, end); ``None`` when any char is unlexable (fail closed).
+    A regex literal in regex position is one ``other`` token, so a quote inside it opens no string."""
     toks: list[tuple[str, int, int]] = []
     pos = 0
     while pos < len(source):
+        if source[pos] == "/" and source[pos + 1 : pos + 2] not in ("/", "*") and _ts_regex_position(toks, source):
+            rx_end = _regex_literal_end(source, pos)
+            if rx_end is not None:
+                toks.append(("other", pos, rx_end))
+                pos = rx_end
+                continue
         m = _TS_LEX_RE.match(source, pos)
         if m is None or m.end() == pos:
             return None

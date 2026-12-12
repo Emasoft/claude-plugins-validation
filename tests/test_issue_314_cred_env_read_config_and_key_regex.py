@@ -68,8 +68,8 @@ def test_config_property_and_key_regex_are_not_credential_reads(src: str) -> Non
         "const msg = `value ${read(cfg.env)}`;\n",
         # a dotfile-style name inside a string (the read is static text)
         'execSync("while read l; do echo $l; done < prod.env");\n',
-        # an earlier regex holding a quote may misplace string boundaries
-        'const q = /["\x27]/;\nconst threadsEnv = KEYS.server_threads.env;\n',
+        # an earlier regex holding a quote is lexed whole (issue 317); a real read after it still fires
+        'const q = /["\x27]/;\nconst t = readFileSync(cfg.env);\n',
         # a hard-coded secret
         # (the secret-shaped value is assembled here so the test source holds no literal)
         'const SECRET_KEY = "' + "sk-" + "live-" + "1234567890" + '";\n',
