@@ -2118,12 +2118,32 @@ _REGEX_TEXT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
 def _js_regex_literal_spans(line: str) -> list[tuple[int, int, int]] | None:
     """``(open, body_end, end)`` of each regex literal on ``line`` opening in
     regex position (after one of ``_JS_REGEX_POSITION_CHARS``, ``return`` or the
-    line start), or ``None`` when an opener is unterminated (doubt)."""
+    line start), or ``None`` when an opener is unterminated (doubt).
+
+    Issue #317: the scan used to treat a ``/`` inside a ``//`` comment or inside
+    a string or template literal as a regex opener, so prose such as a pathspec
+    note mentioning a slash, or ``/jev-auto-allow status``, made the whole FILE doubtful and
+    switched off every clear that trusts token kinds. Text after a ``//`` comment
+    start, and the body of a quoted string, is not code: it is skipped here. A
+    quote that is not closed on the line (a template that continues on the next
+    line) ends the scan of that line, because what follows is string text."""
     spans: list[tuple[int, int, int]] = []
     i = 0
     n = len(line)
     while i < n:
-        if line[i] != "/" or line.startswith("//", i) or line.startswith("/*", i):
+        c = line[i]
+        if c in "\x27\"`":
+            # A string or template literal in code position: skip its body.
+            j = i + 1
+            while j < n and line[j] != c:
+                j += 2 if line[j] == "\\" else 1
+            if j >= n:
+                return spans
+            i = j + 1
+            continue
+        if line.startswith("//", i):
+            return spans
+        if c != "/" or line.startswith("/*", i):
             i += 1
             continue
         # Previous non-space character, found by a short backward scan (slicing
