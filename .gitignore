@@ -59,15 +59,10 @@ Thumbs.db
 # examples_dev, downloads_dev, libs_dev, builds_dev, etc.
 *_dev/
 
-# Agent/script reports — ALWAYS gitignored since they often contain private data
-# (full paths, source snippets, API output, validation results, env metadata).
-# Canonical rule (~/.claude/rules/agent-reports-location.md): every
-# agent/skill/script that saves a report MUST write under the main-repo
-# `./reports/<component>/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md`. Neither
-# `reports/` nor `reports_dev/` may ever be tracked. `reports_dev/` is
-# separately also matched by the `*_dev/` rule above, but it's listed
-# explicitly here because the rule says both entries must be present.
-reports/
+# Report folders (owner rule 2026-10-29, issue 270): `reports/` is git-tracked and
+# holds only succinct, sanitized final reports; `reports_dev/` is gitignored and
+# holds raw output, scratch and private reports. Only `reports_dev/` is listed
+# here; it is also matched by the `*_dev/` rule above and kept explicit.
 reports_dev/
 
 # Internal review reports (e.g. /review-loop-opus output). Same rationale as
