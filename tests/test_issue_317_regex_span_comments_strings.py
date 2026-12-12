@@ -55,8 +55,18 @@ def test_apostrophe_in_block_comment_keeps_doubt() -> None:
     assert ctx._js_regex_literal_spans(line) is None
 
 
-def test_hostile_exec_after_a_slash_comment_line_is_not_cleared() -> None:
+def test_slash_comment_line_alone_does_not_make_a_file_doubtful() -> None:
     # Guard-level: a comment slash no longer causes doubt, but an exec sink after a
     # clean regex line is still reported by the CMD_INJECTION clear as not-test-only.
     src = "// pathspec :/ note\nconst r = /ab+c/;\nexec(userInput);\n"
     assert ctx._lexer_may_misread_strings(src) is False
+
+def test_multiline_template_then_regex_with_quote_makes_file_doubtful() -> None:
+    src = "const t = `line one\nstill template\nend`; const r = /[\"]+/;\nconst q = `open ${x} /[\"]+/.test(y)\nnext line\n"
+    assert ctx._lexer_may_misread_strings(src) is True
+
+
+def test_hostile_exec_line_is_never_cleared_as_tested_regex() -> None:
+    src = "// pathspec :/ note\nif (/ab+c/.test(cmd)) {}\nexec(userInput);\n"
+    assert ctx._cmd_injection_only_in_tested_regex(src, 2) is False
+    assert ctx._cmd_injection_only_in_tested_regex(src, 1) is False
