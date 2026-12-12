@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-12T18:09:28+00:00",
+  "computed_at": "2026-12-12T19:33:47+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:51aaa42cf68c9b8d8eb1f28579d6f94ca90e7631f43f5c9c4bd4f7a7545f2a8e",
@@ -22,7 +22,7 @@
     ".github/workflows/notify-marketplace.yml": "sha256:060bab95f45e32c4d2690858d7e60788ca27ec3e274c7f390284a7df9259854f",
     ".github/workflows/release.yml": "sha256:5f67fb73cfd12696aceb50d8a8a3ed16cabbd56bbda90d518679e3424f77ba33",
     ".github/workflows/serial-suite.yml": "sha256:d55bbd541b101336a10e1d72d0ec2887548626c5355fbf72cf5f06a3fb6376f1",
-    ".gitignore": "sha256:b8f8a8f2371f842c7ece87097ec11260d0a480cbb6a759553e43e661f5d72558",
+    ".gitignore": "sha256:8517fa3e4d5f07c619288b18147db395a1e5437fde441399fbdaedcdc80790fe",
     ".markdownlint.json": "sha256:f2842dee2e797483ab4ee92de23445e1d942d37e3c1eb73226a50c17b7aeb2d7",
     ".markdownlintignore": "sha256:87a29e1317a12de0583a4d0a7ae1932c3a501030eddca88a5c03f9f15de8394e",
     ".python-version": "sha256:7b55f8e67b5623c4bef3fa691288da9437d79d3aba156de48d481db32ac7d16d",
