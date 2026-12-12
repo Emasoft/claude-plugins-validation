@@ -2,6 +2,134 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.34.0] - 2026-12-12
+
+### Bug Fixes
+
+- **pre-install-scan:** Uv never starts inside or above the scanned plugin (TRDD-DH9JVMUC)
+- **pre-install-scan:** A symlink that leaves the target fails the fetch closed (TRDD-TMCJWQGK)
+- **scan:** Show mod capabilities before install (TRDD-PLLBBKVD)
+- **mods:** TRDD-T9UFNXS8 round 3, a held, returned or method-called refusal is never silent
+- **security:** Fence and negation skips apply only to Markdown; unclosed fence hides nothing
+- **security:** A missing file path gets no fence or negation skip
+- **security:** RC-110 no longer fires on the ellipsis .../ (TRDD-687R5PIE)
+- **mods:** TRDD-T9UFNXS8 round 4, a refusal the scan finds in a held, returned or method-called shape is MAJOR (main-agent default, owner has not answered)
+- **mods:** TRDD-MA7NYC6X, TRDD-G3G5IISL, TRDD-S569LCDM, and real-shape fixtures for the T9UFNXS8 round 4 paths
+- **security:** TRDD-T9UFNXS8 decide the two UBS criticals of lane-534 one by one, add extraction tests
+- **detectors:** Issue 264 part a, TS REGEX_DOS no longer cleared for adjacent repeat groups and multi-line RegExp templates
+- **detectors:** Issues 266 and 314 and TRDD-VCJKOD2Q box 4, catalog match-site fixes with the RE2 digest regenerated
+- **detectors:** TRDD-S6NRURC3 the shell classifier takes the PERSISTENCE root from the scanned plugin only, not from the cwd
+- **detectors:** TRDD-JIW8FAXK flag prose instructions to insert an invisible character
+- **detectors:** TRDD-FMTALCP3 report a backslash-u escape named in Markdown prose at INFO, not a blocking NIT
+- **detectors:** TRDD-FMTALCP3 narrow the statement form so only a tool or report that reports the spelling reaches INFO
+- **security:** TRDD-RU0POO65 issue 317 skip a whole-line // comment in a JS or TS source only when a fail-closed lexer proves it is a comment
+- Discover JavaScript module tests in coverage audit (TRDD-6VG2LUNL)
+- **validation:** Probe absent Git ignore directories as directories (TRDD-ZPT5TVID)
+- **validate:** A bare system directory named in a doc is not a portability finding ([#316](https://github.com/Emasoft/claude-plugins-validation/issues/316))
+- **xref:** Recognise every spelling of the plugin-root variable (TRDD-3HWWGWT5)
+- **watchdog:** Store timer handle, move arm to process entry (TRDD-IZ4GB2KF)
+- **process:** Issues 276 and 319 reap the scanner when CPV is SIGKILLed and stop three test helpers leaking temp dirs
+- **validator:** Issues 315 and 317 and TRDD-CXMOFQ7L report-write errors, per-finding oxlint rows, bare temp roots, path escape
+- **lane-c:** Review defects C1-C8 and S1 on the Lane C validator core (TRDD-0XYAXADY)
+- **security:** TRDD-AQDK6633 phase 2 A+B, opt-in tracked-aware gitignore filter for nine security callers
+- **security:** TRDD-AQDK6633 UBS pass, 25 findings of the branch decided one by one
+- **scan:** Close the Lane A review blockers B1, B2, B3 and S1 in the executed-file closure (TRDD-0XYAXADY)
+- **scan:** Narrow the 41-space evasion of the non-literal load detector (TRDD-0XYAXADY)
+- **guard:** RC-164 comment skip fails closed on BOM-before-shebang, non-ASCII space after //, and JSX shapes in .js (TRDD-0XYAXADY)
+- **guard:** RC-164 comment skip also fails closed on whitespace after the less-than sign, junk before a shebang, a non-ASCII indent and early lexer stops in .js (TRDD-0XYAXADY)
+- **scan:** RC-113 escape skip checks every X:\ on the line; named escapes; stricter BOM (TRDD-0XYAXADY, TRDD-K414V8AZ)
+- **guard:** BOM after < fails the file closed; skipped // write lines get one INFO row (TRDD-0XYAXADY)
+- **scan:** Remove the 5 UBS criticals by code shape; dead-URL probe verifies certificates (TRDD-0XYAXADY)
+- **rules:** Node_modules false positives tranche 1: RC-112 relative dot prefix, RC-122/123 dollar lookbehind and .d.ts declarations, RC-125 count once (TRDD-0XYAXADY)
+- **rc-164:** Dependency downloads into the data folder, bundle proof, control-regex INFO by use (TRDD-0XYAXADY)
+- **skillaudit:** Precision fixes for 264, 312, 314, 317 with fail-closed proofs (TRDD-0XYAXADY)
+- **canon:** Fail-closed empty scan range in the pre-push hook, translated README badges, version ref from own manifest (TRDD-0XYAXADY)
+- **validator:** Kill the pre-install validator group on timeout, report CI separately, pin the agent contract (TRDD-0XYAXADY)
+- **canon:** Add the CI-parity gate G3p, drop an unpushed release tag, keep dry-run from committing uv.lock (TRDD-0XYAXADY)
+- **temp:** Remove staging and mypy temp files on exceptions and SIGTERM (TRDD-0XYAXADY, #319)
+- **rc-164:** Harden the shipped Markdown chmod narrowing of issue 248 (TRDD-0XYAXADY)
+- **pre-install:** Never read a killed or malformed validator run as CLEAN, close temp and report-write holes (TRDD-0XYAXADY)
+- **skillaudit:** Report JS regexes whose repetition cannot be proven linear (TRDD-0XYAXADY, #264)
+- **security:** The validator process now distrusts the .git inside a scanned archive (TRDD-AQDK6633)
+- **security:** Stop git on a scanned plugin from running the target repository programs (TRDD-HD4ANIV5)
+- **security:** Close the remaining git gaps on a scanned tree and check zip members before writing (TRDD-HD4ANIV5)
+- **tests:** Drop the shield allow file that blocked every manifest commit (TRDD-0XYAXADY)
+- **security:** Documented commands name where their code comes from (TRDD-DH9JVMUC)
+- **skillaudit:** Clear a linear bundled regex that opens with a lookbehind (TRDD-VF1288C7)
+- **security:** Scan tracked files in build and venv folders for install commands (TRDD-AQDK6633)
+- **security:** Scan test folders for install commands (TRDD-AQDK6633)
+- **security:** Start git only from fixed install locations (TRDD-HD4ANIV5)
+- **security:** Read marketplace-add sources the way the CLI does (TRDD-AQDK6633)
+- **security:** CPV starts programs only from a narrowed PATH (TRDD-HD4ANIV5)
+- **security:** Never run npx inside the scanned tree (TRDD-HD4ANIV5)
+- **security:** Run scanner installers from the home folder (TRDD-6AXPK7DW)
+- **ci:** Clear the lint, type and Linux test failures of the candidate
+- **tests:** Cancel a watchdog a test leaves armed (TRDD-0XYAXADY)
+- Harden unproven-git readers, prefix CPV script paths in docs and prose
+- **release:** Widen Gate 2 and pre-push validation budgets (TRDD-JXAW21GA)
+
+### Documentation
+
+- Re-derive the CLAUDE.md test-file count for 5.34.0 (TRDD-0XYAXADY)
+- Re-derive the CLAUDE.md test-file count after the wave-2 tests (TRDD-0XYAXADY)
+- Publish from the user's repo and never skip the integrity check (TRDD-DH9JVMUC)
+- No doc tells anyone to switch off the self-integrity check (TRDD-DH9JVMUC)
+- Never skip the integrity check when publishing; guard the doctor doc too (TRDD-DH9JVMUC)
+- Stop naming the integrity skip as an example toggle (TRDD-DH9JVMUC)
+
+### Features
+
+- **mods:** MOD-CAP-GATE-FAILS-OPEN is MAJOR for refusing handlers (TRDD-T9UFNXS8)
+- **mods:** The gate follows sibling files, local handlers, CommonJS, classic and pattern events (TRDD-T9UFNXS8)
+- **mods:** TRDD-T9UFNXS8 round 6, auto-approve for classic events, env secret read rule, archive limits
+- **validator:** Lane C batch 1 issues 282 299 C2 303 305 306 310 315 317 and TRDD-IZ4GB2KF validator-core fixes
+- **mods:** TRDD-0Q430XTC MOD-CAP-SHELL-STRING for a shell string in $.process.run/spawn argv, TRDD-4YCOIQWU pin of the env.get catalog behaviour
+- **scan:** Port Lane A tranche 2 onto the AQDK6633 merge (TRDD-0XYAXADY)
+
+### Miscellaneous Tasks
+
+- Run the PATH hardening tests on Windows (TRDD-HD4ANIV5)
+- A failing Windows job now fails the required Test check (TRDD-HD4ANIV5)
+- Say that the Test gate also covers the Windows job (TRDD-HD4ANIV5)
+- Regenerate self-hash manifests and the test file count
+- Restore the script count and regenerate self-hash manifests
+- Regenerate self-hash manifests after budget change (TRDD-JXAW21GA)
+- Regenerate self-hash manifests after perf test change (TRDD-JXAW21GA)
+
+### Testing
+
+- **pre-install-scan:** Stop pinning uv behaviour CPV does not depend on (TRDD-DH9JVMUC)
+- **security:** Red tests for fence and negation skip bypasses (Lane A)
+- **security:** Markdown controls for the two negation-guard tests
+- **detectors:** TRDD-FMTALCP3 parse the strict-gate JSON with an error path so UBS no longer warns
+- **security:** TRDD-AQDK6633 phase 1 red tests, 258 cells over 8 box files
+- **aqdk6633:** Tracked twin for T03, docstring and authority labels corrected (TRDD-AQDK6633)
+- **scan:** Move the issue_298 scratch controls into a real repo, pin the no-git and tracked sides, add the thread-local scope leak tests (TRDD-0XYAXADY)
+- **security:** Give fixtures a commit where they mean a real repository (TRDD-AQDK6633)
+- **security:** Make the git-index and parent-repo vendored tests able to fail (TRDD-AQDK6633)
+- **security:** Give 8 fixtures a real commit and add their no-commit twins (TRDD-AQDK6633)
+- Measure scenario 21 performance in CPU time, not wall time (TRDD-JXAW21GA)
+
+### Merge
+
+- Lane-b-534 into lane-534 (TRDD-0XYAXADY, Lane B detectors G1-G5 and FMTALCP3)
+- Fix/test-coverage-310 into lane-c-534 (issue 310 C, mjs and cjs tests are read)
+- Fix/gitignore-directory-probes into lane-c-534 (issue 308)
+- Fix/issue-316-bare-system-dir into lane-c-534 (issue 316, a bare system directory is not a home path)
+- Lane-c-534 into lane-534 (TRDD-0XYAXADY, Lane C validator core with fix1)
+- Lane-d-534 into lane-534 (TRDD-0XYAXADY, Lane D mods and pre-install, 0Q430XTC and 4YCOIQWU)
+- Fix/no-git-gitignore-scope (AQDK6633) into lane-534
+- Lane-a3-534 (Lane A tranche 2 port, review blockers B1 B2 B3 S1, dynamic-gap narrowing, issue_298 controls) into lane-534 (TRDD-0XYAXADY)
+- Lane-b3-534 (RC-164 guard hardening A27 A28 A04) into lane-534 (TRDD-0XYAXADY)
+- Lane-b3-534 tranche 2 (BOM after <, INFO row for skipped // write lines) into lane-534 (TRDD-0XYAXADY)
+
+### Wip
+
+- **security:** TRDD-AQDK6633 phase 2 step C checkpoint, NOT for merge until 15 older tests are decided
+- **security:** TRDD-AQDK6633 rewrite of the 15 step C red tests, still NOT for merge
+- **security:** Treat an unproven .git as absent in more readers (TRDD-AQDK6633)
+- **security:** Run CPV scripts through uvx and keep scanner launches out of the target (TRDD-DH9JVMUC)
+
 ## [5.33.1] - 2026-12-07
 
 ### Bug Fixes
