@@ -255,7 +255,7 @@ def test_spell_not_enabled_never_invents_a_gate(
     cpv_ci_preflight._gate_cspell(result, {"PYTHON_RUFF"})
     f = _finding(result)
 
-    assert f.severity == "PASS"
+    assert f.severity == "SKIPPED"  # issue 299 C4: not opted in is SKIPPED, never PASS
     assert "not enabled" in f.message
     assert calls == []
 
@@ -287,7 +287,7 @@ def test_no_megalinter_config_at_all_passes_skipped(
     result = PreflightResult(plugin_path=root)
     cpv_ci_preflight._gate_cspell(result, None)
 
-    assert _finding(result).severity == "PASS"
+    assert _finding(result).severity == "SKIPPED"  # issue 299 C4: not opted in is SKIPPED, never PASS
 
 
 @pytest.mark.parametrize("config_name", [".cspell.json", "project-words.txt", "cspell.config.yaml"])

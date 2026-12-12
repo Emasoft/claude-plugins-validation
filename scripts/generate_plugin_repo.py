@@ -4660,8 +4660,8 @@ def _release_snapshot_problem(root: Path, sha: str, tags: list[str]) -> str:
     if rc != 0 or head != sha:
         return f"HEAD moved: release commit {sha[:8]}, HEAD is {head[:8] or 'unreadable'}"
     for _t in tags:
-        rc, tsha = _git_out(["rev-parse", "--verify", f"refs/tags/{_t}^{{commit}}"])
-        if rc != 0 or tsha != sha:
+        rc, tag_commit = _git_out(["rev-parse", "--verify", f"refs/tags/{_t}^{{commit}}"])
+        if rc != 0 or tag_commit != sha:
             return f"tag {_t} does not resolve to the release commit {sha[:8]}"
     rc, dirty = _git_out(["status", "--porcelain", "--untracked-files=no"])
     if rc != 0:
