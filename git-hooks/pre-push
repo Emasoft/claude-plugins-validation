@@ -227,20 +227,19 @@ def run_script(
     python_cmd: list[str],
     script: Path,
     args: list[str] | None = None,
-    timeout: int = 600,
+    timeout: int = 1800,
     cwd: Path | None = None,
 ) -> int:
     """Run a Python script and return its exit code, streaming output.
 
-    ``timeout`` is 600s, not the historical 180s. Rationale, measured: the same
+    ``timeout`` is 1800s, not the historical 180s. Rationale, measured: the same
     ``validate_plugin.py . --verbose --strict`` invocation this hook makes runs in
     42-51s standalone on the very tree being pushed, yet repeatedly exceeded 180s
     when invoked from `publish.py`'s Gate 12 — four consecutive release attempts
     were blocked that way (and once before, at v3.14.0). The cause of the in-situ
     slowdown is NOT yet identified: machine load, the post-Gate-10 tree, a
     `uv lock` re-sync, and a captured-pipe deadlock were each measured and ruled
-    out. Until it is understood, the budget carries real margin (~12x the measured
-    standalone run, and the same 600s Gate 2 already allows for the full suite).
+    out. Until it is understood, the budget carries real margin (measured 2026-12-12, TRDD-JXAW21GA: 656s wall on a loaded host, over the former 600s budget).
 
     This is a change to PATIENCE, never to STRICTNESS: the validation still runs in
     full, with --strict, on the actual pushed tree, and a timeout still FAILS CLOSED
