@@ -304,3 +304,40 @@ def test_skip_line_ahead_only_says_behind_on_none(tmp_path: Path) -> None:
     assert line is not None
     assert "ahead on: timeout-minutes" in line
     assert "behind on: none" in line
+
+
+# -- #301 defect 3: stage 14 names earlier unpushed bump commits, never rewrites -------
+
+
+def _stub_stage14(emitted: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emitted, "_resolve_owner_repo", lambda root: ("o", "r"))
+    monkeypatch.setattr(emitted, "_ensure_gh_auth", lambda owner, repo: None)
+    monkeypatch.setattr(emitted, "_remote_tag_exists", lambda root, tag: True)
+    monkeypatch.setattr(emitted, "git_with_retry",
+                        lambda *a, **kw: _REAL_COMPLETED(list(a[:1]), 0, stdout="", stderr=""))
+
+
+def test_stage14_notes_an_earlier_unpushed_bump_commit(emitted, monkeypatch, rerun_repo, capsys) -> None:
+    """The rerun_repo already holds one unpushed bump commit; stage 14 adds a second."""
+    _stub_stage14(emitted, monkeypatch)
+    (rerun_repo / "plugin_change.txt").write_text("x\n")
+    _git(rerun_repo, "add", "plugin_change.txt")
+    _git(rerun_repo, "commit", "-q", "-m", "docs: unrelated change")
+    (rerun_repo / "a.txt").write_text("bumped again\n")
+    _git(rerun_repo, "add", "a.txt")
+    before = emitted._unpushed_subjects(rerun_repo)
+    emitted.stage_commit_and_push(rerun_repo, "0.2.0", False)
+    out = capsys.readouterr().out
+    assert before.count("chore: bump version to 0.2.0") == 1
+    assert "NOTE: 1 earlier unpushed 'chore: bump version to 0.2.0'" in out
+    # Nothing rewrote history: the earlier bump commit is still in the log.
+    assert emitted._unpushed_subjects(rerun_repo).count("chore: bump version to 0.2.0") == 2
+
+
+def test_stage14_prints_no_note_without_an_earlier_bump_commit(emitted, monkeypatch, rerun_repo, capsys) -> None:
+    _stub_stage14(emitted, monkeypatch)
+    _git(rerun_repo, "push", "-q", "origin", "HEAD")
+    (rerun_repo / "a.txt").write_text("bump 0.3.0\n")
+    _git(rerun_repo, "add", "a.txt")
+    emitted.stage_commit_and_push(rerun_repo, "0.3.0", False)
+    assert "NOTE:" not in capsys.readouterr().out

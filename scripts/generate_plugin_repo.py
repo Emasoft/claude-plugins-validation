@@ -4619,6 +4619,24 @@ def _head_commit_message(root: Path) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _unpushed_subjects(root: Path) -> list[str]:
+    """Subjects of commits reachable from HEAD but from no remote-tracking ref.
+
+    Used only to NAME earlier unpushed bump commits (issue #301 defect 3).
+    Returns [] on any git failure: the note is informational and must never
+    block a release.
+    """
+    try:
+        r = subprocess.run(
+            [_exe("git"), "log", "--pretty=%s", "HEAD", "--not", "--remotes"],
+            capture_output=True, text=True, cwd=str(root),
+            check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return r.stdout.splitlines() if r.returncode == 0 else []
+
+
 def _local_tag_exists(root: Path, tag: str) -> bool:
     """True iff `tag` already exists in the local git repo."""
     try:
@@ -5146,6 +5164,17 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
         # scratch, or leftovers from a failed run. A release commit is pushed
         # to a public repo AND is the artifact users install, so an accidental
         # inclusion there is unrecoverable in practice.
+        # Issue #301 defect 3: an interrupted earlier run leaves its own
+        # `chore: bump version to <ver>` commit unpushed; this run then adds a
+        # second one. History is never rewritten automatically (owner rule on
+        # destructive acts), so only NAME the extras and the command to squash
+        # them. Informational: nothing here changes the release.
+        _earlier = _unpushed_subjects(root).count(expected_subject)
+        if _earlier:
+            cprint(f"  {YELLOW}NOTE: {_earlier} earlier unpushed '{expected_subject}' "
+                   f"commit(s) are already in this branch, so this run adds another. "
+                   f"To squash them before pushing, run `git rebase -i` on the commits "
+                   f"after the last pushed one (this tool does not rewrite history).{NC}")
         run(["git", "add", "-u"], cwd=root)
         # `.plugin-self-hashes.json` is deliberately NOT in this list (audit row
         # 25): nothing in this pipeline generates it, so naming it here promised
