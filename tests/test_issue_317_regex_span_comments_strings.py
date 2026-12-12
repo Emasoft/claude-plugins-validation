@@ -70,3 +70,12 @@ def test_hostile_exec_line_is_never_cleared_as_tested_regex() -> None:
     src = "// pathspec :/ note\nif (/ab+c/.test(cmd)) {}\nexec(userInput);\n"
     assert ctx._cmd_injection_only_in_tested_regex(src, 2) is False
     assert ctx._cmd_injection_only_in_tested_regex(src, 1) is False
+
+def test_tested_regex_clear_has_a_positive_control_and_a_hostile_variant() -> None:
+    rx = "if (/(?:curl|wget)\\s+[^|]*\\|\\s*(?:ba)?sh/.test(cmd))"
+    clean = "// pathspec :/ note\n" + rx + " {}\nexec(userInput);\n"
+    assert ctx._lexer_may_misread_strings(clean) is False
+    assert ctx._cmd_injection_only_in_tested_regex(clean, 1) is True  # control: it does clear
+    assert ctx._cmd_injection_only_in_tested_regex(clean, 2) is False  # the exec line does not
+    hostile = rx + " exec(cmd);\n"
+    assert ctx._cmd_injection_only_in_tested_regex(hostile, 0) is False
