@@ -4637,6 +4637,41 @@ def _unpushed_subjects(root: Path) -> list[str]:
     return r.stdout.splitlines() if r.returncode == 0 else []
 
 
+def _release_snapshot_problem(root: Path, sha: str, tags: list[str]) -> str:
+    """Return why the tree about to be pushed is not the release commit, or ''.
+
+    Issue #283: validation, the release commit and the push were three separate
+    looks at a live checkout. This binds the last two to one commit id: HEAD must
+    still be `sha`, every release tag must resolve to `sha`, and no tracked file
+    may differ from it. The text names the first failing boundary and the paths
+    or refs only, never file contents. An unreadable ref or status counts as a
+    failure: an unanswered git must never read as "unchanged".
+    """
+    def _git_out(args: list[str]) -> tuple[int, str]:
+        try:
+            r = subprocess.run([_exe("git"), *args], capture_output=True, text=True,
+                               cwd=str(root), check=False, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return 1, ""
+        # rstrip("\n") only: a full strip() would eat the leading space of a porcelain " M path" line.
+        return r.returncode, r.stdout.rstrip("\n")
+
+    rc, head = _git_out(["rev-parse", "--verify", "HEAD^{commit}"])
+    if rc != 0 or head != sha:
+        return f"HEAD moved: release commit {sha[:8]}, HEAD is {head[:8] or 'unreadable'}"
+    for _t in tags:
+        rc, tsha = _git_out(["rev-parse", "--verify", f"refs/tags/{_t}^{{commit}}"])
+        if rc != 0 or tsha != sha:
+            return f"tag {_t} does not resolve to the release commit {sha[:8]}"
+    rc, dirty = _git_out(["status", "--porcelain", "--untracked-files=no"])
+    if rc != 0:
+        return "git status unreadable"
+    if dirty:
+        names = [ln[3:] for ln in dirty.splitlines()][:20]
+        return "tracked files differ from the release commit: " + ", ".join(names)
+    return ""
+
+
 def _local_tag_exists(root: Path, tag: str) -> bool:
     """True iff `tag` already exists in the local git repo."""
     try:
@@ -5224,6 +5259,17 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     elif not _ensure_tag_at_head(root, dep_tag, f"{_plugin_name(root)} {new_ver}"):
         sys.exit(1)
 
+    # Issue #283: bind the push to the release commit. Tags were just placed at
+    # HEAD; refuse if HEAD, a tag, or a tracked file changed since (a hook, a
+    # concurrent process). Boundary + paths/refs are named, never contents.
+    _rc, _rel = (lambda r: (r.returncode, r.stdout.strip()))(
+        run_program("git", ["rev-parse", "--verify", "HEAD^{commit}"], cwd=root,
+                    check=False, capture=True))
+    _problem = _release_snapshot_problem(root, _rel, [tag, *([dep_tag] if dep_tag else [])]) \
+        if _rc == 0 and _rel else "HEAD unreadable after tagging"
+    if _problem:
+        cprint(f"  {RED}Refusing to push (boundary: before push): {_problem}{NC}")
+        sys.exit(1)
     # gh-auth precheck — fail fast with actionable error if gh missing/unauthed.
     owner, repo = _resolve_owner_repo(root)
     _ensure_gh_auth(owner, repo)
