@@ -41,6 +41,18 @@ def test_not_enabled_linter_is_skipped_and_report_says_so(capsys: pytest.Capture
     assert "✓ bandit" not in out
 
 
+@pytest.mark.parametrize(
+    "gate_name",
+    ["_gate_cspell", "_gate_shellcheck", "_gate_shfmt", "_gate_bandit", "_gate_ruff"],
+)
+def test_every_not_enabled_site_is_skipped(gate_name: str, tmp_path: Path) -> None:
+    result = PreflightResult(plugin_path=tmp_path)
+    getattr(cpv_ci_preflight, gate_name)(result, set())
+    assert [f.severity for f in result.findings] == ["SKIPPED"], gate_name
+    assert "not enabled" in result.findings[0].message
+    assert result.exit_code == 0
+
+
 def test_pass_still_prints_under_pass(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     result = PreflightResult(plugin_path=tmp_path)
     result.add("mypy", "PASS", "Type check passed.")
