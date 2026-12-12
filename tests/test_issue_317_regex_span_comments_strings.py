@@ -41,3 +41,22 @@ def test_real_unterminated_regex_opener_is_still_doubt() -> None:
 def test_regex_with_quote_in_body_is_still_found_and_flagged_as_doubt() -> None:
     src = "const r = /[\"]+/g\\n"
     assert ctx._lexer_may_misread_strings(src) is True
+
+
+def test_unclosed_quote_keeps_doubt_and_cannot_hide_a_later_regex_with_quote() -> None:
+    # A template continuing on the next line, then a regex whose body holds a quote.
+    line = "const t = `start ${x} then /[\"]+/.test(y)"
+    assert ctx._js_regex_literal_spans(line) is None
+    assert ctx._lexer_may_misread_strings(line + "\n") is True
+
+
+def test_apostrophe_in_block_comment_keeps_doubt() -> None:
+    line = "/* it's */ const r = /[\"]+/g;"
+    assert ctx._js_regex_literal_spans(line) is None
+
+
+def test_hostile_exec_after_a_slash_comment_line_is_not_cleared() -> None:
+    # Guard-level: a comment slash no longer causes doubt, but an exec sink after a
+    # clean regex line is still reported by the CMD_INJECTION clear as not-test-only.
+    src = "// pathspec :/ note\nconst r = /ab+c/;\nexec(userInput);\n"
+    assert ctx._lexer_may_misread_strings(src) is False

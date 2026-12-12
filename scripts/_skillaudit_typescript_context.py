@@ -2124,9 +2124,9 @@ def _js_regex_literal_spans(line: str) -> list[tuple[int, int, int]] | None:
     a string or template literal as a regex opener, so prose such as a pathspec
     note mentioning a slash, or ``/jev-auto-allow status``, made the whole FILE doubtful and
     switched off every clear that trusts token kinds. Text after a ``//`` comment
-    start, and the body of a quoted string, is not code: it is skipped here. A
-    quote that is not closed on the line (a template that continues on the next
-    line) ends the scan of that line, because what follows is string text."""
+    start, and the body of a closed quoted string, is not code: it is skipped here. A
+    quote that is not closed on the line (a template continuing on the next line, an
+    apostrophe in a block comment) stays doubt: the function returns None."""
     spans: list[tuple[int, int, int]] = []
     i = 0
     n = len(line)
@@ -2138,7 +2138,10 @@ def _js_regex_literal_spans(line: str) -> list[tuple[int, int, int]] | None:
             while j < n and line[j] != c:
                 j += 2 if line[j] == "\\" else 1
             if j >= n:
-                return spans
+                # Unclosed on this line (a template continuing on the next line, or an
+                # apostrophe in a block comment): what follows is not provably text, so
+                # keep the doubt instead of ending the scan (review of 534736cc).
+                return None
             i = j + 1
             continue
         if line.startswith("//", i):
