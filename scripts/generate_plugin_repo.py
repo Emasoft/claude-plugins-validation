@@ -5259,16 +5259,13 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     elif not _ensure_tag_at_head(root, dep_tag, f"{_plugin_name(root)} {new_ver}"):
         sys.exit(1)
 
-    # Issue #283: bind the push to the release commit. Tags were just placed at
-    # HEAD; refuse if HEAD, a tag, or a tracked file changed since (a hook, a
-    # concurrent process). Boundary + paths/refs are named, never contents.
-    _rc, _rel = (lambda r: (r.returncode, r.stdout.strip()))(
-        run_program("git", ["rev-parse", "--verify", "HEAD^{commit}"], cwd=root,
-                    check=False, capture=True))
-    _problem = _release_snapshot_problem(root, _rel, [tag, *([dep_tag] if dep_tag else [])]) \
-        if _rc == 0 and _rel else "HEAD unreadable after tagging"
-    if _problem:
-        cprint(f"  {RED}Refusing to push (boundary: before push): {_problem}{NC}")
+    # Issue #283: record the release commit now that both tags sit on it; the
+    # check against it runs directly before the push (see below).
+    _rel_res = run_program("git", ["rev-parse", "--verify", "HEAD^{commit}"], cwd=root,
+                           check=False, capture=True)
+    _release_sha = _rel_res.stdout.strip() if _rel_res.returncode == 0 else ""
+    if not _release_sha:
+        cprint(f"  {RED}Refusing to push: HEAD unreadable after tagging.{NC}")
         sys.exit(1)
     # gh-auth precheck — fail fast with actionable error if gh missing/unauthed.
     owner, repo = _resolve_owner_repo(root)
@@ -5280,6 +5277,13 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     # transaction in the wire protocol; the server rolls back if any ref
     # update fails. git_with_retry still wraps the call so transient
     # network hiccups (4xx-class permanent errors fall through immediately).
+    # Issue #283: last look before the push. HEAD, both tags and every tracked file
+    # must still be the release commit recorded right after tagging; otherwise a
+    # hook or a concurrent process changed what is about to be published.
+    _problem = _release_snapshot_problem(root, _release_sha, [tag, *([dep_tag] if dep_tag else [])])
+    if _problem:
+        cprint(f"  {RED}Refusing to push (boundary: before push): {_problem}{NC}")
+        sys.exit(1)
     cprint(f"  {BLUE}$ git push --atomic {publish_remote} {' '.join(push_refs)}{NC}")
     # capture_output MUST stay True (the default): the transient classifier
     # reads result.stderr, and with capture_output=False stderr is None, so
