@@ -52,6 +52,30 @@ def test_quote_regex_then_tested_regex_clears_but_exec_after_it_does_not() -> No
     assert ctx._cmd_injection_only_in_tested_regex(src, 2) is False
 
 
+def test_lexer_and_span_scanner_disagreeing_on_a_slash_keeps_doubt() -> None:
+    # Line starts with a slash after a call on the previous line: the span scanner sees
+    # a regex (line start), the lexer sees a division after ")". They disagree, so the
+    # quote-bearing literal is not proven whole and the file stays doubtful.
+    src = "const a = f(b)\n/[\"]/g.test(x)\nexec(userInput);\n"
+    assert ctx._lexer_may_misread_strings(src) is True
+
+
+def test_division_and_template_after_a_quote_regex_do_not_hide_a_hostile_exec() -> None:
+    src = "const q = /[\"\x27]/;\nconst h = a / b;\nconst t = `${x}` + y;\nexec(userInput);\n"
+    assert ctx._lexer_may_misread_strings(src) is False
+    assert ctx._cmd_injection_only_in_tested_regex(src, 3) is False
+
+
+def test_original_benign_shapes_after_a_quote_regex_now_clear_the_guard() -> None:
+    # The three shapes the old doubt wrongly kept critical (issue 317 false positives).
+    for tail in (
+        "const a = readdirSync(join(h, \"Library\", \"LaunchAgents\"));\n",
+        "const threadsEnv = KEYS.server_threads.env;\n",
+        "if (/x|sh\\b/.test(c)) return true;\n",
+    ):
+        assert ctx._lexer_may_misread_strings("const q = /[\"\x27]/;\n" + tail) is False
+
+
 def test_unclosed_quote_keeps_doubt_and_cannot_hide_a_later_regex_with_quote() -> None:
     # A template continuing on the next line, then a regex whose body holds a quote.
     line = "const t = `start ${x} then /[\"]+/.test(y)"
