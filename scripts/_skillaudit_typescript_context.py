@@ -2200,9 +2200,20 @@ def _lexer_may_misread_strings_uncached(source: str) -> bool:
     toks = _ts_lex(source)
     if toks is None:
         return True
+    # A comment is not code: an apostrophe in a doc comment ("the machine's RAM") is not an
+    # unclosed string. Blank comment tokens (same length, newlines kept, so offsets
+    # still match the token list) before the per-line scan; otherwise every file
+    # with such a comment is judged doubtful and loses its clearing (llm-externalizer
+    # governor/controller.ts and local-decider.ts reported 3 false CRITICAL rows).
+    chars = list(source)
+    for kind, start, end in toks:
+        if kind == "comment":
+            for k in range(start, end):
+                if chars[k] != "\n":
+                    chars[k] = " "
     whole = {(start, end) for kind, start, end in toks if kind == "other"}
     offset = 0
-    for text in source.split("\n"):
+    for text in "".join(chars).split("\n"):
         spans = _js_regex_literal_spans(text)
         if spans is None:
             return True
