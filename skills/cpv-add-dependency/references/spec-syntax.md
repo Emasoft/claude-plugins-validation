@@ -20,23 +20,23 @@ Names must be kebab-case (`[a-z][a-z0-9-]*`). Versions accept any semver-range e
 
 ```bash
 # Explicit single dep, version-pinned
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --add dev-browser@@~1.2.0
 
 # Cross-marketplace pin
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --add audit-logger@acme-shared@^2.0
 
 # Copy ALL deps from another local plugin
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --from /path/to/other-plugin
 
 # Copy from a git URL (shallow clone to tmp)
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --from https://github.com/Emasoft/dev-browser-plugin
 
 # Combine: copy from another plugin + add an extra
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_dependencies.py" /path/to/my-plugin \
   --from /path/to/template-plugin \
   --add custom-skill@my-marketplace
 ```

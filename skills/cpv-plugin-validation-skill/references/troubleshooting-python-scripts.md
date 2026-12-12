@@ -112,7 +112,7 @@ cd claude-plugins-validation
 uv sync
 
 # Run scripts through uv (automatically uses correct environment)
-uv run python scripts/validate_plugin.py ./my-plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin ./my-plugin
 ```
 
 **Verification**: After running `uv sync`, the `validate_plugin.py` script runs successfully.
@@ -197,7 +197,7 @@ Pre-commit validations passed
 
 **Error output**:
 ```
-scripts/validate_marketplace.py:123:5: F841 Local variable 'total_issues' is assigned to but never used
+${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py:123:5: F841 Local variable 'total_issues' is assigned to but never used
 ```
 
 **WORKING SOLUTION** (Verified):
@@ -354,8 +354,11 @@ def run_command(cmd, cwd=None, timeout=60):
 ## Quick Diagnostic Commands
 
 ```bash
-# Check if Python validation environment is ready
-cd claude-plugins-validation && uv run python -c "import yaml; print('OK')"
+# Check that uvx can provide CPV's dependencies (-I and stdin: nothing is imported from the cwd)
+uvx --python '>=3.12' --with pyyaml --with pathspec python -I - <<'PY'
+import yaml, pathspec
+print('OK')
+PY
 
 # Verify hook is executable and valid
 chmod +x .git/hooks/pre-commit && python3 .git/hooks/pre-commit

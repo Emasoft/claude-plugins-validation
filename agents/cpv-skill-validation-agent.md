@@ -49,7 +49,7 @@ REPORT_FILE="$MAIN_ROOT/reports_dev/validate_skill/$(date +%Y%m%d_%H%M%S%z)-$(ba
 
 # ALWAYS via the launcher — direct invocation of validate_skill_comprehensive.py
 # from the plugin cache fails with "remote location" environment-isolation error.
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   skill "<skill_path>" [--strict] [--openspec] [--pillars] [--verbose] --report "$REPORT_FILE"
 ```
@@ -78,7 +78,7 @@ CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
 
 <example>
 user: Validate my-skill with strict mode
-assistant: [Runs: CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" skill ./my-skill --strict --verbose --report "$MAIN_ROOT/reports_dev/validate_skill/20260421_183012+0200-my-skill.md"]
+assistant: [Runs: CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" skill ./my-skill --strict --verbose --report "$MAIN_ROOT/reports_dev/validate_skill/20260421_183012+0200-my-skill.md"]
 Skill Validation: FAIL (major)
   CRITICAL:0 | MAJOR:1 | MINOR:2 | PASSED:15
   Report: reports_dev/validate_skill/20260421_183012+0200-my-skill.md

@@ -10,6 +10,7 @@ job never ran — the single most important regression this suite guards.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -98,7 +99,7 @@ def test_refusal_payload_yields_invoked_false_with_reason_carried_through(monkey
     report invoked=False with the printed reason/cost carried into skipped_reason,
     never invoked=True with an empty verdict set."""
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, returncode=0, stdout=REFUSAL_STDOUT, stderr="")
@@ -182,7 +183,7 @@ def test_success_payload_with_threat_and_uncertain_items_parses_into_two_verdict
     parses into two TriageVerdicts carrying the right verdicts — proves the
     parsing path can actually produce a positive result, not just clear FPs."""
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     result_json = tmp_path / "result.json"
     result_json.write_text(
@@ -252,7 +253,7 @@ def test_success_payload_with_threat_and_uncertain_items_parses_into_two_verdict
 def test_uncertain_verdict_is_never_folded_into_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """report_verdicts emits the literal 'uncertain' verdict, never silently drops it."""
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     result_json = tmp_path / "result.json"
     result_json.write_text(
@@ -302,7 +303,7 @@ def test_all_items_unparseable_is_reported_unusable_never_clean(
     as-clean failure this whole module is built to avoid.
     """
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     result_json = tmp_path / "result.json"
     # Items present, but every one is a non-dict the parser must skip.
@@ -329,7 +330,7 @@ def test_category_rubrics_are_sent_for_every_triaged_category(
     actually reach llm-ext; without them the judge falls back to an unstated
     default and the semantic distinction is never drawn."""
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     result_json = tmp_path / "result.json"
     result_json.write_text(json.dumps({"items": []}), encoding="utf-8")
@@ -369,7 +370,7 @@ def test_all_items_malformed_is_not_reported_as_a_completed_triage(
     as "could not check", never as "checked".
     """
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     result_json = tmp_path / "result.json"
     result_json.write_text(
@@ -405,7 +406,7 @@ def test_one_malformed_item_among_good_ones_still_completes(
     otherwise-good triage. Without this, the guard could be 'satisfied' by
     rejecting every payload containing any malformed item."""
     monkeypatch.setenv(ait.AI_TRIAGE_BUDGET_ENV, "5.0")
-    monkeypatch.setattr(ait.shutil, "which", lambda name: "/usr/bin/llm-ext")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/llm-ext")
 
     result_json = tmp_path / "result.json"
     result_json.write_text(

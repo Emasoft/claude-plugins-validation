@@ -33,12 +33,13 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from cpv_validation_common import safe_which
 
 #: The five SkillAudit rule ids this module triages. Verified against
 #: scripts/rules/skillaudit_patterns.json this session — "INTENT" (named in
@@ -151,7 +152,7 @@ def budget_usd() -> float | None:
 
 def is_launcher_available() -> bool:
     """True iff the `llm-ext` CLI is on PATH."""
-    return shutil.which("llm-ext") is not None
+    return safe_which("llm-ext") is not None
 
 
 def residual_findings(findings: Any) -> tuple[Any, ...]:

@@ -36,13 +36,13 @@ This skill teaches Claude how to validate all components of Claude Code plugins.
 
 ```bash
 # Full plugin validation
-uv run python scripts/validate_plugin.py /path/to/plugin --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/plugin --verbose
 
 # Component-specific validation
-uv run python scripts/validate_skill.py /path/to/skill
-uv run python scripts/validate_hook.py /path/to/hooks.json
-uv run python scripts/validate_mcp.py /path/to/plugin
-uv run python scripts/validate_marketplace.py /path/to/marketplace
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_skill.py" /path/to/skill
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook /path/to/hooks.json
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" mcp /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace
 ```
 
 ### Exit Codes

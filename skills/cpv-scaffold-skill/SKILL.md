@@ -56,7 +56,7 @@ Copy this checklist and track your progress:
 ## Examples
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
   --type skill --name my-skill \
   --description "What it does. Use when <the trigger condition that should load this skill>."
 ```
@@ -64,7 +64,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py" /path/to/plugin \
 After scaffolding, refresh the README so the new skill appears in the `<!-- BEGIN AUTO-COMPONENTS -->` block:
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/refresh_readme.py" /path/to/plugin
 ```
 
 ## Resources

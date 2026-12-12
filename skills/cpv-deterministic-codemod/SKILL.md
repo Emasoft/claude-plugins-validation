@@ -55,19 +55,19 @@ Copy this checklist and track your progress:
 
 ```bash
 # Dry run (default) — show diff for review without writing
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" backtick-to-link \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" backtick-to-link \
   --plugin /path/to/plugin
 
 # Apply with backup — only writes after diff preview is confirmed
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" backtick-to-link \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" backtick-to-link \
   --plugin /path/to/plugin --apply
 
 # Add TOC stubs only to files with >=80 lines
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" add-toc \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" add-toc \
   --plugin /path/to/plugin --apply --min-lines 80
 
 # Run every codemod in safe order
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" all \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_codemod.py" all \
   --plugin /path/to/plugin --apply
 ```
 

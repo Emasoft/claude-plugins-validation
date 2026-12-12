@@ -225,7 +225,7 @@ class TestDependencyCascadeScenarios:
         assert report.results == []
 
     def test_scenario_21_large_marketplace_performance(self, tmp_path: Path) -> None:
-        """Test docstring: scenario 21 — 200 plugins / 500 edges, no cycles, completes in <2s, 0 findings."""
+        """Test docstring: scenario 21 — 200 plugins / 500 edges, no cycles, uses <2s of CPU time, 0 findings."""
         n = 200
         plugins: dict = {}
         for i in range(n):
@@ -234,9 +234,11 @@ class TestDependencyCascadeScenarios:
             deps = {f"p{j}": "*" for j in range(i + 1, min(i + 3, n))}
             plugins[f"p{i}"] = {"dependencies": deps} if deps else {}
         _make_marketplace(tmp_path, plugins)
-        start = time.monotonic()
+        # CPU time, not wall time: a loaded host stretched wall time to 3.2s (publish run 3, 2026-12-12).
+        # The 2.0s threshold is unchanged, so an algorithmic regression still fails.
+        start = time.process_time()
         findings = _all_findings(tmp_path, list(plugins.keys()))
-        elapsed = time.monotonic() - start
+        elapsed = time.process_time() - start
         assert findings == []
         assert elapsed < 2.0
 

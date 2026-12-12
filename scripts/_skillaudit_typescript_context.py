@@ -44,9 +44,12 @@ AST-like shape check, not a broad pattern allowlist.
 
 from __future__ import annotations
 
+import bisect
+import functools
 import re
 import warnings
-from typing import Final, Literal
+from collections.abc import Callable
+from typing import Final, Literal, cast
 
 ContextVerdict = Literal["safe_literal", "safe_doc", "suspect", "unknown"]
 
@@ -1527,6 +1530,828 @@ def _line_is_safe_nonshell_spawn(source: str, line_idx: int) -> bool:
     return not re.search(r"shell\s*:\s*true", window)
 
 
+# Issue #312 — PERSISTENCE (catalog pattern ``LaunchAgents``) fired CRITICAL on
+# a read-only lookup, ``readdirSync(join(home, "Library", "LaunchAgents"))
+# .some((name) => name.endsWith(".plist"))``: listing the folder installs
+# nothing. Cleared ONLY when every proof below holds; any doubt keeps firing:
+#   * every ``LaunchAgents`` / ``LaunchDaemons`` on the line is a string literal
+#     inside the parentheses of ONE read-only node:fs call (readdir, exists,
+#     stat, lstat, access, opendir) that opens and closes on this line, and the
+#     argument holds no ``=`` (``existsSync(dir = join(...))`` would keep the
+#     path for a later write);
+#   * that callee is bound to node:fs by an import or require in this file
+#     (named import, ``* as fs``, default, ``require``) and is never redefined,
+#     reassigned or re-imported from another module (a same-file
+#     ``function readdirSync(p) { writeFileSync(p + "/x.plist", ...) }`` keeps
+#     firing);
+#   * the line has no write, copy, rename, link, mkdir, chmod, spawn, exec,
+#     eval or dynamic import/require call, and the FILE has no ``launchctl``,
+#     ``eval(`` or ``Function(``;
+#   * no OTHER PERSISTENCE catalog pattern matches the line (the scanner reports
+#     one match per line, so a ``crontab -`` beside the lookup must not hide).
+# A write of a plist names the folder on its own line, which still fires.
+_LAUNCHD_DIR_RE: Final[re.Pattern[str]] = re.compile(r"launch(?:agents|daemons)", re.IGNORECASE)
+_FS_READONLY_FNS: Final[frozenset[str]] = frozenset(
+    {
+        "readdirSync",
+        "readdir",
+        "existsSync",
+        "statSync",
+        "stat",
+        "lstatSync",
+        "lstat",
+        "accessSync",
+        "access",
+        # ``opendir`` is left out: a ``Dir`` handle carries ``.path`` onward.
+        # A second argument (``{ withFileTypes: true }`` gives each Dirent a
+        # ``.parentPath``) is refused by ``_readonly_call_args_are_inert``.
+    }
+)
+_FS_MODULE_SPEC: Final[str] = r"[\"\x27](?:node:)?fs(?:/promises)?[\"\x27]"
+_FS_CALL_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w$.])(?:(?P<base>[A-Za-z_$][\w$]*)\.(?:promises\.)?)?(?P<fn>[A-Za-z_$][\w$]*)\s*\("
+)
+_LINE_WRITE_OR_EXEC_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w$])(?:write|append|copy|cp|rename|symlink|link|mkdir|mkdtemp|createWriteStream|open|chmod|"
+    r"chown|lchown|utimes|truncate|rm|unlink|spawn|exec|fork|eval|Function|import|require)\w*\s*\("
+)
+_FILE_LAUNCHD_DANGER_RE: Final[re.Pattern[str]] = re.compile(
+    r"launchctl|(?<![\w$])eval\s*\(|(?<![\w$])Function\s*\(", re.IGNORECASE
+)
+
+
+def _catalog_rule_patterns(rule_id: str) -> list[re.Pattern[str]] | None:
+    """The catalog patterns of ``rule_id`` compiled as the scanner compiles them
+    (IGNORECASE, a malformed pattern skipped), or ``None`` when the catalog
+    cannot be read or holds none (doubt)."""
+    if rule_id in _CATALOG_PATTERNS_CACHE:
+        return _CATALOG_PATTERNS_CACHE[rule_id] or None
+    import json
+    from pathlib import Path
+
+    compiled: list[re.Pattern[str]] = []
+    try:
+        data = json.loads((Path(__file__).resolve().parent / "rules" / "skillaudit_patterns.json").read_text("utf-8"))
+        for rule in data.get("rules", []):
+            if isinstance(rule, dict) and rule.get("id") == rule_id:
+                for pat in rule.get("patterns", []):
+                    try:
+                        compiled.append(re.compile(pat, re.IGNORECASE))
+                    except re.error:
+                        continue  # the scanner skips a malformed pattern the same way
+    except (OSError, ValueError, AttributeError, TypeError):
+        compiled = []
+    _CATALOG_PATTERNS_CACHE[rule_id] = compiled
+    return compiled or None
+
+
+class _SourceFacts:
+    """Per-source facts the issue #312 / #314 / #317 proofs share, computed
+    once per scanned file (a megabyte bundle with hundreds of findings would
+    otherwise be lexed and walked again for every finding)."""
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+        self.offsets: list[int] = [0]
+        self.lines = source.split("\n")
+        for text in self.lines[:-1]:
+            self.offsets.append(self.offsets[-1] + len(text) + 1)
+        self._toks: list[tuple[str, int, int]] | None = None
+        self._lexed = False
+        self._starts: list[int] = []
+        self._lex_doubt: bool | None = None
+
+    def toks(self) -> list[tuple[str, int, int]] | None:
+        """``_ts_lex`` of the source (``None`` when unlexable), lexed once."""
+        if not self._lexed:
+            self._toks = _ts_lex(self.source)
+            self._starts = [start for _k, start, _e in self._toks or []]
+            self._lexed = True
+        return self._toks
+
+    def tok_index(self, offset: int) -> int | None:
+        """Index of the token holding ``offset``, or ``None``."""
+        toks = self.toks()
+        if toks is None:
+            return None
+        idx = bisect.bisect_right(self._starts, offset) - 1
+        if idx >= 0 and toks[idx][1] <= offset < toks[idx][2]:
+            return idx
+        return None
+
+    def tok_range(self, lo: int, hi: int) -> list[tuple[str, int, int]]:
+        """Tokens starting strictly between offsets ``lo`` and ``hi``."""
+        toks = self.toks() or []
+        return toks[bisect.bisect_right(self._starts, lo) : bisect.bisect_left(self._starts, hi)]
+
+    def lex_doubt(self) -> bool:
+        """``_lexer_may_misread_strings`` of the source, computed once."""
+        if self._lex_doubt is None:
+            self._lex_doubt = _lexer_may_misread_strings_uncached(self.source)
+        return self._lex_doubt
+
+
+_SOURCE_FACTS: list[_SourceFacts] = []
+
+
+def _source_facts(source: str) -> _SourceFacts:
+    """The cached ``_SourceFacts`` of ``source`` (one entry: the file in scan).
+    The entry is read ONCE so a concurrent replacement cannot hand back the
+    facts of another file between the check and the return."""
+    cached = _SOURCE_FACTS[0] if _SOURCE_FACTS else None
+    if cached is not None and (cached.source is source or cached.source == source):
+        return cached
+    facts = _SourceFacts(source)
+    _SOURCE_FACTS[:] = [facts]
+    return facts
+
+
+def _callee_bound_to_module(source: str, base: str | None, fn: str, spec: str, allowed: frozenset[str]) -> bool:
+    """True iff the call ``fn(...)`` / ``base.fn(...)`` / ``base.promises.fn(...)``
+    provably reaches a function in ``allowed`` exported by the module whose
+    quoted specifier matches ``spec``: bound by a named import or a ``require``
+    destructuring (``fn``) or a namespace / default import or ``require``
+    (``base``), and never redefined, reassigned, re-imported from another
+    module or reached through a computed member. Any doubt is False."""
+    if fn not in allowed:
+        return False
+    if base is None:
+        if re.search(
+            rf"\bfunction\s*\*?\s*{fn}\b|\b(?:const|let|var|class)\s+{fn}\b|(?<![\w$.]){fn}\s*=(?!=)|\.{fn}\s*=(?!=)",
+            source,
+        ):
+            return False
+        bound = False
+        for imp in re.finditer(
+            r"\bimport\s*(?:type\s+)?\{(?P<names>[^}]*)\}\s*from\s*(?P<mod>[\"\x27][^\"\x27]*[\"\x27])", source
+        ):
+            for raw in imp.group("names").split(","):
+                part = re.fullmatch(r"\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*", raw)
+                if part is None:
+                    if fn in raw:
+                        return False
+                    continue
+                if (part.group(2) or part.group(1)) != fn:
+                    continue
+                if not re.fullmatch(spec, imp.group("mod")) or part.group(1) not in allowed:
+                    return False
+                bound = True
+        for req in re.finditer(
+            r"\b(?:const|let|var)\s*\{(?P<names>[^}]*)\}\s*=\s*require\(\s*(?P<mod>[^)]*)\)", source
+        ):
+            for raw in req.group("names").split(","):
+                part = re.fullmatch(r"\s*([\w$]+)(?:\s*:\s*([\w$]+))?\s*", raw)
+                if part is None:
+                    if fn in raw:
+                        return False
+                    continue
+                if (part.group(2) or part.group(1)) != fn:
+                    continue
+                if not re.fullmatch(spec, req.group("mod").strip()) or part.group(1) not in allowed:
+                    return False
+                bound = True
+        # A parameter or plain destructuring may shadow the import inside a
+        # function (``function plant(readdirSync) { readdirSync(...) }``): every
+        # bare use outside the binding statements must be a direct call.
+        return bound and _name_only_called_outside(source, fn, _binding_statement_spans(source))
+    decls = re.findall(
+        rf"\bimport\s+\*\s+as\s+{base}\s+from\s*{spec}|\bimport\s+{base}\s+from\s*{spec}"
+        rf"|\b(?:const|let|var)\s+{base}\s*=\s*require\(\s*{spec}\s*\)",
+        source,
+    )
+    if len(decls) != 1:
+        return False
+    rebinds = re.findall(rf"(?<![\w$.]){base}\s*=(?!=)", source)
+    if len(rebinds) > (1 if "require" in decls[0] else 0):
+        return False
+    if re.search(rf"(?<![\w$.]){base}\s*\[|(?<![\w$.]){base}\.(?:promises\.)?{fn}\s*=(?!=)", source):
+        return False
+    # ``function plant(fs) { fs.readdirSync(...) }`` shadows the namespace: every
+    # bare use outside the binding statements must be a member access.
+    spans = _binding_statement_spans(source)
+    for use in re.finditer(rf"(?<![\w$.]){base}(?![\w$])", source):
+        if not any(lo <= use.start() < hi for lo, hi in spans) and not re.match(r"\s*\.", source[use.end() :]):
+            return False
+    return True
+
+
+def _binding_statement_spans(source: str) -> list[tuple[int, int]]:
+    """Offsets of every ``import ... from "..."`` and ``... = require(...)``
+    statement: the places where a bound name may appear without being used."""
+    spans = [m.span() for m in re.finditer(r"\bimport\b[^;]*?\bfrom\s*[\"\x27][^\"\x27]*[\"\x27]", source)]
+    spans += [m.span() for m in re.finditer(r"\b(?:const|let|var)\b[^;=]*=\s*require\(\s*[^)]*\)", source)]
+    return spans
+
+
+def _name_only_called_outside(source: str, name: str, spans: list[tuple[int, int]]) -> bool:
+    """True iff every bare ``name`` outside ``spans`` is followed by ``(``."""
+    for use in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", source):
+        if any(lo <= use.start() < hi for lo, hi in spans):
+            continue
+        if not re.match(r"\s*\(", source[use.end() :]):
+            return False
+    return True
+
+
+_CATALOG_PATTERNS_CACHE: dict[str, list[re.Pattern[str]]] = {}
+
+
+def _fs_callee_is_readonly(source: str, base: str | None, fn: str) -> bool:
+    """True iff ``fn`` (or ``base.fn`` / ``base.promises.fn``) is a read-only
+    node:fs function bound by this file and never rebound."""
+    return _callee_bound_to_module(source, base, fn, _FS_MODULE_SPEC, _FS_READONLY_FNS)
+
+
+def _readonly_call_args_are_inert(source: str, toks: list[tuple[str, int, int]], open_at: int, close: int) -> bool:
+    """True iff the ONE argument between ``source[open_at]`` (``(``) and
+    ``source[close]`` (``)``) is built only from string literals, plain
+    identifiers, ``+`` and calls of node:path ``join`` / ``resolve`` /
+    ``normalize`` or node:os ``homedir``: no helper can receive the path and
+    keep it (``existsSync(ensure(join(h, "LaunchAgents")))``), no ``=`` can
+    store it, and no second argument (``withFileTypes``) can return it."""
+    inner = _source_facts(source).tok_range(open_at, close)
+    depth = 0
+    for idx, (kind, start, end) in enumerate(inner):
+        text = source[start:end]
+        if kind == "str":
+            continue
+        if kind == "punct":
+            if text == "(":
+                depth += 1
+            elif text == ")":
+                depth -= 1
+            elif text == "," and depth == 0:
+                return False
+            elif text != ",":
+                return False
+            continue
+        if kind != "other":
+            return False
+        if text == "+":
+            continue
+        if not re.fullmatch(r"[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*", text):
+            return False
+        nxt = inner[idx + 1] if idx + 1 < len(inner) else None
+        if nxt is not None and nxt[0] == "punct" and source[nxt[1] : nxt[2]] == "(":
+            base, _dot, fn = text.rpartition(".")
+            if not (
+                _callee_bound_to_module(
+                    source, base or None, fn, _PATH_MODULE_SPEC, frozenset({"join", "resolve", "normalize"})
+                )
+                or _callee_bound_to_module(
+                    source, base or None, fn, r"[\"\x27](?:node:)?os[\"\x27]", frozenset({"homedir"})
+                )
+            ):
+                return False
+    return depth == 0
+
+
+def _is_readonly_launchd_dir_lookup(source: str, line_idx: int) -> bool:
+    """True iff every launchd folder name on line ``line_idx`` is only the
+    argument of a read-only node:fs call (issue #312 proof list above)."""
+    lines = _source_facts(source).lines
+    line = lines[line_idx]
+    hits = list(_LAUNCHD_DIR_RE.finditer(line))
+    if not hits or _FILE_LAUNCHD_DANGER_RE.search(source) or _LINE_WRITE_OR_EXEC_RE.search(line):
+        return False
+    patterns = _catalog_rule_patterns("PERSISTENCE")
+    if patterns is None:
+        return False
+    for pat in patterns:
+        for pm in pat.finditer(line):
+            if not _LAUNCHD_DIR_RE.fullmatch(pm.group(0)):
+                return False
+    facts = _source_facts(source)
+    toks = facts.toks()
+    if toks is None:
+        return False
+    line_start = facts.offsets[line_idx]
+    line_end = line_start + len(line)
+    tok_at = facts.tok_index
+    spans: list[tuple[int, int]] = []
+    for cm in _FS_CALL_RE.finditer(line):
+        if not _fs_callee_is_readonly(source, cm.group("base"), cm.group("fn")):
+            continue
+        callee = tok_at(line_start + cm.start())
+        paren = tok_at(line_start + cm.end() - 1)
+        if callee is None or paren is None or toks[callee][0] != "other" or toks[paren][0] != "punct":
+            return False
+        depth = 0
+        close: int | None = None
+        for kind, start, _end in toks[paren:]:
+            if start >= line_end:
+                break
+            if kind == "punct" and source[start] in "([{":
+                depth += 1
+            elif kind == "punct" and source[start] in ")]}":
+                depth -= 1
+                if depth == 0:
+                    close = start
+                    break
+        if close is None:
+            return False  # the call goes on to another line: doubt
+        open_at = line_start + cm.end() - 1
+        if not _readonly_call_args_are_inert(source, toks, open_at, close):
+            return False
+        spans.append((open_at, close))
+    for h in hits:
+        at = line_start + h.start()
+        idx = tok_at(at)
+        if idx is None or toks[idx][0] != "str" or not any(lo < at < hi for lo, hi in spans):
+            return False
+    return True
+
+
+# Orchestrator addendum: the split-name PERSISTENCE row (native
+# ``_detect_concatenated_launchd_dir``) must not newly fire on a READ-ONLY
+# lookup whose folder name is split (``existsSync(join(h, "Launch" + "Agents"))``).
+# The line is re-judged with its adjacent string pieces joined, by the same
+# #312 proof; every proof condition (read-only node:fs callee, inert argument,
+# no write/exec on the line, no ``launchctl`` in the file) still applies, so a
+# split name in a write, an assignment or a multi-line call keeps firing.
+_STRING_PIECE_JOIN_TS_RE: Final[re.Pattern[str]] = re.compile(r"[\"\x27`]\s*\+?\s*[\"\x27`]")
+
+
+def _split_launchd_lookup_is_readonly(source: str, line_idx: int) -> bool:
+    """True iff line ``line_idx`` names a launchd folder ONLY once its string
+    pieces are joined, and the joined line passes ``_is_readonly_launchd_dir_lookup``."""
+    lines = source.split("\n")
+    line = lines[line_idx]
+    if _LAUNCHD_DIR_RE.search(line):
+        return False
+    joined = _STRING_PIECE_JOIN_TS_RE.sub("", line)
+    if not _LAUNCHD_DIR_RE.search(joined):
+        return False
+    rejoined = "\n".join([*lines[:line_idx], joined, *lines[line_idx + 1 :]])
+    return not _lexer_may_misread_strings(rejoined) and _is_readonly_launchd_dir_lookup(rejoined, line_idx)
+
+
+# Issue #317 (section B) — SSRF_ADVANCED catalog pattern 4 matches the NAME of
+# the assigned variable (``target = <...input...>``), so
+# ``const target = toolPath(input);`` fired MAJOR although ``toolPath`` returns
+# ``resolve(process.cwd(), input.file_path)``. node:path ``resolve`` always
+# yields an absolute FILESYSTEM path (``/cwd/...`` or ``C:\\...``), never a URL
+# with an attacker-chosen host, so the value cannot steer a request. Cleared
+# ONLY when the line is exactly ``const <name> = <call>(...);`` and the call is
+# node:path ``resolve`` itself or a same-file ``function`` (declared once, never
+# rebound) whose body has no nested function and whose every ``return`` is a
+# bare node:path ``resolve(...)`` call. ``join``/``normalize`` do not qualify
+# (``join("http://h", x)`` gives ``http:/h/x``, which URL parsers accept).
+_PATH_MODULE_SPEC: Final[str] = r"[\"\x27](?:node:)?path(?:/posix|/win32)?[\"\x27]"
+_SSRF_ASSIGN_LINE_RE: Final[re.Pattern[str]] = re.compile(
+    r"\s*(?:export\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*"
+    r"(?:(?P<base>[A-Za-z_$][\w$]*)\.)?(?P<callee>[A-Za-z_$][\w$]*)\s*\((?P<args>.*)\)\s*;?\s*"
+)
+
+
+# Red-team rt3 S1/S2: the file-wide sink check above reads NAMES, so a sink
+# fetched by a computed or aliased route (``globalThis["fe" + "tch"]``,
+# ``require("ht" + "tps")``) slipped past it. Any doubtful acquisition in the
+# file refuses the clearance: a computed member access (other than a numeric
+# index), a global object indexed by bracket, a ``require`` / dynamic
+# ``import`` whose argument is not one plain string literal, ``require`` reached
+# as a value (``require.main``, ``module.require``, ``createRequire``), any import
+# of a network module (its exports can be aliased or destructured), ``Reflect``,
+# ``eval`` and ``Function``.
+_NET_MODULE_NAMES: Final[str] = (
+    r"(?:node:)?(?:https?|http2|net|tls|dgram|undici|node-fetch|axios|got|request|ws|cross-fetch)"
+)
+_COMPUTED_MEMBER_RE: Final[re.Pattern[str]] = re.compile(r"[\w$)\]]\s*\[\s*(?!\d+\s*\]|\])")
+_DOUBTFUL_NET_ACQUISITION_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:globalThis|global|window|self)\s*\["
+    r"|\brequire\s*\(\s*(?![\"\x27][^\"\x27+`$]*[\"\x27]\s*\))"
+    r"|\bimport\s*\(\s*(?![\"\x27][^\"\x27+`$]*[\"\x27]\s*\))"
+    r"|\brequire\s*[.\[]|\bmodule\s*\.\s*require\b|\bcreateRequire\b"
+    rf"|[\"\x27]{_NET_MODULE_NAMES}[\"\x27]"
+    # Review follow-up: other module loaders and indirect evaluation. Any bare
+    # ``eval`` / ``Function`` word counts (``(0, eval)(...)``, ``cb: Function``).
+    r"|\bReflect\s*\.|(?<![\w$])(?:eval|Function)(?![\w$])"
+    r"|\bgetBuiltinModule\b|\._load\b|\bmodule\s*\.\s*constructor\b"
+    r"|\bprocess\s*\.\s*(?:binding|dlopen|_linkedBinding)\b"
+    r"|\bimportScripts\b|\b(?:vm|worker_threads)\b"
+)
+
+
+def _has_doubtful_net_acquisition(source: str) -> bool:
+    """True iff ``source`` may reach a network sink by a route the name-based
+    sink check cannot see (rt3 S1/S2, list above). The computed-member test
+    runs on CODE only: strings, comments and regex literals are blanked first,
+    so a regex class such as ``\\b[^|]`` is not read as ``b[...]``; a template
+    literal stays visible (its ``${...}`` is code). Unlexable source is doubt."""
+    if _DOUBTFUL_NET_ACQUISITION_RE.search(source):
+        return True
+    toks = _source_facts(source).toks()
+    if toks is None:
+        return True
+    chars = list(source)
+    for kind, start, end in toks:
+        if kind in ("str", "comment"):
+            for k in range(start, end):
+                if chars[k] != "\n":
+                    chars[k] = " "
+    offset = 0
+    for text in source.split("\n"):
+        spans = _js_regex_literal_spans(text)
+        if spans is None:
+            return True
+        for opener, _body_end, end in spans:
+            for k in range(offset + opener, offset + end):
+                chars[k] = " "
+        offset += len(text) + 1
+    return _COMPUTED_MEMBER_RE.search("".join(chars)) is not None
+
+
+def _call_is_node_path_resolve(source: str, base: str | None, callee: str) -> bool:
+    """True iff ``callee(...)`` / ``base.callee(...)`` is node:path ``resolve``."""
+    return callee == "resolve" and _callee_bound_to_module(
+        source, base, callee, _PATH_MODULE_SPEC, frozenset({"resolve"})
+    )
+
+
+def _function_returns_only_path_resolve(source: str, name: str) -> bool:
+    """True iff ``function name(...)`` is declared once in ``source``, never
+    rebound, holds no nested function, and every ``return`` in its body is a
+    bare node:path ``resolve(...)`` call ending the statement."""
+    if len(re.findall(rf"\bfunction\s*\*?\s*{name}\s*[<(]", source)) != 1:
+        return False
+    if re.search(rf"\b(?:const|let|var|class)\s+{name}\b|(?<![\w$.]){name}\s*=(?!=)|\bimport\b[^;]*\b{name}\b", source):
+        return False
+    toks = _source_facts(source).toks()
+    if toks is None:
+        return False
+    texts = [source[s:e] for _k, s, e in toks]
+    start = next(
+        (i for i in range(len(toks) - 1) if texts[i] == "function" and texts[i + 1] == name),
+        None,
+    )
+    if start is None:
+        return False
+    # Skip the parameter list (balanced parens), then anything up to the body ``{``.
+    i = start + 2
+    while i < len(toks) and texts[i] != "(":
+        i += 1
+    depth = 0
+    while i < len(toks):
+        if texts[i] == "(":
+            depth += 1
+        elif texts[i] == ")":
+            depth -= 1
+            if depth == 0:
+                break
+        i += 1
+    while i < len(toks) and texts[i] != "{":
+        i += 1
+    if i >= len(toks):
+        return False
+    body_open = i
+    depth = 0
+    body_close: int | None = None
+    for j in range(body_open, len(toks)):
+        if toks[j][0] == "punct" and texts[j] in "{([":
+            depth += 1
+        elif toks[j][0] == "punct" and texts[j] in "})]":
+            depth -= 1
+            if depth == 0:
+                body_close = j
+                break
+    if body_close is None:
+        return False
+    returns = 0
+    j = body_open + 1
+    while j < body_close:
+        kind, text = toks[j][0], texts[j]
+        if kind == "other" and ("=>" in text or text in ("function", "yield", "class")):
+            return False
+        if kind == "other" and text == "return":
+            returns += 1
+            if j + 2 >= body_close or texts[j + 2] != "(":
+                return False
+            callee = texts[j + 1]
+            base, _dot, fn = callee.rpartition(".")
+            if not _call_is_node_path_resolve(source, base or None, fn):
+                return False
+            depth = 0
+            k = j + 2
+            while k < body_close:
+                if toks[k][0] == "punct" and texts[k] in "([{":
+                    depth += 1
+                elif toks[k][0] == "punct" and texts[k] in ")]}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k += 1
+            nxt = k + 1
+            if k >= body_close or not (nxt == body_close or texts[nxt] == ";" or texts[nxt].startswith(";")):
+                return False
+            if texts[nxt].startswith(";") and texts[nxt] != ";":
+                return False
+            j = nxt
+            continue
+        j += 1
+    return returns > 0
+
+
+def _ssrf_target_is_fs_path(source: str, line: str, match: str) -> bool:
+    """True iff the SSRF_ADVANCED pattern-4 ``match`` is ``const <name> =`` of a
+    node:path ``resolve`` result (directly or through a same-file helper whose
+    every return is one): a filesystem path, not a request target."""
+    if not re.match(r"(?:url|uri|endpoint|target|redirect)\s*=[^=]", match, re.IGNORECASE):
+        return False
+    m = _SSRF_ASSIGN_LINE_RE.fullmatch(line)
+    if m is None or m.group("name").lower() != match.split("=")[0].strip().lower():
+        return False
+    args = m.group("args")
+    # No request may hide in the arguments, and no OTHER SSRF_ADVANCED pattern
+    # may match the line (the scanner reports one match per line).
+    if re.search(r"(?<![\w$])(?:fetch|axios|got|request|https?|net|tls|dgram|undici|WebSocket|XMLHttpRequest)\b", args):
+        return False
+    # No request sink anywhere in the file: on Windows ``resolve("//evil/x")`` is
+    # a UNC path and ``new URL(target, base)`` reads backslashes as slashes, so
+    # the "a path cannot pick a host" argument alone is not relied on.
+    if re.search(
+        r"(?<![\w$])(?:fetch|axios|got|request|WebSocket|XMLHttpRequest|undici|EventSource)\b"
+        r"|\bhttps?\s*\.\s*(?:get|request)\b|\bnew\s+URL\b|\bnet\s*\.\s*(?:connect|createConnection)\b",
+        source,
+    ):
+        return False
+    if _has_doubtful_net_acquisition(source):
+        return False
+    patterns = _catalog_rule_patterns("SSRF_ADVANCED")
+    if patterns is None:
+        return False
+    for pat in patterns:
+        for pm in pat.finditer(line):
+            if not re.match(r"(?:url|uri|endpoint|target|redirect)\s*=[^=]", pm.group(0), re.IGNORECASE):
+                return False
+    depth = 0
+    for ch in args:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if depth < 0:
+            return False  # the call closes before the end of the line
+    if depth != 0:
+        return False
+    base, callee = m.group("base"), m.group("callee")
+    if _call_is_node_path_resolve(source, base, callee):
+        return True
+    return base is None and _function_returns_only_path_resolve(source, callee)
+
+
+# Issue #317 (section A, the ``.test()`` row) — CMD_INJECTION catalog pattern
+# ``(?:;|\||&&)\s*\b(?:curl|...|bash|sh|...)`` matched the alternation INSIDE a
+# detector regex, ``if (/\b(?:bash|sh|zsh)\s+<</.test(cmd)) return true;``. A
+# regex literal whose value goes straight into ``.test(`` / ``.exec(`` (or is
+# the first argument of ``.match(`` / ``.matchAll(`` / ``.search(``) yields a
+# boolean or match data: its text never reaches a process. Cleared ONLY when
+# every CMD_INJECTION catalog match on the line lies inside the body of such a
+# literal; the literal opens in regex position outside any string or comment
+# (file lexer), holds no quote or backtick, and the line has no exec sink, no
+# ``eval``/``Function``, and no ``.source`` / ``toString`` / ``String(`` that
+# could turn a regex back into text. A regex stored in a table (the deny-table
+# rows of the same report) is NOT covered: its later uses are not proven here.
+# No ``}``: after a template ``${...}`` or an object literal a slash divides.
+_JS_REGEX_POSITION_CHARS: Final[str] = "(,=:[!&|?{;"
+_REGEX_TEXT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
+    r"\.\s*source\b|\btoString\b|(?<![\w$])String\s*\(|(?<![\w$])eval\s*\(|(?<![\w$])Function\s*\("
+)
+
+
+def _js_regex_literal_spans(line: str) -> list[tuple[int, int, int]] | None:
+    """``(open, body_end, end)`` of each regex literal on ``line`` opening in
+    regex position (after one of ``_JS_REGEX_POSITION_CHARS``, ``return`` or the
+    line start), or ``None`` when an opener is unterminated (doubt)."""
+    spans: list[tuple[int, int, int]] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "/" or line.startswith("//", i) or line.startswith("/*", i):
+            i += 1
+            continue
+        # Previous non-space character, found by a short backward scan (slicing
+        # the whole prefix at every slash is quadratic on a minified line).
+        p = i - 1
+        while p >= 0 and line[p].isspace():
+            p -= 1
+        prev = line[p] if p >= 0 else ""
+        word_return = (
+            p >= 5 and line[p - 5 : p + 1] == "return" and (p < 6 or not (line[p - 6].isalnum() or line[p - 6] in "_$"))
+        )
+        if prev and prev not in _JS_REGEX_POSITION_CHARS and not word_return:
+            i += 1
+            continue
+        j = i + 1
+        in_class = False
+        while j < n:
+            ch = line[j]
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == "[":
+                in_class = True
+            elif ch == "]":
+                in_class = False
+            elif ch == "/" and not in_class:
+                break
+            j += 1
+        if j >= n:
+            return None
+        k = j + 1
+        while k < n and line[k] in "dgimsuyv":
+            k += 1
+        spans.append((i, j, k))
+        i = k
+    return spans
+
+
+def _lexer_may_misread_strings(source: str) -> bool:
+    """Cached ``_lexer_may_misread_strings_uncached`` (see there)."""
+    return _source_facts(source).lex_doubt()
+
+
+def _lexer_may_misread_strings_uncached(source: str) -> bool:
+    """True iff ``_ts_lex`` may misplace string boundaries in ``source``: it has
+    no regex-literal state, so a quote or backtick inside a regex literal opens
+    a phantom string and flips code and text for the lines after it. Any line
+    holding a regex-position literal with a quote or backtick in its body, or an
+    unterminated one, is doubt for the clears that trust token kinds (issues
+    #312, #314, #317)."""
+    for text in source.split("\n"):
+        spans = _js_regex_literal_spans(text)
+        if spans is None:
+            return True
+        for opener, body_end, _end in spans:
+            if any(q in text[opener + 1 : body_end] for q in '\x27"`'):
+                return True
+    return False
+
+
+def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
+    """True iff every CMD_INJECTION catalog match on line ``line_idx`` sits in a
+    regex literal consumed directly by a match call (proof list above)."""
+    lines = _source_facts(source).lines
+    line = lines[line_idx]
+    if _line_has_exec_sink(line) or _REGEX_TEXT_ESCAPE_RE.search(line):
+        return False
+    patterns = _catalog_rule_patterns("CMD_INJECTION")
+    spans = _js_regex_literal_spans(line)
+    facts = _source_facts(source)
+    toks = facts.toks()
+    if patterns is None or spans is None or toks is None:
+        return False
+    line_start = facts.offsets[line_idx]
+    consumed: list[tuple[int, int]] = []
+    for opener, body_end, end in spans:
+        body = line[opener + 1 : body_end]
+        if any(q in body for q in '\x27"`'):
+            continue
+        at = line_start + opener
+        idx = facts.tok_index(at)
+        if idx is None or toks[idx][0] != "other":
+            continue
+        after = line[end:]
+        head = line[:opener]
+        if re.match(r"\s*\.\s*(?:test|exec)\s*\(", after) or (
+            re.search(r"\.\s*(?:match|matchAll|search)\s*\(\s*$", head) and re.match(r"\s*[),]", after)
+        ):
+            consumed.append((opener + 1, body_end))
+    found = False
+    for pat in patterns:
+        for pm in pat.finditer(line):
+            found = True
+            if not any(lo <= pm.start() and pm.end() <= hi for lo, hi in consumed):
+                return False
+    return found
+
+
+# Issue #314 — CRED_ENV_READ on non-credential configuration and key matching.
+# (1) Catalog pattern ``read(...)\.env\b`` is not word-anchored, so the
+#     ``read`` inside ``threadsEnv`` plus the property ``KEYS.server_threads.env``
+#     fired CRITICAL (llm-externalizer governor/controller.ts), as did the word
+#     "read" in an error-message template next to ``${KEYS.x.env}``. Cleared
+#     ONLY when no other CRED_ENV_READ pattern matches the line, the line has no
+#     ``process.env``, every ``.env`` is a property of an identifier (never a
+#     ``".env"`` / ``/.env`` / ``"prod.env"`` file name: each ``.env`` must sit in
+#     code or in a ``${...}``), and every ``read`` is either inside a
+#     word (``threads``, ``THREAD``: the letter before it is lower case, or both
+#     are upper case) or in the static text of a string or template literal. A
+#     camelCase read word (``doRead(cfg.env)``), ``readFileSync(cfg.env)``,
+#     ``read(process.env)`` and a ``read`` inside ``${...}`` keep firing.
+# (2) Catalog pattern ``secret[_-]?key\s*[:=]`` matched the NAME in
+#     ``const SECRET_KEY =`` whose value (same or next line) is a regex literal
+#     that only recognises secret-shaped key names for redaction (redact.ts). A
+#     regex literal reads nothing. Cleared ONLY for a ``const`` whose whole value
+#     is one regex literal and whose line has no other CRED_ENV_READ match.
+
+
+def _template_interpolation_spans(text: str) -> list[tuple[int, int]] | None:
+    """``(start, end)`` offsets of each ``${...}`` in template-literal ``text``
+    (brace depth aware), or ``None`` when one is unterminated (doubt)."""
+    spans: list[tuple[int, int]] = []
+    i = 0
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+            continue
+        if text.startswith("${", i):
+            depth = 0
+            j = i + 1
+            while j < len(text):
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= len(text):
+                return None
+            spans.append((i, j + 1))
+            i = j + 1
+            continue
+        i += 1
+    return spans
+
+
+def _cred_env_read_is_property_config(source: str, line_idx: int) -> bool:
+    """True iff the CRED_ENV_READ ``read...\\.env`` hit on line ``line_idx`` is a
+    word fragment or prose next to an ``.env`` PROPERTY (proof list above)."""
+    lines = _source_facts(source).lines
+    line = lines[line_idx]
+    patterns = _catalog_rule_patterns("CRED_ENV_READ")
+    if patterns is None:
+        return False
+    read_pats = [p for p in patterns if p.pattern.startswith("read(")]
+    if len(read_pats) != 1 or not read_pats[0].search(line):
+        return False
+    if any(p.search(line) for p in patterns if p is not read_pats[0]):
+        return False
+    if re.search(r"(?<![\w$.])process\s*\.\s*env\b", line):
+        return False
+    facts = _source_facts(source)
+    toks = facts.toks()
+    if toks is None:
+        return False
+    line_start = facts.offsets[line_idx]
+
+    def where(at: int) -> str:
+        """``code``, ``text`` (string or static template text) or ``doubt``."""
+        idx = facts.tok_index(line_start + at)
+        tok = toks[idx] if idx is not None else None
+        if tok is None:
+            return "doubt"
+        if tok[0] == "other":
+            return "code"
+        if tok[0] == "str":
+            return "text"
+        if tok[0] == "tmpl":
+            spans = _template_interpolation_spans(source[tok[1] : tok[2]])
+            if spans is None:
+                return "doubt"
+            offset = line_start + at - tok[1]
+            return "code" if any(lo <= offset < hi for lo, hi in spans) else "text"
+        return "doubt"
+
+    # Every ``.env`` is a PROPERTY in code (``KEYS.x.env``, also inside
+    # ``${...}``): a ``prod.env`` inside a string is a file name and keeps firing.
+    for em in re.finditer(r"\.env\b", line, re.IGNORECASE):
+        prev = line[em.start() - 1] if em.start() else ""
+        if not (prev.isalnum() or prev in "_$") or where(em.start()) != "code":
+            return False
+    for rm in re.finditer(r"read", line, re.IGNORECASE):
+        at = rm.start()
+        prev = line[at - 1] if at else ""
+        if prev.isalpha() and (line[at].islower() or prev.isupper()):
+            continue  # inside a word: ``threads``, ``THREADS``
+        if where(at) != "text":
+            return False
+    return True
+
+
+def _secret_key_name_bound_to_regex(source: str, line_idx: int) -> bool:
+    """True iff line ``line_idx`` is ``const <...SECRET_KEY> =`` whose whole value
+    (on this line or the next non-blank one) is one regex literal (see above)."""
+    lines = source.split("\n")
+    line = lines[line_idx]
+    m = re.fullmatch(
+        r"\s*(?:export\s+)?const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*RegExp\s*)?=\s*(?P<rest>.*?)\s*", line
+    )
+    if m is None or not re.search(r"secret[_-]?key$", m.group("name"), re.IGNORECASE):
+        return False
+    patterns = _catalog_rule_patterns("CRED_ENV_READ")
+    if patterns is None:
+        return False
+    hits = [pm for p in patterns for pm in p.finditer(line)]
+    if len(hits) != 1 or hits[0].start() < m.start("name") or hits[0].end() > m.start("rest"):
+        return False
+    value = m.group("rest")
+    if not value:
+        nxt = next((text for text in lines[line_idx + 1 :] if text.strip()), "")
+        value = nxt.strip()
+    spans = _js_regex_literal_spans(value)
+    if not spans or len(spans) != 1 or spans[0][0] != 0:
+        return False
+    return re.fullmatch(r"\s*;?\s*", value[spans[0][2] :]) is not None
+
+
 # r04 obra FP iter (2026-05-28) — RFC 6455 WebSocket Sec-WebSocket-Accept
 # computation. SHA-1 of (client key + the fixed WebSocket GUID) is MANDATED
 # by the protocol and is NOT used for integrity / authentication, so it is
@@ -1601,25 +2426,23 @@ def _is_unicode_charset_vocab(line: str) -> bool:
     return bool(_UNICODE_VOCAB_CHAR_RE.search(line))
 
 
-_VERSION_STAR_GROUP_RE: Final[re.Pattern[str]] = re.compile(r"\((?:\?:)?\\\.\\d\+\)\*")
+_VERSION_GROUP_RE: Final[re.Pattern[str]] = re.compile(r"\((?:\?:)?\\\.\\d\+\)[*+]")
 
 
 def _is_versionish_regex_quantifier(match: str) -> bool:
-    """True iff a REGEX_DOS match is the anchored-iteration version-number
-    idiom ``(\\.\\d+)+`` / ``(?:\\.\\d+)+`` or its ``*`` form
+    """True iff a REGEX_DOS match is EXACTLY the anchored-iteration
+    version-number group ``(\\.\\d+)+`` / ``(?:\\.\\d+)+`` or its ``*`` form
     ``(\\.\\d+)*`` / ``(?:\\.\\d+)*``. Each iteration begins with a
     LITERAL ``.`` so there is no overlapping-quantifier backtracking —
     linear time, not catastrophic. The classic semver-parsing regex."""
-    if "(\\.\\d+)+" in match or "(?:\\.\\d+)+" in match:
-        return True
-    # Issue #264: a dotted-number group repeats a fixed separator followed by
-    # digits, so matches cannot overlap and ``*`` is as linear as ``+``. The
-    # ``*`` form is accepted ONLY when the match is exactly the group: when the
-    # group sits inside another quantified group the catalog match carries the
-    # outer ``(``/``(?:`` prefix (``((?:\.\d+)*``, ``(?:(\.\d+)*``), so the
-    # full-match fails and nested quantifiers (``((?:\.\d+)*)*``,
-    # ``(?:(\.\d+)*)+``) keep firing.
-    return _VERSION_STAR_GROUP_RE.fullmatch(match) is not None
+    # Issue #264 (FN): the ``+`` form used to be a SUBSTRING test, so a catalog
+    # match carrying an outer prefix (``(?:(?:\.\d+)+``, ``((\.\d+)+``) passed
+    # and the nested ``/^(?:(?:\.\d+)+)+$/`` (exponential in node: 22 groups of
+    # ``.11`` + ``!`` took 85 ms, 24 took over 1 s) was cleared. Both forms are
+    # now accepted ONLY when the match is exactly the group, so a nested
+    # quantifier keeps firing. Callers must still judge the whole line
+    # (adjacent groups, enclosing repeats): this predicate sees one group only.
+    return _VERSION_GROUP_RE.fullmatch(match) is not None
 
 
 # Issue #91 — REGEX_DOS over-fires on a dynamically-built ``new RegExp(...)``
@@ -1879,22 +2702,588 @@ def _regex_open_groups_close_unrepeated(line: str, start: int, depth: int) -> bo
     return depth == 0
 
 
-def _is_anchored_repeat_in_unrepeated_groups(line: str) -> bool:
-    """True iff EVERY catalog REGEX_DOS pattern-2 match on ``line`` is either the
-    #264 version idiom or a delimiter-anchored repeat group (``(?:-[a-z]+)*``)
-    whose enclosing groups are all closed on the line and never repeated
-    themselves — linear time (issue #291). Takes the whole LINE, not the one
-    match the classifier is handed: the scanner reports only the leftmost
-    pattern-2 match per line, so judging it alone would let a safe regex hide a
-    catastrophic one later on the same line (``/macos(?:-a+)*/, /^(a+)+$/``).
+# Issue #264 part (a), comment 4 (FN in the #291 clear): judging each repeat
+# group alone misses two attack shapes. (1) ADJACENT repeat groups that can
+# split the same input in several ways: ``(-[a-z]+)*(-[a-z]+)*`` is linear per
+# group but polynomial (n^k for k groups), and a ``*`` group can be empty, so
+# ``(-a+)*(\.\d+)*(-a+)*`` is ambiguous across its middle group too. (2) A
+# group on one LINE of a multi-line regex (``"(" +`` / ``"(-[a-z]+)*" +`` /
+# ``")*$"``): the enclosing repeat sits on another line the line-scoped parse
+# cannot see. Both now keep the finding firing; any doubt fires too.
+_REGEX_QUANTIFIED_SIMPLE_GROUP_RE: Final[re.Pattern[str]] = re.compile(
+    r"\((?:\?:)?(?P<body>[^()]*)\)(?:[?*+]|\{\d+(?:,\d*)?\})\??"
+)
+_REGEX_LITERAL_BOUNDARY_CHARS: Final[str] = '/\x27"`'
+_JS_STRING_CONCAT_RE: Final[re.Pattern[str]] = re.compile(r"[\x27\"`]\s*\+")
+
+
+def _regex_gap_kind(gap: str, delim: str | None) -> tuple[str, list[tuple[str, bool]]]:
+    """Classify the text between two quantified groups on one line, ``delim``
+    being the literal delimiter that encloses the group left of the gap:
+    ``transparent`` (it can match the empty string, so the groups are adjacent),
+    ``guarded`` (a mandatory token inside enclosing groups: not adjacent here,
+    but a later group may still follow the left one), ``separating`` (a
+    mandatory token, an alternation, or the end of that literal and the start of
+    another), or ``doubt``. Also returns the gap tokens left after group parens
+    are stripped (the only part that can consume input)."""
+    if not gap:
+        return "transparent", []
+    if delim is None or _JS_STRING_CONCAT_RE.search(gap):
+        # A string concatenation (``"..." + "..."``) assembles ONE regex.
+        return "doubt", []
+    delims = 0
+    has_bar = has_paren = False
+    kept: list[str] = []
+    i = 0
+    while i < len(gap):
+        ch = gap[i]
+        if ch == "\\":
+            kept.append(gap[i : i + 2])
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(gap, i)
+            if end is None:
+                return "doubt", []
+            kept.append(gap[i:end])
+            i = end
+            continue
+        if ch == "(":
+            # An opener of a group the right-hand group sits in: strip it.
+            if gap.startswith("(?", i) and not gap.startswith("(?:", i):
+                return "doubt", []
+            has_paren = True
+            i += 3 if gap.startswith("(?:", i) else 1
+            continue
+        if ch == ")":
+            # A closer of a group the left-hand group sits in: strip it with an
+            # optional ``?``; a REPEATED enclosing group is never adjacency.
+            if gap[i + 1 : i + 2] in ("*", "+", "{"):
+                return "doubt", []
+            has_paren = True
+            i += 2 if gap[i + 1 : i + 2] == "?" else 1
+            continue
+        # Only the enclosing delimiter ends the literal; any other quote or
+        # slash is an ordinary regex character (``/(-a+)*\x27?\x27?(-a+)*/``).
+        delims += ch == delim
+        has_bar = has_bar or ch == "|"
+        kept.append(ch)
+        i += 1
+    if delims:
+        # Two literals need a closing AND an opening delimiter.
+        return ("separating" if delims >= 2 else "doubt"), []
+    if has_bar:
+        return ("doubt" if has_paren else "separating"), []
+    rest = "".join(kept)
+    tokens = _regex_body_tokens(rest) if rest else []
+    if tokens is None:
+        return "doubt", []
+    # Zero-width ``\b`` / ``\B`` never separate two groups; a mangled escape
+    # left by the removal fails to compile and lands in doubt. Scanned text is
+    # compiled here, so every compile failure (``x{99999999999}`` raises
+    # OverflowError, not re.error) is doubt, never an exception.
+    core = rest.replace("\\b", "").replace("\\B", "")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            empty = re.fullmatch(core, "") is not None
+    except (re.error, OverflowError, ValueError, RecursionError):
+        return "doubt", []
+    if empty:
+        return "transparent", tokens
+    return ("guarded" if has_paren else "separating"), []
+
+
+def _regex_enclosing_delimiter(line: str, pos: int) -> str | None:
+    """The last literal delimiter character (``/``, quote, backtick) before
+    ``line[pos]``, skipping escapes and character classes; ``None`` if none."""
+    last: str | None = None
+    i = 0
+    while i < pos:
+        ch = line[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(line, i)
+            if end is not None and end <= pos:
+                i = end
+                continue
+        if ch in _REGEX_LITERAL_BOUNDARY_CHARS:
+            last = ch
+        i += 1
+    return last
+
+
+def _regex_group_lead_char(body: str) -> str | None:
+    """The mandatory single literal character a group body starts with, or
+    ``None`` (a class, a wildcard, a quantified or unparsable first token)."""
+    tokens = _regex_body_tokens(body)
+    if not tokens or tokens[0][1]:
+        return None
+    first = tokens[0][0]
+    if first.startswith("\\"):
+        return None if first[1].isalnum() else first[1]
+    if first.startswith("[") or first == ".":
+        return None
+    return first
+
+
+def _regex_repeat_groups_are_ambiguous(line: str) -> bool:
+    """True iff two quantified groups on ``line`` are adjacent (only optional
+    tokens or stripped group parens between them) and the later one can start
+    inside an earlier one of the same run: its lead character is matchable by an
+    earlier group body or gap token, or it has no single literal lead. A
+    ``guarded`` gap keeps the run (an optional enclosing group can be skipped,
+    so a later group may follow an earlier one). Doubt returns True."""
+    run: list[list[tuple[str, bool]] | None] = []
+    prev_start = prev_end = -1
+    for g in _REGEX_QUANTIFIED_SIMPLE_GROUP_RE.finditer(line):
+        if line[g.start() - 1 : g.start()] == "\\":
+            return True
+        if prev_end >= 0:
+            gap = line[prev_end : g.start()]
+            delim = _regex_enclosing_delimiter(line, prev_start) if gap else None
+            kind, gap_tokens = _regex_gap_kind(gap, delim)
+            if kind == "doubt":
+                return True
+            if kind == "separating":
+                run = []
+            elif kind == "transparent":
+                if gap_tokens:
+                    run.append(gap_tokens)
+                lead = _regex_group_lead_char(g.group("body"))
+                for earlier in run:
+                    if earlier is None or lead is None:
+                        return True
+                    if any(_regex_token_can_match(tok, lead) for tok, _ in earlier):
+                        return True
+        run.append(_regex_body_tokens(g.group("body")))
+        prev_start, prev_end = g.start(), g.end()
+    return False
+
+
+def _regex_line_is_fragment(line: str, prev_line: str, next_line: str, start: int, end: int) -> bool:
+    """True iff the regex text around ``line[start:end]`` may continue on another
+    line: a ``+`` concatenation at the end/start of this or a neighbour line, or
+    no literal delimiter before or after the match on this line (the group sits
+    inside a multi-line template literal)."""
+    if line.rstrip().endswith("+") or line.lstrip().startswith("+"):
+        return True
+    if prev_line.rstrip().endswith("+") or next_line.lstrip().startswith("+"):
+        return True
+    if _is_js_comment_line(line):
+        return False
+    before = any(c in line[:start] for c in _REGEX_LITERAL_BOUNDARY_CHARS)
+    after = any(c in line[end:] for c in _REGEX_LITERAL_BOUNDARY_CHARS)
+    return not (before and after)
+
+
+def _regex_literal_start(line: str, pos: int) -> int:
+    """Index of the last literal delimiter (``/``, quote, backtick) before
+    ``line[pos]``, skipping escapes and character classes; ``-1`` if none.
+    Index twin of ``_regex_enclosing_delimiter``."""
+    last = -1
+    i = 0
+    while i < pos:
+        ch = line[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(line, i)
+            if end is not None and end <= pos:
+                i = end
+                continue
+        if ch in _REGEX_LITERAL_BOUNDARY_CHARS:
+            last = i
+        i += 1
+    return last
+
+
+def _regex_prefix_items(text: str, *, allow_end: bool = False) -> list[tuple[str, str, str]] | None:
+    """Tokenise the regex text before a repeat group into ``(kind, token,
+    quantifier)`` items: ``tok`` (one atom), ``open`` / ``close`` (group parens,
+    a close carries its quantifier), ``bar`` (``|``), ``anchor`` (``^``) and
+    ``lookbehind`` (a negative lookbehind of one character class that is followed
+    by that class with ``+``: ``(?<![ \\t])[ \\t]+``). A walk reads ``lookbehind`` as doubt when it reaches it; it
+    only stops mattering when a provable stop lies between it and the group.
+    ``None`` on anything not understood (any other lookaround or a named group,
+    ``$``, unknown alphanumeric escape, bad class, stray quantifier): doubt."""
+    items: list[tuple[str, str, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            # TRDD-VF1288C7: the esbuild shape opens with ``(?<![ \t])[ \t]+``. Returning
+            # None here discarded the whole prefix, so the mandatory ``\{`` that
+            # separates it from the repeat group was never seen and a linear regex
+            # fired. The SAME class must follow with ``+``: only then can no match
+            # start inside a run. ``(?<![x])[ \t]+\{`` rescans a blank run from every
+            # position (quadratic). Do NOT make this item transparent: it stays doubt.
+            if text.startswith("(?<![", i):
+                end = _regex_char_class_end(text, i + 4)
+                if end is not None and text.startswith(")" + text[i + 4 : end] + "+", end):
+                    items.append(("lookbehind", "", ""))
+                    i = end + 1
+                    continue
+            if text.startswith("(?", i) and not text.startswith("(?:", i):
+                return None
+            items.append(("open", "", ""))
+            i += 3 if text.startswith("(?:", i) else 1
+            continue
+        if ch in "|^":
+            items.append(("bar" if ch == "|" else "anchor", "", ""))
+            i += 1
+            continue
+        if ch == ")":
+            suffix = _REGEX_QUANTIFIER_SUFFIX_RE.match(text, i + 1)
+            items.append(("close", "", suffix.group(0) if suffix else ""))
+            i = suffix.end() if suffix else i + 1
+            continue
+        if ch == "$" and allow_end:
+            items.append(("end", "", ""))
+            i += 1
+            continue
+        if ch in "$?*+{":
+            return None
+        if ch == "\\":
+            if i + 1 >= n:
+                return None
+            esc = text[i + 1]
+            if esc.isalnum() and esc not in _REGEX_CLASS_ESCAPES + _REGEX_ZERO_WIDTH_ESCAPES:
+                return None
+            tok = text[i : i + 2]
+            i += 2
+        elif ch == "[":
+            end = _regex_char_class_end(text, i)
+            if end is None:
+                return None
+            tok = text[i:end]
+            i = end
+        else:
+            tok = ch
+            i += 1
+        suffix = _REGEX_QUANTIFIER_SUFFIX_RE.match(text, i)
+        if suffix:
+            i = suffix.end()
+        items.append(("tok", tok, suffix.group(0) if suffix else ""))
+    return items
+
+
+def _regex_separator_chars(token: str) -> str | None:
+    """The characters a mandatory ``token`` matches when it is provably a short
+    list of ASCII punctuation (``_``, ``\\.``, ``[_:]``), else ``None``. Letters
+    and digits never qualify (case folding under an unseen ``i`` flag)."""
+    if token.startswith("\\"):
+        chars = token[1:]
+    elif token.startswith("["):
+        inner = token[1:-1]
+        if not inner or inner.startswith("^") or "\\" in inner or "-" in inner:
+            return None
+        chars = inner
+    else:
+        chars = token
+    if all(c.isascii() and c.isprintable() and not c.isalnum() and not c.isspace() for c in chars):
+        return chars
+    return None
+
+
+def _regex_walk_items(items: list[tuple[str, str, str]], *, backward: bool) -> list[tuple[str, str, str]] | None:
+    """Normalise the regex items on one side of a repeat group for a walk AWAY
+    from the group: reversed when ``backward``; each balanced group becomes
+    ``("open", "", quantifier)`` ... ``("close", "", "")``; a paren of an
+    ENCLOSING group (unbalanced on this side) becomes ``("eclose", "", q)``;
+    ``^`` / ``$`` become ``edge`` on the side where they end the input and
+    ``doubt`` on the other. ``None`` when the parens cannot be matched."""
+    seq = list(reversed(items)) if backward else list(items)
+    out: list[tuple[str, str, str]] = []
+    stack: list[int] = []
+    for kind, tok, quant in seq:
+        opens = kind == ("close" if backward else "open")
+        closes = kind == ("open" if backward else "close")
+        if opens:
+            stack.append(len(out))
+            out.append(("open", "", quant if backward else ""))
+        elif closes:
+            if stack:
+                at = stack.pop()
+                if not backward:
+                    out[at] = ("open", "", quant)
+                out.append(("close", "", ""))
+            else:
+                out.append(("eclose", "", "" if backward else quant))
+        elif kind == "anchor":
+            out.append(("edge" if backward else "doubt", "", ""))
+        elif kind == "end":
+            out.append(("doubt" if backward else "edge", "", ""))
+        else:
+            out.append((kind, tok, quant))
+    return None if stack else out
+
+
+def _regex_walk_match(items: list[tuple[str, str, str]], i: int) -> int | None:
+    """Index of the ``close`` matching the ``open`` at ``items[i]``."""
+    depth = 0
+    for j in range(i, len(items)):
+        if items[j][0] == "open":
+            depth += 1
+        elif items[j][0] == "close":
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
+
+
+def _regex_walk_tok(tok: str, quant: str, feeds: Callable[[str], bool], tokens: list[tuple[str, bool]]) -> str:
+    """One atom of a walk: ``feed`` (an unbounded atom that can take the
+    group input), ``continue`` (it may be empty, or it is not a separator) or
+    ``stop`` (a mandatory ASCII-punctuation atom no group token can match)."""
+    if quant[:1] in ("*", "+", "{") and feeds(tok):
+        return "feed"
+    if quant[:1] in ("*", "?") or quant.startswith("{0"):
+        return "continue"
+    chars = _regex_separator_chars(tok)
+    if chars is not None and not any(_regex_token_can_match(t, c) for t, _ in tokens for c in chars):
+        return "stop"
+    return "continue"
+
+
+def _regex_walk_group(
+    items: list[tuple[str, str, str]], i: int, j: int, feeds: Callable[[str], bool], tokens: list[tuple[str, bool]]
+) -> str:
+    """Walk a balanced group ``items[i..j]`` met on the way: a REPEATED group
+    is left to ``_regex_repeat_groups_are_ambiguous`` unless it nests a group
+    or holds a ``lookbehind`` (doubt: that check cannot see a body with parens);
+    otherwise every alternative is walked. ``feed`` if any feeds,
+    ``stop`` only if the group is mandatory and every alternative stops."""
+    quant = items[i][2]
+    inner = items[i + 1 : j]
+    if quant[:1] in ("*", "+", "{"):
+        return "feed" if any(k in ("open", "lookbehind") for k, _t, _q in inner) else "through"
+    alts: list[list[tuple[str, str, str]]] = [[]]
+    depth = 0
+    for item in inner:
+        if item[0] == "open":
+            depth += 1
+        elif item[0] == "close":
+            depth -= 1
+        if item[0] == "bar" and depth == 0:
+            alts.append([])
+            continue
+        alts[-1].append(item)
+    results = [_regex_walk_seq(alt, feeds, tokens) for alt in alts]
+    if "feed" in results:
+        return "feed"
+    if quant == "" and all(r == "stop" for r in results):
+        return "stop"
+    return "through"
+
+
+def _regex_walk_seq(
+    items: list[tuple[str, str, str]], feeds: Callable[[str], bool], tokens: list[tuple[str, bool]]
+) -> str:
+    """Walk one alternative inside a group: ``feed``, ``stop`` or ``through``."""
+    i = 0
+    while i < len(items):
+        kind, tok, quant = items[i]
+        if kind == "open":
+            j = _regex_walk_match(items, i)
+            if j is None:
+                return "feed"
+            res = _regex_walk_group(items, i, j, feeds, tokens)
+            if res != "through":
+                return res
+            i = j + 1
+            continue
+        if kind == "edge":
+            return "stop"
+        if kind != "tok":
+            return "feed"  # doubt: a stray paren, bar or anchor
+        res = _regex_walk_tok(tok, quant, feeds, tokens)
+        if res != "continue":
+            return res
+        i += 1
+    return "through"
+
+
+def _regex_walk_away(
+    items: list[tuple[str, str, str]], feeds: Callable[[str], bool], tokens: list[tuple[str, bool]]
+) -> bool:
+    """True iff walking the normalised ``items`` away from the repeat group
+    reaches an atom that ``feeds`` the group before a provable stop. Enclosing
+    group parens are crossed (an optional one too); an alternation of an
+    enclosing group ends this branch, so the walk resumes after that group."""
+    i = 0
+    while i < len(items):
+        kind, tok, quant = items[i]
+        if kind == "open":
+            j = _regex_walk_match(items, i)
+            if j is None:
+                return True
+            res = _regex_walk_group(items, i, j, feeds, tokens)
+            if res == "feed":
+                return True
+            if res == "stop":
+                return False
+            i = j + 1
+            continue
+        if kind == "eclose":
+            if quant not in ("", "?"):
+                return True
+            i += 1
+            continue
+        if kind == "bar":
+            depth = 0
+            k = i + 1
+            while k < len(items):
+                if items[k][0] == "open":
+                    depth += 1
+                elif items[k][0] == "close":
+                    depth -= 1
+                elif items[k][0] == "eclose" and depth == 0:
+                    break
+                k += 1
+            if k >= len(items):
+                return False  # a top-level alternation: this branch ends here
+            i = k
+            continue
+        if kind == "edge":
+            return False
+        if kind != "tok":
+            return True
+        res = _regex_walk_tok(tok, quant, feeds, tokens)
+        if res == "feed":
+            return True
+        if res == "stop":
+            return False
+        i += 1
+    return False
+
+
+def _regex_prefix_can_feed_group(line: str, group_start: int, body: str) -> bool:
+    """True iff an UNBOUNDED quantified atom before the repeat group at
+    ``line[group_start]`` can match the group lead, with nothing provably
+    separating them (issue #264 FN): ``/^[a-z-]+(-[a-z]+)*$/`` can split the
+    input between the atom and the group in O(n) ways (quadratic in node:
+    32,000 segments took 6 s). ``_regex_walk_away`` goes back from the group
+    through atoms that may be empty, group parens and every alternative of a
+    group met on the way (earlier REPEAT groups are compared by
+    ``_regex_repeat_groups_are_ambiguous``) and stops at the literal start, a
+    ``^``, or a mandatory punctuation atom no group token can match. Any doubt
+    returns True, which keeps the finding firing."""
+    tokens = _regex_body_tokens(body)
+    lead = _regex_group_lead_char(body)
+    if not tokens or lead is None:
+        return True
+    start = _regex_literal_start(line, group_start)
+    if start < 0:
+        return True
+    # A slash in regex-literal position is the opener itself: an unescaped
+    # ``/`` outside a class cannot sit inside a slash literal
+    # (``/^(?:\/[^/]+)*$/``). Any other delimiter char the group can match may
+    # sit INSIDE the regex text, so the true literal start lies further left.
+    before = line[:start].rstrip()
+    slash_opener = line[start] == "/" and (not before or before[-1] in _JS_REGEX_POSITION_CHARS)
+    if not slash_opener and any(_regex_token_can_match(tok, line[start]) for tok, _ in tokens):
+        return True
+    raw = _regex_prefix_items(line[start + 1 : group_start], allow_end=True)
+    items = _regex_walk_items(raw, backward=True) if raw is not None else None
+    if items is None:
+        return True
+    return _regex_walk_away(items, lambda tok: _regex_token_can_match(tok, lead), tokens)
+
+
+def _regex_tokens_overlap(left: str, right: str) -> bool:
+    """True iff two single regex tokens can match one same character. Errs
+    toward True for a wildcard, a negated class, a negated escape class or a
+    placeholder; otherwise compares over printable ASCII and tab, CASE-FOLDED
+    because the regex flags are not read (``/^x(-[a-z]+)*[A-Z]*$/i``)."""
+    for tok in (left, right):
+        if tok == "." or tok.startswith("[^") or tok in ("\\W", "\\S", "\\D"):
+            return True
+        if _REGEXP_ASSEMBLY_PLACEHOLDER in tok or _REGEXP_OPAQUE_TEMPLATE_ATOM in tok:
+            return True
+
+    def folded(tok: str, c: str) -> bool:
+        return _regex_token_can_match(tok, c) or _regex_token_can_match(tok, c.swapcase())
+
+    return any(folded(left, c) and folded(right, c) for c in map(chr, [9, *range(32, 127)]))
+
+
+def _regex_suffix_can_feed_group(line: str, group_end: int, body: str) -> bool:
+    """True iff an UNBOUNDED atom after the repeat group ending at
+    ``line[group_end]`` can take over input from the group (issue #264 FN,
+    the mirror of ``_regex_prefix_can_feed_group``): it can match the group
+    lead (``/^x(-[a-z]+)*[a-z-]*$/``, 32,000 segments 1.7 s in node) or the
+    last unbounded token of the group (``/^x(-[a-z]+)*[a-z]*$/``, 0.7 s). The
+    walk (``_regex_walk_away``) goes forward through atoms that may be empty,
+    enclosing and inner group parens and every alternative of a group met on
+    the way, and stops at ``$``, the literal end, or a mandatory punctuation
+    atom no group token can match. Doubt returns True."""
+    tokens = _regex_body_tokens(body)
+    lead = _regex_group_lead_char(body)
+    if not tokens or lead is None:
+        return True
+    tail_tok, tail_quant = tokens[-1]
+    # The suffix ends at the literal own closing delimiter only: a quote inside a
+    # slash literal (a quote then ``?`` after the group) is an ordinary atom.
+    start = _regex_literal_start(line, group_end)
+    if start < 0:
+        return True
+    delimiter = line[start]
+    end = group_end
+    while end < len(line):
+        ch = line[end]
+        if ch == "\\":
+            end += 2
+            continue
+        if ch == "[":
+            stop = _regex_char_class_end(line, end)
+            if stop is None:
+                return True
+            end = stop
+            continue
+        if ch == delimiter:
+            break
+        end += 1
+    if end >= len(line):
+        return True
+    raw = _regex_prefix_items(line[group_end:end], allow_end=True)
+    items = _regex_walk_items(raw, backward=False) if raw is not None else None
+    if items is None:
+        return True
+
+    def feeds(tok: str) -> bool:
+        return _regex_token_can_match(tok, lead) or (tail_quant and _regex_tokens_overlap(tail_tok, tok))
+
+    return _regex_walk_away(items, feeds, tokens)
+
+
+def _is_anchored_repeat_in_unrepeated_groups(line: str, prev_line: str = "", next_line: str = "") -> bool:
+    """True iff EVERY catalog REGEX_DOS pattern-2 match on ``line`` is a
+    delimiter-anchored repeat group (``(?:-[a-z]+)*``, the #264 version idiom
+    ``(?:\\.\\d+)*`` included) whose enclosing groups are all closed on the line
+    and never repeated themselves — linear time (issue #291). Takes the whole
+    LINE, not the one match the classifier is handed: the scanner reports only
+    the leftmost pattern-2 match per line, so judging it alone would let a safe
+    regex hide a catastrophic one later on the same line
+    (``/macos(?:-a+)*/, /^(a+)+$/``).
+    Issue #264(a): also False when the line is a fragment of a multi-line regex
+    (``prev_line`` / ``next_line`` are its neighbours) or holds adjacent repeat
+    groups that can split the same input in several ways.
+    Issue #264 (FN): the version idiom is no longer waved through before the
+    enclosing-group check (``/^((\\.\\d+)+)*$/`` was cleared), and a quantified
+    atom before a group that can match its lead keeps the finding firing.
     Any doubt returns False, which keeps the finding firing."""
     found = list(_REGEX_DOS_REPEAT_GROUP_RE.finditer(line))
     if not found:
         return False
     for m in found:
+        if _regex_line_is_fragment(line, prev_line, next_line, m.start(), m.end()):
+            return False
         text = m.group(0)
-        if _is_versionish_regex_quantifier(text):
-            continue
         last = text.rfind("(")
         if text[last - 1 : last] == "\\":
             return False
@@ -1906,7 +3295,49 @@ def _is_anchored_repeat_in_unrepeated_groups(line: str) -> bool:
         opened = _regex_open_groups(line[: m.start() + last])
         if opened is None or not _regex_open_groups_close_unrepeated(line, m.end(), len(opened)):
             return False
-    return True
+        if _regex_prefix_can_feed_group(line, m.start() + last, tail.group("body")):
+            return False
+        if _regex_suffix_can_feed_group(line, m.end(), tail.group("body")):
+            return False
+    return not _regex_repeat_groups_are_ambiguous(line)
+
+
+def _regex_has_nested_repeat(pattern: str) -> bool:
+    r"""True iff a group repeated by ``*``, ``+`` or a brace holds another group
+    and its body carries a quantifier or ``|`` anywhere (``((-[a-z]+)*)*``,
+    ``((?:a)a+)*``). Issue #264 (FN): ``_CATASTROPHIC_REGEX_SHAPE_RE`` reads only
+    paren-free bodies, so the outer repeat of a nested group assembled by
+    ``new RegExp("(" + "(-[a-z]+)*" + ")*$")`` was never judged and the call was
+    cleared as linear. Escape and class aware; an unbalanced or unparsable
+    pattern returns True (doubt keeps the finding firing)."""
+    stack: list[tuple[int, bool]] = []
+    i = 0
+    n = len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "[":
+            end = _regex_char_class_end(pattern, i)
+            if end is None:
+                return True
+            i = end
+            continue
+        if ch == "(":
+            stack.append((i, False))
+        elif ch == ")":
+            if not stack:
+                return True
+            start, has_child = stack.pop()
+            if stack:
+                stack[-1] = (stack[-1][0], True)
+            if has_child and pattern[i + 1 : i + 2] in ("*", "+", "{"):
+                body = pattern[start + 1 : i]
+                if "|" in body or _INNER_QUANTIFIER_RE.search(body):
+                    return True
+        i += 1
+    return bool(stack)
 
 
 def _regex_has_catastrophic_shape(pattern: str, *, delimiter_anchored_ok: bool = False) -> bool:
@@ -1919,7 +3350,17 @@ def _regex_has_catastrophic_shape(pattern: str, *, delimiter_anchored_ok: bool =
 
     ``delimiter_anchored_ok`` (used ONLY by the ``new RegExp(...)`` linearity
     proof) additionally clears a quantified group that is delimiter-anchored
-    (see ``_regex_group_is_delimiter_anchored``): ``(?:\.[0-9A-Za-z-]+)*``."""
+    (see ``_regex_group_is_delimiter_anchored``): ``(?:\.[0-9A-Za-z-]+)*``.
+    A repeated group that holds another group is judged by
+    ``_regex_has_nested_repeat`` and never cleared as delimiter-anchored.
+    Issue #264 (FN): a delimiter-anchored group is cleared only when no
+    unbounded atom before or after it can take over its input and no adjacent
+    repeat group can split the same input (``new RegExp("^[a-z-]+(-[a-z]+)*$")``
+    and ``new RegExp("^(-[a-z]+)*(-[a-z]+)*$")`` were quadratic and cleared)."""
+    if _regex_has_nested_repeat(pattern):
+        return True
+    wrapped = "/" + pattern + "/"
+    cleared = False
     for m in _CATASTROPHIC_REGEX_SHAPE_RE.finditer(pattern):
         if not _regex_body_is_dangerous(m.group("body")):
             continue
@@ -1929,9 +3370,1075 @@ def _regex_has_catastrophic_shape(pattern: str, *, delimiter_anchored_ok: bool =
             and not m.group(0).startswith(("(?=", "(?!"))
             and _regex_group_is_delimiter_anchored(m.group("body"))
         ):
+            body = m.group("body")
+            if _regex_prefix_can_feed_group(wrapped, m.start() + 1, body) or _regex_suffix_can_feed_group(
+                wrapped, m.end() + 1, body
+            ):
+                return True
+            cleared = True
             continue
         return True
-    return False
+    return cleared and _regex_repeat_groups_are_ambiguous(wrapped)
+
+
+# Issue #264 (FN on clean HEAD: ``/^(\w+\s?)*$/`` drew no finding at all) and
+# issue #317 section D (``/^[a-z]+(?:[A-Z][a-z]+)*$/`` fired although every
+# iteration must start with a letter the loop body cannot hold). Catalog pattern
+# 2 only sees a group whose body ENDS in ``+`` or ``*``, so ``(\w+\s?)*``,
+# ``(a|a)*`` and ``(.*a){12}`` slipped past it, while the line-local delimiter
+# proof below only knows one punctuation lead. This is a STRUCTURAL proof over
+# ONE complete JS regex: it is parsed into atoms (character sets), sequences,
+# alternations and loops, turned into a position automaton (Glushkov) in which
+# every loop adds its OWN back edges (so ``(a*)*`` keeps two parallel ``a -> a``
+# edges, one per loop, as a backtracking engine does), and the automaton is
+# searched for the two shapes that make backtracking super-linear: EDA (one
+# state with two different loops on the same input: exponential) and IDA (two
+# states p != q with p->p, p->q and q->q on the same input: polynomial).
+# Neither present => the number of paths for any input is bounded, so the
+# backtracking work is linear. Character sets are SUPERSETS of what the engine
+# matches (ASCII exact; every non-ASCII char folded into a "space" or a
+# "non-space" bucket; ``i`` folds both cases plus the Unicode folds), anchors
+# and lookarounds are dropped (a superset language), and a counted loop
+# ``X{n,m}`` (m >= 2) is modelled as an unbounded loop: each approximation can
+# only ADD paths, so it can make a regex look ambiguous, never make an
+# ambiguous one look linear. Anything not parsed (back references, the ``v``
+# flag, modifiers, a bad escape), and any automaton over the size or work budget,
+# is NOT proven: the caller keeps the finding.
+_JSRE_OTHER_SPACE: Final[int] = 1 << 128
+_JSRE_OTHER_NONSPACE: Final[int] = 1 << 129
+_JSRE_OTHER: Final[int] = _JSRE_OTHER_SPACE | _JSRE_OTHER_NONSPACE
+_JSRE_ASCII: Final[int] = (1 << 128) - 1
+_JSRE_ALL: Final[int] = (1 << 130) - 1
+_JSRE_MAX_PATTERN: Final[int] = 4000
+_JSRE_MAX_POSITIONS: Final[int] = 400
+# ``^`` / ``$`` without the ``m`` flag are atoms on two pseudo characters that
+# no character set holds: a path through ``$`` cannot read on (a superset
+# model would let ``"[^"]*(?:"|$)`` end a quoted run anywhere and look
+# ambiguous), and ``^`` can only be read first.
+_JSRE_START: Final[int] = 1 << 130
+_JSRE_END: Final[int] = 1 << 131
+# Largest counted loop ``X{n,m}`` expanded copy by copy (beyond it the loop is
+# modelled as unbounded, a superset).
+_JSRE_MAX_EXPANDED_COUNT: Final[int] = 32
+# Counted loops over a body WITH a choice in it are expanded only up to this
+# count (the ambiguity of a few copies is a constant factor).
+_JSRE_SMALL_COUNT: Final[int] = 4
+_JSRE_WORK_BUDGET: Final[int] = 400_000
+_JSRE_REGEX_KEYWORDS: Final[frozenset[str]] = frozenset(
+    {
+        "return",
+        "typeof",
+        "case",
+        "do",
+        "else",
+        "in",
+        "of",
+        "new",
+        "delete",
+        "void",
+        "throw",
+        "instanceof",
+        "yield",
+        "await",
+    }
+)
+
+
+def _jsre_mask(chars: str) -> int:
+    """Bit mask of ``chars``: bit ``ord(c)`` for ASCII, else one of the two buckets."""
+    m = 0
+    for c in chars:
+        o = ord(c)
+        if o < 128:
+            m |= 1 << o
+        elif c.isspace():
+            m |= _JSRE_OTHER_SPACE
+        else:
+            m |= _JSRE_OTHER_NONSPACE
+    return m
+
+
+_JSRE_DIGIT: Final[int] = _jsre_mask("0123456789")
+_JSRE_WORD: Final[int] = _jsre_mask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
+_JSRE_SPACE: Final[int] = _jsre_mask("\t\n\v\f\r ") | _JSRE_OTHER_SPACE
+_JSRE_LETTERS: Final[int] = _jsre_mask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+
+
+def _jsre_fold(mask: int, flags: str) -> int:
+    """Superset of ``mask`` under the ``i`` flag: both ASCII cases, the non-ASCII
+    bucket (Unicode case partners), and ``s``/``k`` reached from it (ſ, K)."""
+    if "i" not in flags:
+        return mask
+    for o in range(65, 91):
+        if mask & (1 << o) or mask & (1 << (o + 32)):
+            mask |= (1 << o) | (1 << (o + 32))
+    if mask & _JSRE_LETTERS:
+        mask |= _JSRE_OTHER_NONSPACE
+    if mask & _JSRE_OTHER_NONSPACE:
+        mask |= _jsre_mask("sSkK")
+    return mask
+
+
+def _jsre_class_escape(e: str, flags: str) -> tuple[int, int]:
+    """``(mask, fully_covered_buckets)`` of ``\\d \\D \\w \\W \\s \\S``."""
+    if e == "d":
+        return _JSRE_DIGIT, 0
+    if e == "D":
+        return _JSRE_ALL & ~_JSRE_DIGIT, _JSRE_OTHER
+    if e == "w":
+        return _JSRE_WORD | (_JSRE_OTHER_NONSPACE if "i" in flags else 0), 0
+    if e == "W":
+        return _JSRE_ALL & ~_JSRE_WORD, _JSRE_OTHER
+    if e == "s":
+        return _JSRE_SPACE, _JSRE_OTHER_SPACE
+    return _JSRE_ALL & ~_JSRE_SPACE, _JSRE_OTHER_NONSPACE
+
+
+def _jsre_escape(p: str, i: int, flags: str, in_class: bool) -> tuple[str, object, int] | None:
+    """Parse the escape at ``p[i] == "\\\\"``: ``("set", (mask, full, opaque), end)``,
+    ``("char", ch, end)``, ``("eps", None, end)``, or ``None`` (not proven:
+    back reference, octal, an escape whose meaning is in doubt)."""
+    n = len(p)
+    if i + 1 >= n:
+        return None
+    e = p[i + 1]
+    unicode_mode = "u" in flags or "v" in flags
+    if e in "dDwWsS":
+        mask, full = _jsre_class_escape(e, flags)
+        return "set", (mask, full, False), i + 2
+    if e in "bB":
+        if not in_class:
+            return "eps", None, i + 2
+        return ("char", "\x08", i + 2) if e == "b" else None
+    if e in "pP":
+        if not unicode_mode:
+            return "char", e, i + 2
+        close = p.find("}", i + 2)
+        if not p.startswith("{", i + 2) or close < 0:
+            return None
+        return "set", (_JSRE_ALL, 0, True), close + 1
+    if e.isdigit():
+        if e != "0" and not in_class:
+            j = i + 1
+            while j < n and p[j].isdigit():
+                j += 1
+            return "backref", int(p[i + 1 : j]), j
+        if e == "0" and not (i + 2 < n and p[i + 2].isdigit()):
+            return "char", "\x00", i + 2
+        return None
+    if e == "k":
+        close = p.find(">", i + 3)
+        if not in_class and p.startswith("<", i + 2) and close > 0:
+            return "named", p[i + 3 : close], close + 1
+        return None
+    simple = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
+    if e in simple:
+        return "char", simple[e], i + 2
+    if e == "c":
+        if i + 2 < n and p[i + 2].isascii() and p[i + 2].isalpha():
+            return "char", chr(ord(p[i + 2]) % 32), i + 3
+        return None
+    hexdigits = "0123456789abcdefABCDEF"
+    if e == "x":
+        if i + 3 < n and p[i + 2] in hexdigits and p[i + 3] in hexdigits:
+            return "char", chr(int(p[i + 2 : i + 4], 16)), i + 4
+        return ("char", "x", i + 2) if not unicode_mode else None
+    if e == "u":
+        if unicode_mode and p.startswith("{", i + 2):
+            close = p.find("}", i + 3)
+            digits = p[i + 3 : close] if close > 0 else ""
+            if not digits or any(d not in hexdigits for d in digits) or int(digits, 16) > 0x10FFFF:
+                return None
+            return "char", chr(int(digits, 16)), close + 1
+        if len(p[i + 2 : i + 6]) == 4 and all(d in hexdigits for d in p[i + 2 : i + 6]):
+            return "char", chr(int(p[i + 2 : i + 6], 16)), i + 6
+        return ("char", "u", i + 2) if not unicode_mode else None
+    if e.isascii() and e.isalnum() and unicode_mode:
+        return None  # an identity escape of a letter is a syntax error under u
+    return "char", e, i + 2
+
+
+def _jsre_range_mask(lo: str, hi: str) -> int:
+    """Mask of the class range ``lo-hi`` (ASCII part exact, any non-ASCII part
+    widened to both buckets)."""
+    a, b = ord(lo), ord(hi)
+    m = 0
+    for o in range(a, min(b, 127) + 1):
+        m |= 1 << o
+    if b >= 128:
+        m |= _JSRE_OTHER
+    return m
+
+
+def _jsre_class(p: str, i: int, flags: str) -> tuple[int, int] | None:
+    """``(mask, end)`` of the ``[...]`` class at ``p[i]``, or ``None`` on doubt.
+    JS-accurate on the ``-`` rules: ``[a-z-_]`` holds a literal ``-`` (a ``-``
+    right after a range, or next to a class escape, is literal)."""
+    if "v" in flags:
+        return None  # ``v``-mode class set syntax (nesting, ``&&``, ``--``) is not parsed
+    n = len(p)
+    j = i + 1
+    neg = j < n and p[j] == "^"
+    if neg:
+        j += 1
+    mask = full = 0
+    opaque = False
+
+    def item(k: int) -> tuple[str, object, int] | None:
+        if p[k] == "\\":
+            return _jsre_escape(p, k, flags, True)
+        return "char", p[k], k + 1
+
+    while j < n and p[j] != "]":
+        got = item(j)
+        if got is None or got[0] == "eps":
+            return None
+        kind, val, j = got
+        if kind == "set":
+            m, f, o = cast("tuple[int, int, bool]", val)
+            mask |= m
+            full |= f
+            opaque = opaque or o
+            continue
+        lo = str(val)
+        if j + 1 < n and p[j] == "-" and p[j + 1] != "]":
+            nxt = item(j + 1)
+            if nxt is None or nxt[0] == "eps":
+                return None
+            if nxt[0] == "char":
+                hi = str(nxt[1])
+                if ord(hi) < ord(lo):
+                    return None
+                mask |= _jsre_range_mask(lo, hi)
+                j = nxt[2]
+                continue
+            # ``[a-\d]``: annex B reads the ``-`` and both sides literally.
+            m, f, o = cast("tuple[int, int, bool]", nxt[1])
+            mask |= _jsre_mask(lo + "-") | m
+            full |= f
+            opaque = opaque or o
+            j = nxt[2]
+            continue
+        mask |= _jsre_mask(lo)
+    if j >= n:
+        return None
+    if neg:
+        if opaque:
+            mask = _JSRE_ALL
+        else:
+            mask = (_JSRE_ASCII & ~mask) | (_JSRE_OTHER & ~full)
+    return _jsre_fold(mask, flags), j + 1
+
+
+_JSRE_BRACE_QUANT_RE: Final[re.Pattern[str]] = re.compile(r"\{(\d+)(?:(,)(\d*))?\}")
+
+
+def _jsre_count_captures(p: str) -> int:
+    """Number of capturing groups in ``p`` (escape and class aware)."""
+    count = 0
+    i = 0
+    in_class = False
+    while i < len(p):
+        ch = p[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = ch != "]"
+        elif ch == "[":
+            in_class = True
+        elif ch == "(" and (
+            not p.startswith("(?", i) or (p.startswith("(?<", i) and not p.startswith(("(?<=", "(?<!"), i))
+        ):
+            count += 1
+        i += 1
+    return count
+
+
+def _jsre_lengths(node: tuple) -> tuple[int, int | None]:
+    """``(min, max)`` length of the strings ``node`` matches (``None`` = unbounded)."""
+    kind = node[0]
+    if kind == "atom":
+        return 1, 1
+    if kind in ("eps", "look"):
+        return 0, 0
+    if kind in ("seq", "alt"):
+        parts = [_jsre_lengths(c) for c in node[1]]
+        if not parts:
+            return 0, 0
+        if kind == "seq":
+            hi_s: int | None = 0
+            for _lo, hi in parts:
+                hi_s = None if hi_s is None or hi is None else hi_s + hi
+            return sum(lo for lo, _ in parts), hi_s
+        his = [hi for _, hi in parts]
+        return min(lo for lo, _ in parts), None if None in his else max(h for h in his if h is not None)
+    _, child, lo, hi = node
+    clo, chi = _jsre_lengths(child)
+    return clo * lo, None if hi is None or chi is None else chi * hi
+
+
+def _jsre_union(node: tuple) -> int:
+    """Union of every atom mask in ``node``."""
+    kind = node[0]
+    if kind == "atom":
+        atom_mask: int = node[1]
+        return atom_mask
+    if kind in ("seq", "alt"):
+        m = 0
+        for c in node[1]:
+            m |= _jsre_union(c)
+        return m
+    if kind == "rep":
+        return _jsre_union(node[1])
+    return 0
+
+
+def _jsre_backref_node(group: tuple, skippable: bool = False) -> tuple:
+    """Superset model of a back reference to ``group``: one atom when the group
+    always matches exactly one character, else a loop over every character the
+    group can hold (the reference matches one fixed string of that alphabet).
+    ``skippable``: the group may not take part (inside an alternation branch, an
+    optional or ``*`` repeat, a lookaround), so the reference may match empty."""
+    lo, hi = _jsre_lengths(group)
+    union = _jsre_union(group)
+    if skippable:
+        lo = 0
+    if hi == 0 or not union:
+        return ("eps",)
+    if lo == 1 and hi == 1:
+        return ("atom", union)
+    if hi == 1:
+        return ("rep", ("atom", union), 0, 1)
+    return ("rep", ("atom", union), 0 if lo == 0 else 1, None)
+
+
+class _JsReParser:
+    """Recursive-descent parser of one JS regex into nested tuples:
+    ``("eps",)``, ``("atom", mask)``, ``("seq", [..])``, ``("alt", [..])``,
+    ``("rep", node, min, max_or_None)``, ``("look", node)``. ``None`` from
+    ``parse`` = not proven (syntax not understood)."""
+
+    def __init__(self, pattern: str, flags: str) -> None:
+        self.p = pattern
+        self.flags = flags
+        self.i = 0
+        self.total_captures = _jsre_count_captures(pattern)
+        self.next_capture = 0
+        self.closed: dict[int, tuple] = {}
+        self.names: dict[str, int] = {}
+        self.skippable: set[int] = set()
+
+    def parse(self) -> tuple | None:
+        try:
+            node = self.disjunction()
+        except ValueError:
+            return None
+        if node is None or self.i != len(self.p):
+            return None
+        return node
+
+    def disjunction(self) -> tuple | None:
+        cap_before = self.next_capture
+        alts = [self.alternative()]
+        while self.i < len(self.p) and self.p[self.i] == "|":
+            self.i += 1
+            alts.append(self.alternative())
+        if any(a is None for a in alts):
+            return None
+        if len(alts) > 1:
+            # A group in one branch may not take part in the match: a reference
+            # to it then matches the empty string.
+            self.skippable.update(range(cap_before + 1, self.next_capture + 1))
+            return ("alt", alts)
+        return alts[0]
+
+    def alternative(self) -> tuple | None:
+        items: list[tuple] = []
+        while self.i < len(self.p) and self.p[self.i] not in "|)":
+            term = self.term()
+            if term is None:
+                return None
+            items.append(term)
+        return ("seq", items)
+
+    def quantifier(self) -> tuple[int, int | None] | None:
+        p, i = self.p, self.i
+        if i >= len(p):
+            return None
+        if p[i] in "*+?":
+            q = {"*": (0, None), "+": (1, None), "?": (0, 1)}[p[i]]
+            self.i += 1
+        else:
+            m = _JSRE_BRACE_QUANT_RE.match(p, i)
+            if m is None:
+                return None
+            lo = int(m.group(1))
+            hi = lo if m.group(2) is None else (int(m.group(3)) if m.group(3) else None)
+            if hi is not None and hi < lo:
+                raise ValueError("bad range")
+            q = (lo, hi)
+            self.i = m.end()
+        if self.i < len(p) and p[self.i] == "?":
+            self.i += 1  # lazy: same language, same paths
+        if self.i < len(p) and (p[self.i] in "*+?" or _JSRE_BRACE_QUANT_RE.match(p, self.i)):
+            raise ValueError("double quantifier")
+        return q
+
+    def backref(self, num: int) -> tuple | None:
+        """Node for ``\\num``: modelled from a closed group, empty for a forward
+        or self reference (JS matches those as empty), ``None`` for a number
+        with no group (a legacy octal escape: not proven)."""
+        if num in self.closed:
+            return _jsre_backref_node(self.closed[num], num in self.skippable)
+        if num <= self.total_captures:
+            return ("eps",)
+        return None
+
+    def term(self) -> tuple | None:
+        p, i, flags = self.p, self.i, self.flags
+        cap_before = self.next_capture
+        c = p[i]
+        atom: tuple | None
+        if c in "^$":
+            self.i += 1
+            if "m" in flags:
+                atom = ("eps",)
+            else:
+                atom = ("atom", _JSRE_START if c == "^" else _JSRE_END)
+            quantifiable = False
+        elif c == "(":
+            look = p.startswith(("(?=", "(?!"), i)
+            lookbehind = p.startswith(("(?<=", "(?<!"), i)
+            capture: int | None = None
+            if p.startswith("(?:", i):
+                self.i += 3
+            elif look:
+                self.i += 3
+            elif lookbehind:
+                self.i += 4
+            elif p.startswith("(?<", i):
+                close = p.find(">", i + 3)
+                name = p[i + 3 : close] if close > 0 else ""
+                if not name or not all(ch.isalnum() or ch in "_$" for ch in name):
+                    return None
+                self.i = close + 1
+                self.next_capture += 1
+                capture = self.next_capture
+                self.names[name] = capture
+            elif p.startswith("(?", i):
+                return None  # modifiers ``(?i:...)`` and anything else unknown
+            else:
+                self.i += 1
+                self.next_capture += 1
+                capture = self.next_capture
+            inner = self.disjunction()
+            if inner is None or self.i >= len(p) or p[self.i] != ")":
+                return None
+            self.i += 1
+            if capture is not None:
+                self.closed[capture] = inner
+            if look or lookbehind:
+                self.skippable.update(range(cap_before + 1, self.next_capture + 1))
+                atom = ("look", inner)
+                quantifiable = False
+            else:
+                atom = inner
+                quantifiable = True
+        elif c == ".":
+            self.i += 1
+            atom = ("atom", _JSRE_ALL)
+            quantifiable = True
+        elif c == "[":
+            got = _jsre_class(p, i, flags)
+            if got is None:
+                return None
+            atom = ("atom", got[0])
+            self.i = got[1]
+            quantifiable = True
+        elif c == "\\":
+            esc = _jsre_escape(p, i, flags, False)
+            if esc is None:
+                return None
+            kind, val, self.i = esc
+            quantifiable = True
+            if kind == "eps":
+                atom = ("eps",)
+                quantifiable = False
+            elif kind == "set":
+                atom = ("atom", _jsre_fold(val[0], flags))  # type: ignore[index]
+            elif kind == "backref":
+                atom = self.backref(int(val))  # type: ignore[call-overload]
+            elif kind == "named":
+                if str(val) in self.names:
+                    atom = self.backref(self.names[str(val)])
+                elif self.total_captures:
+                    atom = ("eps",)  # a reference to a group not yet closed
+                else:
+                    return None
+            else:
+                atom = ("atom", _jsre_fold(_jsre_mask(str(val)), flags))
+            if atom is None:
+                return None
+        elif c in "*+?" or (c == "{" and _JSRE_BRACE_QUANT_RE.match(p, i)):
+            return None  # nothing to repeat
+        else:
+            self.i += 1
+            atom = ("atom", _jsre_fold(_jsre_mask(c), flags))
+            quantifiable = True
+        q = self.quantifier()
+        if q is not None and q[0] == 0:
+            self.skippable.update(range(cap_before + 1, self.next_capture + 1))
+        if q is None:
+            return atom
+        if not quantifiable:
+            return None
+        return ("rep", atom, q[0], q[1])
+
+
+class _JsReAutomaton:
+    """Glushkov position automaton with one edge per (construct, pair): a loop
+    adds its own back edges even when an inner loop already joined the same
+    two positions, which is what makes ``(a*)*`` two-path ambiguous."""
+
+    def __init__(self) -> None:
+        self.masks: list[int] = [0]  # position 0 = start
+        self.edges: list[tuple[int, int, int]] = []
+        self.looks: list[tuple] = []
+
+    def _link(self, srcs: list[int], dsts: list[int]) -> None:
+        for s in srcs:
+            for d in dsts:
+                self.edges.append((s, d, len(self.edges)))
+        if len(self.masks) > _JSRE_MAX_POSITIONS + 1 or len(self.edges) > _JSRE_WORK_BUDGET:
+            raise ValueError("too large")
+
+    def build(self, node: tuple) -> tuple[bool, list[int], list[int]]:
+        kind = node[0]
+        if kind == "eps":
+            return True, [], []
+        if kind == "look":
+            self.looks.append(node[1])
+            return True, [], []
+        if kind == "atom":
+            self.masks.append(node[1])
+            if len(self.masks) > _JSRE_MAX_POSITIONS + 1:
+                raise ValueError("too large")
+            pos = len(self.masks) - 1
+            return False, [pos], [pos]
+        if kind == "seq":
+            nullable = True
+            first: list[int] = []
+            last: list[int] = []
+            for child in node[1]:
+                cn, cf, cl = self.build(child)
+                self._link(last, cf)
+                if nullable:
+                    first = first + cf
+                last = cl + last if cn else cl
+                nullable = nullable and cn
+            return nullable, first, last
+        if kind == "alt":
+            nullable, first, last = False, [], []
+            for child in node[1]:
+                cn, cf, cl = self.build(child)
+                nullable = nullable or cn
+                first = first + cf
+                last = last + cl
+            return nullable, first, last
+        # rep
+        _, child, lo, hi = node
+        if hi == 0:
+            return True, [], []
+        counted = (hi is not None and hi >= 2) or (hi is None and lo >= 2)
+        top = lo if hi is None else hi
+        if counted and ((not _jsre_has_choice(child) and top <= _JSRE_MAX_EXPANDED_COUNT) or top <= _JSRE_SMALL_COUNT):
+            # A counted loop is expanded copy by copy (``X{3}`` = X X X; the
+            # optional tail ``X{1,3}`` = X (X (X)?)?, one path per count, as the
+            # engine counter has; ``X{2,}`` = X X X*), so ``(\d{3})+`` is not
+            # read as the nested loop ``(\d+)+``. Only for a body with no choice
+            # in it, or a count of at most _JSRE_SMALL_COUNT: copies of a body
+            # WITH a choice form no cycle, so ``(a|a){25}`` (2^25 paths, 3.9 s
+            # in node) would look linear. Every other count falls through to the
+            # unbounded model below (a superset that sees that ambiguity).
+            copies: list[tuple] = [child] * lo
+            if hi is None:
+                copies.append(("rep", child, 0, None))
+            elif hi > lo:
+                tail: tuple = ("rep", child, 0, 1)
+                for _ in range(hi - lo - 1):
+                    tail = ("rep", ("seq", [child, tail]), 0, 1)
+                copies.append(tail)
+            return self.build(("seq", copies))
+        cn, cf, cl = self.build(child)
+        if hi is None or hi >= 2:
+            if lo >= 2 and cn:
+                # At least two forced iterations of a body that can match empty:
+                # each may be empty or not, a choice the unbounded model hides.
+                raise ValueError("nullable counted body")
+            self._link(cl, cf)
+        return cn or lo == 0, cf, cl
+
+
+def _jsre_has_choice(node: tuple) -> bool:
+    """True iff ``node`` can match one input in more than one way locally: it
+    holds an alternation, a lookaround, or a quantifier with min != max."""
+    kind = node[0]
+    if kind in ("eps", "atom"):
+        return False
+    if kind == "look":
+        return True
+    if kind == "alt":
+        return True
+    if kind == "seq":
+        return any(_jsre_has_choice(c) for c in node[1])
+    _, child, lo, hi = node
+    return lo != hi or _jsre_has_choice(child)
+
+
+def _jsre_has_candidate(node: tuple, inside_loop: bool = False) -> bool:
+    """True iff a loop (max >= 2) holds a quantifier, an alternation or a
+    lookaround: the nested shapes this proof is asked to judge."""
+    kind = node[0]
+    if kind in ("eps", "atom"):
+        return False
+    if kind == "look":
+        return inside_loop or _jsre_has_candidate(node[1])
+    if kind == "alt":
+        if inside_loop and len(node[1]) > 1:
+            return True
+        return any(_jsre_has_candidate(c, inside_loop) for c in node[1])
+    if kind == "seq":
+        return any(_jsre_has_candidate(c, inside_loop) for c in node[1])
+    _, child, _lo, hi = node
+    if inside_loop:
+        return True
+    return _jsre_has_candidate(child, hi is None or hi >= 2)
+
+
+def _jsre_sccs(n: int, succ: list[list[int]]) -> list[int]:
+    """Iterative Tarjan: component id of every node ``0..n-1``."""
+    index = [0] * n
+    low = [0] * n
+    on_stack = [False] * n
+    comp = [-1] * n
+    seen = [False] * n
+    stack: list[int] = []
+    counter = 0
+    comps = 0
+    for root in range(n):
+        if seen[root]:
+            continue
+        work = [(root, 0)]
+        while work:
+            v, k = work.pop()
+            if k == 0:
+                seen[v] = True
+                index[v] = low[v] = counter
+                counter += 1
+                stack.append(v)
+                on_stack[v] = True
+            recursed = False
+            while k < len(succ[v]):
+                w = succ[v][k]
+                k += 1
+                if not seen[w]:
+                    work.append((v, k))
+                    work.append((w, 0))
+                    recursed = True
+                    break
+                if on_stack[w]:
+                    low[v] = min(low[v], index[w])
+            if recursed:
+                continue
+            if low[v] == index[v]:
+                while True:
+                    w = stack.pop()
+                    on_stack[w] = False
+                    comp[w] = comps
+                    if w == v:
+                        break
+                comps += 1
+            if work:
+                parent = work[-1][0]
+                low[parent] = min(low[parent], low[v])
+    return comp
+
+
+def _jsre_automaton_is_linear(auto: _JsReAutomaton) -> bool:
+    """True iff the automaton has neither EDA nor IDA (see the block comment)."""
+    m = len(auto.masks)
+    masks = auto.masks
+    out: list[list[tuple[int, int]]] = [[] for _ in range(m)]
+    for s, d, e in auto.edges:
+        out[s].append((d, e))
+    work = 0
+    # EDA: pair graph over positions 1..m-1, reached from the diagonal.
+    pid: dict[tuple[int, int], int] = {}
+    pairs: list[tuple[int, int]] = []
+    succ: list[list[int]] = []
+    off_edges: list[tuple[int, int]] = []
+    todo: list[int] = []
+    for p in range(1, m):
+        pid[(p, p)] = len(pairs)
+        pairs.append((p, p))
+        succ.append([])
+        todo.append(pid[(p, p)])
+    while todo:
+        u = todo.pop()
+        p, q = pairs[u]
+        for p1, e1 in out[p]:
+            for q1, e2 in out[q]:
+                work += 1
+                if work > _JSRE_WORK_BUDGET:
+                    return False
+                if not masks[p1] & masks[q1]:
+                    continue
+                key = (p1, q1)
+                v = pid.get(key)
+                if v is None:
+                    v = len(pairs)
+                    pid[key] = v
+                    pairs.append(key)
+                    succ.append([])
+                    todo.append(v)
+                succ[u].append(v)
+                if e1 != e2:
+                    off_edges.append((u, v))
+    comp = _jsre_sccs(len(pairs), succ)
+    diag_comps = {comp[pid[(p, p)]] for p in range(1, m)}
+    for u, v in off_edges:
+        if comp[u] == comp[v] and comp[u] in diag_comps:
+            return False
+    # IDA: p != q, both on a cycle, q reachable from p, and one word w with
+    # p->p, p->q and q->q (triple product from (p, p, q) to (p, q, q)).
+    nfa_succ = [[d for d, _ in out[p]] for p in range(m)]
+    ncomp = _jsre_sccs(m, nfa_succ)
+    sizes: dict[int, int] = {}
+    for c in ncomp:
+        sizes[c] = sizes.get(c, 0) + 1
+    cyclic = [sizes[ncomp[p]] > 1 or p in nfa_succ[p] for p in range(m)]
+    for p in range(1, m):
+        if not cyclic[p]:
+            continue
+        reach = {p}
+        stack = [p]
+        while stack:
+            x = stack.pop()
+            for y in nfa_succ[x]:
+                if y not in reach:
+                    reach.add(y)
+                    stack.append(y)
+        for q in reach:
+            # Same-SCC pairs need no search: with no EDA (checked above) paths
+            # inside one SCC are unique, and p->p, p->q, q->q on w plus a path
+            # q->p on u would give p two distinct loops on w w u (one through
+            # p, one through q after the first w), which is an EDA.
+            if q == p or q == 0 or not cyclic[q] or ncomp[q] == ncomp[p]:
+                continue
+            target = (p, q, q)
+            seen = {(p, p, q)}
+            frontier = [(p, p, q)]
+            while frontier:
+                x, y, z = frontier.pop()
+                for x1, _ in out[x]:
+                    for y1, _ in out[y]:
+                        mxy = masks[x1] & masks[y1]
+                        if not mxy:
+                            continue
+                        for z1, _ in out[z]:
+                            work += 1
+                            if work > _JSRE_WORK_BUDGET:
+                                return False
+                            if not mxy & masks[z1]:
+                                continue
+                            nxt = (x1, y1, z1)
+                            if nxt == target:
+                                return False
+                            if nxt not in seen:
+                                seen.add(nxt)
+                                frontier.append(nxt)
+    return True
+
+
+def _jsre_node_is_linear(node: tuple) -> bool:
+    """Build the automaton of ``node`` and prove it (and every lookaround body
+    in it, judged as its own regex) free of EDA and IDA."""
+    auto = _JsReAutomaton()
+    try:
+        _nullable, first, _last = auto.build(node)
+        auto._link([0], first)
+    except ValueError:
+        return False
+    if not _jsre_automaton_is_linear(auto):
+        return False
+    return all(_jsre_node_is_linear(look) for look in auto.looks)
+
+
+# Fail-closed shape for a regex the parser refuses: a repeated group, or a
+# repeated back reference (``(\w+)\1*`` is not modelled, so it is not proven).
+_JSRE_RAW_REPEATED_GROUP_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\)|\\[1-9]\d*|\\k<[^>]*>)\s*(?:[*+]|\{\d*,?\d*\})"
+)
+
+
+def js_regex_needs_redos_finding(pattern: str, flags: str) -> bool:
+    """True iff the JS regex ``pattern`` (with ``flags``) holds a loop over a
+    quantifier, an alternation or a lookaround that is NOT proven linear, or is
+    not parsed at all while showing a repeated group (fail closed)."""
+    return _js_regex_needs_redos_finding_cached(pattern, flags)
+
+
+@functools.lru_cache(maxsize=4096)
+def _js_regex_needs_redos_finding_cached(pattern: str, flags: str) -> bool:
+    if len(pattern) > _JSRE_MAX_PATTERN:
+        return bool(_JSRE_RAW_REPEATED_GROUP_RE.search(pattern))
+    try:
+        node = _JsReParser(pattern, flags).parse()
+        if node is None:
+            return bool(_JSRE_RAW_REPEATED_GROUP_RE.search(pattern))
+        if not _jsre_has_candidate(node):
+            return False
+        return not _jsre_node_is_linear(node)
+    except RecursionError:
+        # Absurdly deep nesting in untrusted source: not proven, so judged like an
+        # unparsed regex instead of crashing the scan of the whole file.
+        return bool(_JSRE_RAW_REPEATED_GROUP_RE.search(pattern))
+
+
+def _js_string_value(raw: str) -> str | None:
+    """Value of a JS string literal body ``raw`` (``"\\\\d"`` is ``\\d``,
+    ``"\\d"`` is ``d``), or ``None`` on a malformed escape."""
+    out: list[str] = []
+    i = 0
+    n = len(raw)
+    simple = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f", "b": "\x08", "0": "\x00"}
+    while i < n:
+        ch = raw[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        if i + 1 >= n:
+            return None
+        e = raw[i + 1]
+        if e in simple and not (e == "0" and i + 2 < n and raw[i + 2].isdigit()):
+            out.append(simple[e])
+            i += 2
+        elif e == "x":
+            h = raw[i + 2 : i + 4]
+            if len(h) != 2 or not all(c in "0123456789abcdefABCDEF" for c in h):
+                return None
+            out.append(chr(int(h, 16)))
+            i += 4
+        elif e == "u":
+            if raw.startswith("{", i + 2):
+                close = raw.find("}", i + 3)
+                h = raw[i + 3 : close] if close > 0 else ""
+                if not h or not all(c in "0123456789abcdefABCDEF" for c in h) or int(h, 16) > 0x10FFFF:
+                    return None
+                out.append(chr(int(h, 16)))
+                i = close + 1
+            else:
+                h = raw[i + 2 : i + 6]
+                if len(h) != 4 or not all(c in "0123456789abcdefABCDEF" for c in h):
+                    return None
+                out.append(chr(int(h, 16)))
+                i += 6
+        elif e.isdigit():
+            return None  # legacy octal: doubt
+        else:
+            out.append(e)
+            i += 2
+    return "".join(out)
+
+
+def _js_scan_quoted(line: str, i: int) -> int | None:
+    """Index just past the string / template literal opening at ``line[i]``,
+    or ``None`` when it does not close on the line."""
+    quote = line[i]
+    j = i + 1
+    while j < len(line):
+        if line[j] == "\\":
+            j += 2
+            continue
+        if line[j] == quote:
+            return j + 1
+        j += 1
+    return None
+
+
+def _js_regexp_call_args(line: str, k: int) -> tuple[int, int, str, str | None, int] | None:
+    """Parse ``RegExp(`` arguments starting at ``line[k]`` (just past ``(``):
+    ``(span_start, span_end, pattern, flags_or_None, close_end)`` when the first
+    argument is string literals joined by ``+`` only (``String.raw`` allowed, no
+    ``${}``), else ``None``. ``flags`` is ``None`` when the second argument is
+    not a plain literal."""
+    n = len(line)
+    parts: list[str] = []
+    span_start = span_end = -1
+    j = k
+    while True:
+        while j < n and line[j].isspace():
+            j += 1
+        raw_prefix = line.startswith("String.raw`", j)
+        if raw_prefix:
+            j += len("String.raw")
+        if j >= n or line[j] not in '"\x27`':
+            return None
+        end = _js_scan_quoted(line, j)
+        if end is None:
+            return None
+        body = line[j + 1 : end - 1]
+        if line[j] == "`" and "${" in body:
+            return None
+        value = body if raw_prefix else _js_string_value(body)
+        if value is None:
+            return None
+        parts.append(value)
+        if span_start < 0:
+            span_start = j + 1
+        span_end = end - 1
+        j = end
+        while j < n and line[j].isspace():
+            j += 1
+        if j < n and line[j] == "+":
+            j += 1
+            continue
+        break
+    flags: str | None = ""
+    if j < n and line[j] == ",":
+        j += 1
+        while j < n and line[j].isspace():
+            j += 1
+        if j < n and line[j] in '"\x27':
+            end = _js_scan_quoted(line, j)
+            if end is None:
+                return None
+            flags = line[j + 1 : end - 1]
+            j = end
+        else:
+            flags = None
+            depth = 0
+            while j < n and not (line[j] == ")" and depth == 0):
+                depth += line[j] == "("
+                depth -= line[j] == ")"
+                j += 1
+        while j < n and line[j].isspace():
+            j += 1
+    if j >= n or line[j] != ")":
+        return None
+    return span_start, span_end, "".join(parts), flags, j + 1
+
+
+def js_line_regexes(line: str) -> tuple[list[tuple[int, int, str, str | None, str, bool]], bool]:
+    """Every complete regex on one JS/TS ``line``: ``(span_start, span_end,
+    pattern, flags, text, escapes)`` for each slash literal in regex position
+    and each ``RegExp(...)`` / ``new RegExp(...)`` whose first argument is
+    string literals only (``span`` = the pattern text inside the line,
+    ``escapes`` = the literal is turned back into text by ``.source`` /
+    ``toString``). Strings and comments are skipped. The flag is ``False`` on
+    any doubt (an unterminated literal, a ``${}`` template, a RegExp call with a
+    dynamic argument): callers that CLEAR must then clear nothing."""
+    found: list[tuple[int, int, str, str | None, str, bool]] = []
+    ok = True
+    i = 0
+    n = len(line)
+    prev = ""
+    prev_word = ""
+    while i < n:
+        ch = line[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if line.startswith("//", i):
+            break
+        if line.startswith("/*", i):
+            close = line.find("*/", i + 2)
+            if close < 0:
+                break
+            i = close + 2
+            continue
+        if ch in '"\x27`':
+            end = _js_scan_quoted(line, i)
+            if end is None:
+                ok = False
+                break
+            if ch == "`" and "${" in line[i:end]:
+                ok = False
+            prev, prev_word = '"', ""
+            i = end
+            continue
+        if ch == "/":
+            if prev == "" or prev in _JS_REGEX_POSITION_CHARS or (prev == "w" and prev_word in _JSRE_REGEX_KEYWORDS):
+                j = i + 1
+                in_class = False
+                while j < n:
+                    c = line[j]
+                    if c == "\\":
+                        j += 2
+                        continue
+                    if c == "[":
+                        in_class = True
+                    elif c == "]":
+                        in_class = False
+                    elif c == "/" and not in_class:
+                        break
+                    j += 1
+                if j >= n:
+                    ok = False
+                    break
+                k = j + 1
+                while k < n and (line[k].isalnum() or line[k] in "_$"):
+                    k += 1
+                escapes = bool(re.match(r"\s*(?:\.\s*source\b|\.\s*toString\b)", line[k:]))
+                found.append((i + 1, j, line[i + 1 : j], line[j + 1 : k], line[i:k], escapes))
+                prev, prev_word = ")", ""
+                i = k
+                continue
+            prev, prev_word = "/", ""
+            i += 1
+            continue
+        if ch.isalnum() or ch in "_$":
+            j = i
+            while j < n and (line[j].isalnum() or line[j] in "_$"):
+                j += 1
+            word = line[i:j]
+            # ``globalThis.RegExp(`` / ``window.RegExp(`` is the same constructor.
+            if word == "RegExp":
+                k = j
+                while k < n and line[k].isspace():
+                    k += 1
+                if k < n and line[k] == "(":
+                    args = _js_regexp_call_args(line, k + 1)
+                    if args is None:
+                        ok = False
+                    else:
+                        s0, s1, pattern, flags, close = args
+                        if flags is None:
+                            ok = False
+                        found.append((s0, s1, pattern, flags, line[i:close], False))
+                        prev, prev_word = ")", ""
+                        i = close
+                        continue
+            prev, prev_word = "w", word
+            i = j
+            continue
+        prev, prev_word = ch, ""
+        i += 1
+    return found, ok
+
+
+def js_regex_redos_matches(line: str) -> list[str]:
+    """Source text of every regex on the JS/TS ``line`` that needs a REGEX_DOS
+    finding (see ``js_regex_needs_redos_finding``). A RegExp call whose flags
+    are not a plain literal is judged under ``iu`` (the widest folding)."""
+    found, _ok = js_line_regexes(line)
+    return [
+        text
+        for _s0, _s1, pattern, flags, text, _esc in found
+        if js_regex_needs_redos_finding(pattern, "iu" if flags is None else flags)
+    ]
 
 
 # Split a first-argument expression into its string-literal parts (contents)
@@ -2472,6 +4979,8 @@ def classify(
     line_idx: int,
     match: str,
     rule_id: str,
+    *,
+    executed_mod: bool = False,
 ) -> ContextVerdict:
     """Classify a SkillAudit match in a TypeScript / JavaScript file.
 
@@ -2483,7 +4992,37 @@ def classify(
     if not (0 <= line_idx < len(source.split("\n"))):
         return "unknown"
     line = source.split("\n")[line_idx]
-    is_test = _is_test_file(file_path)
+    # TRDD-BGE9FZBS (S5): Claude Code runs an executed mod file (hooks module, its import closure,
+    # its Client modules) whatever its name, so a test-named path never makes it a test here.
+    is_test = _is_test_file(file_path) and not executed_mod
+
+    # Issue #312 — a launchd folder named only as the argument of a read-only
+    # node:fs lookup establishes no persistence (proof list at the helper).
+    if (
+        rule_id == "PERSISTENCE"
+        and _LAUNCHD_DIR_RE.fullmatch(match or "")
+        and not _lexer_may_misread_strings(source)
+        and (_is_readonly_launchd_dir_lookup(source, line_idx) or _split_launchd_lookup_is_readonly(source, line_idx))
+    ):
+        return "safe_literal"
+
+    # Issue #314 — CRED_ENV_READ on an ``.env`` PROPERTY next to a word fragment
+    # or prose ``read``, and on a ``SECRET_KEY`` name bound to a regex literal.
+    if (
+        rule_id == "CRED_ENV_READ"
+        and not _lexer_may_misread_strings(source)
+        and (_cred_env_read_is_property_config(source, line_idx) or _secret_key_name_bound_to_regex(source, line_idx))
+    ):
+        return "safe_literal"
+
+    # Issue #317 (section A) — a shell word inside a detector regex literal that
+    # goes straight into ``.test(`` is matched against, never run.
+    if (
+        rule_id == "CMD_INJECTION"
+        and not _lexer_may_misread_strings(source)
+        and _cmd_injection_only_in_tested_regex(source, line_idx)
+    ):
+        return "safe_literal"
 
     # r04 obra FP iter1 (2026-05-27) — SHELL_EXEC pattern matched on
     # an import / require line. The import only BINDS the function —
@@ -2518,7 +5057,18 @@ def classify(
     # r07 FP iter (2026-05-28) — REGEX_DOS on the anchored-iteration
     # version-number idiom ``(\.\d+)+`` / ``(?:\.\d+)+`` is linear-time,
     # not catastrophic backtracking.
-    if rule_id == "REGEX_DOS" and _is_versionish_regex_quantifier(match):
+    # Issue #264 (FN): the exact version group alone is not proof — the line may
+    # hold an adjacent twin (``(\.\d+)*(\.\d+)*``) or an enclosing repeat, so the
+    # whole-line helper below must agree before the finding is cleared.
+    if (
+        rule_id == "REGEX_DOS"
+        and _is_versionish_regex_quantifier(match)
+        and _is_anchored_repeat_in_unrepeated_groups(
+            line,
+            source.split("\n")[line_idx - 1] if line_idx > 0 else "",
+            source.split("\n")[line_idx + 1] if line_idx + 1 < len(source.split("\n")) else "",
+        )
+    ):
         return "safe_literal"
 
     # issue #291 — REGEX_DOS on a delimiter-anchored repeat group nested in
@@ -2530,12 +5080,13 @@ def classify(
     # The ``fullmatch`` guard keeps findings of the OTHER REGEX_DOS patterns
     # (``new RegExp(req...)``, ``RegExp(...+``) firing: only a pattern-2 finding
     # may be cleared here.
-    if (
-        rule_id == "REGEX_DOS"
-        and _REGEX_DOS_REPEAT_GROUP_RE.fullmatch(match)
-        and _is_anchored_repeat_in_unrepeated_groups(line)
-    ):
-        return "safe_literal"
+    if rule_id == "REGEX_DOS" and _REGEX_DOS_REPEAT_GROUP_RE.fullmatch(match):
+        # Issue #264(a): neighbour lines expose a multi-line regex fragment.
+        lines = source.split("\n")
+        prev_line = lines[line_idx - 1] if line_idx > 0 else ""
+        next_line = lines[line_idx + 1] if line_idx + 1 < len(lines) else ""
+        if _is_anchored_repeat_in_unrepeated_groups(line, prev_line, next_line):
+            return "safe_literal"
 
     # issue #91 FP — REGEX_DOS on a dynamically-built ``new RegExp(...)`` whose
     # first argument is constant string literals + ``+``-joined non-user
@@ -2866,6 +5417,14 @@ def classify(
     # attacker-controlled path. Real path traversal needs a user-input
     # path component.
     if rule_id == "PATH_TRAVERSAL" and _line_is_node_path_resolve_from_dirname(line):
+        return "safe_literal"
+
+    # Issue #317 (section B) — ``const target = <node:path resolve result>``.
+    if (
+        rule_id == "SSRF_ADVANCED"
+        and not _lexer_may_misread_strings(source)
+        and _ssrf_target_is_fs_path(source, line, match)
+    ):
         return "safe_literal"
 
     # r01 FP iter (2026-05-28) — SSRF_ADVANCED ``new URL(req.url)`` is URL

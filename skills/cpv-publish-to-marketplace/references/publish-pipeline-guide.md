@@ -228,10 +228,10 @@ release is public and can never abort it.
  2/15: Check working tree is clean     git status --porcelain (must be clean)
  3/15: Lint + type-check (ruff + mypy)
  4/15: Run tests (pytest)
- 5/15: Validate plugin (remote CPV)    uvx cpv-remote-validate plugin . --strict
+ 5/15: Validate plugin (remote CPV)    uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin . --strict
  6/15: Secret scan (trufflehog)
  7/15: Linux fork-parity probe         re-run the suite forced to fork, Linux-style
- 8/15: CI-parity preflight (remote CPV)  uvx cpv-remote-validate ci-preflight .
+ 8/15: CI-parity preflight (remote CPV)  uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate ci-preflight .
  9/15: Marketplace-registration check
 10/15: Check version consistency       plugin.json / pyproject.toml / __version__ must match
 11/15: Bump version                    updates plugin.json, pyproject.toml, __version__

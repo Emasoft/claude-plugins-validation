@@ -74,7 +74,7 @@ version bump.
 1. Commit the source that builds `bin/` under `src/`.
 2. If the source was extracted by the retired canon (a `cpv.strip.extract[]`
    record in `plugin.json`), bring it back with
-   `uv run python scripts/cpv_strip_dev.py <plugin> --restore`, commit it under
+   `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" <plugin> --restore`, commit it under
    `src/`, and drop the record from `cpv.strip.extract[]`.
 3. Record the build in `cpv.attest[]` (`cpv-remote-validate attest --emit .`);
    `source_commit` now points into the same repository.
@@ -119,7 +119,7 @@ scripts) under `src/` with `git mv`, update the build paths, and rebuild `bin/`.
 
 ### Fix
 
-1. `uv run python scripts/cpv_strip_dev.py <plugin> --restore` re-clones the
+1. `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py" <plugin> --restore` re-clones the
    extracted source at its pinned sha as plain files.
 2. Commit the restored source under `src/` and remove the record from
    `cpv.strip.extract[]`.

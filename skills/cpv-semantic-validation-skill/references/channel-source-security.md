@@ -72,7 +72,7 @@ The entry-point file is the one named in `args[0]`. If the build output is a bun
 ## Deterministic Prefilter Helper
 
 Before invoking Opus, the agent SHOULD call the Python prefilter
-`scripts/cpv_channel_source_predicate.py` to bound the LLM's reading
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_channel_source_predicate.py` to bound the LLM's reading
 and short-circuit when the answer is unambiguous. The helper:
 
 - Detects pillar scope (`plugin_declares_channels()` — non-empty
@@ -92,16 +92,16 @@ and short-circuit when the answer is unambiguous. The helper:
 ### How to use the prefilter
 
 ```bash
-uv run python -c "
+uvx --python '>=3.12' --with pyyaml --with pathspec python -I - "${CLAUDE_PLUGIN_ROOT}" '<plugin_root>' <<'PY'
 from pathlib import Path
 import sys
-sys.path.insert(0, 'scripts')
+sys.path.insert(0, sys.argv[1] + "/scripts")
 from cpv_channel_source_predicate import classify_channel_source
-verdict = classify_channel_source(Path('<plugin_root>'))
+verdict = classify_channel_source(Path(sys.argv[2]))
 print('in_scope:', verdict.in_scope)
 for f in verdict.findings:
     print(f.severity, f.rule, f'{f.file}:{f.line}', f.message)
-"
+PY
 ```
 
 ### When to skip the Opus call

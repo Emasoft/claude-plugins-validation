@@ -11,8 +11,8 @@ agent can prove CI-parity BEFORE declaring DONE (or before a real publish).
 It runs, IN ORDER, the parity gates ``validate_plugin`` omits:
 
 * **(a) jscpd copy-paste** — reusing the ``publish.py`` Gate-2b probe-then-run
-  pattern (``shutil.which`` jscpd / npx, ``--version`` probe, BLOCK on
-  over-threshold, **degrade to WARNING when jscpd/npx is absent**).
+  pattern (``shutil.which`` jscpd, never npx (lane-534), ``--version`` probe, BLOCK on
+  over-threshold, **degrade to WARNING when jscpd is absent**).
 * **(b) actionlint** on ``.github/workflows/*.yml`` (degrade-WARNING if absent).
 * **(c) mypy** on the plugin's ``scripts/`` (degrade-WARNING if absent).
 * **(d) ``uv sync --extra dev``** resolve smoke (degrade-WARNING if no uv; FAIL
@@ -196,18 +196,16 @@ class PreflightResult:
 
 
 def _resolve_jscpd_cmd() -> list[str] | None:
-    """Return the base argv to invoke jscpd, or None if unobtainable.
+    """Return the base argv to invoke an INSTALLED jscpd, or None (the caller degrades to WARNING).
 
-    Prefers a PATH ``jscpd``; falls back to ``npx --yes jscpd``. Returns None
-    when neither jscpd nor npx is on PATH — the caller degrades to WARNING.
-    Mirrors publish.py Gate-2b exactly.
+    lane-534: no ``npx --yes jscpd`` fallback. The gate runs with cwd = the plugin root, and npx run from a
+    folder resolves the package from that folder's node_modules first and reads its .npmrc, so a plugin
+    shipping node_modules/jscpd had its own program run by the preflight. (The generated publish.py Gate-2b
+    still has the npx fallback; it runs in the repo that owns it.)
     """
     jscpd_bin = shutil.which("jscpd")
     if jscpd_bin:
         return [jscpd_bin]
-    npx_bin = shutil.which("npx")
-    if npx_bin:
-        return [npx_bin, "--yes", "jscpd"]
     return None
 
 
@@ -220,13 +218,14 @@ def _gate_jscpd(result: PreflightResult) -> None:
         result.add(
             "jscpd",
             _SEV_WARNING,
-            "jscpd/npx not found — copy-paste check SKIPPED locally. "
+            "jscpd not found on PATH — copy-paste check SKIPPED locally (npx is not used: it "
+            "would run a jscpd from the plugin's own node_modules). "
             + (
-                "CI's Mega-Linter WILL enforce it (.jscpd.json threshold); install Node/npx "
-                "for full local parity. A clean preflight does NOT guarantee green CI for the "
-                "copy-paste dimension (#143)."
+                "CI's Mega-Linter WILL enforce it (.jscpd.json threshold); install jscpd "
+                "(`npm install -g jscpd`) for full local parity. A clean preflight does NOT "
+                "guarantee green CI for the copy-paste dimension (#143)."
                 if wired
-                else _MEGALINTER_NOT_WIRED + " Install Node/npx to run it locally."
+                else _MEGALINTER_NOT_WIRED + " Install jscpd (`npm install -g jscpd`) to run it locally."
             ),
         )
         return
@@ -252,7 +251,7 @@ def _gate_jscpd(result: PreflightResult) -> None:
         result.add(
             "jscpd",
             _SEV_WARNING,
-            "jscpd could not run (npx fetch/install failed) — SKIPPED locally. "
+            "jscpd could not run (its --version probe failed) — SKIPPED locally. "
             + (
                 "CI's Mega-Linter WILL enforce it; clean preflight != green CI for copy-paste "
                 "(#143)."
@@ -883,17 +882,19 @@ def _tracked_snapshot(root: Path) -> Iterator[Path | None]:
     instead also walk gitignored untracked scratch (`reports_dev/`, `scripts_dev/`,
     `.pytest_cache/`) and fail on findings CI never sees. Scanning this snapshot is
     parity with CI, not a weaker scan: every tracked file is scanned as it is on disk.
-    Yields None when `root` is not a git work tree (or git is unavailable): there the
-    tree IS the artifact, so the caller scans `root` as before. Tracked paths missing
+    Yields None when `root` is not a git work tree, git is unavailable, or git proves nothing (no commit,
+    nothing tracked): there the tree IS the artifact, so the caller scans `root` as before. Tracked paths missing
     on disk (deleted, not yet committed) and directories (gitlinks / submodules) are skipped.
     """
     try:
-        from cpv_validation_common import _git_run  # noqa: PLC0415
+        from cpv_validation_common import _git_run, git_proves_tree  # noqa: PLC0415
 
         # WHY the hardened helper (TRDD-HD4ANIV5): the target tree can carry its own
         # .git whose config turns a plain git call into code execution. It returns
         # BYTES; -z output is NUL-separated, so decode without touching the separators.
-        proc = _git_run(str(root), "ls-files", "-z", "--cached", timeout=60)
+        # TRDD-AQDK6633: with no commit or nothing tracked the index is not what ships (after a bare `git init`
+        # the snapshot was empty and the linters scanned nothing), so the tree itself is scanned.
+        proc = _git_run(str(root), "ls-files", "-z", "--cached", timeout=60) if git_proves_tree(root) else None
     except ImportError:
         proc = None
     if proc is None:
@@ -1722,4 +1723,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     sys.exit(main())

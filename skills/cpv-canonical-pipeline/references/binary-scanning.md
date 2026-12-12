@@ -234,7 +234,7 @@ only widens the INPUT surface those rules see.
   files ≥ 100 MB are read in 4 MB I/O chunks but accumulated into one
   buffer (truncated at the cap with a WARNING); smaller files load fully.
 
-The benchmark script `scripts/cpv_validate_benchmark.py` records the
+The benchmark script `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_benchmark.py` records the
 binary-scan contribution as its own component breakdown row so a future
 regression on binary scanning shows up against the v2.104.0 baseline
 without contaminating the text-mode numbers.

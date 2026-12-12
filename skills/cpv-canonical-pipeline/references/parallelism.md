@@ -41,7 +41,7 @@ Local benchmark script (records 3-run median + writes a markdown report
 under `reports_dev/menu-migration-planning/`):
 
 ```bash
-uv run python scripts/cpv_validate_benchmark.py --runs 3 --clear-cache
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_benchmark.py" --runs 3 --clear-cache
 ```
 
 ## Environment knobs (disable selectively for debugging)
@@ -148,7 +148,7 @@ specs live in `scan-cache.md` and `binary-scanning.md`.
 
 Repeat runs of `validate_plugin` against the same source tree do not
 need to re-scan files that have not changed. The v2.104.0 content-hash
-cache (`scripts/cpv_scan_cache.py`) skips the entire SkillAudit
+cache (`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_scan_cache.py`) skips the entire SkillAudit
 pipeline for any file whose `(SHA-256 of content and path, catalog_hash, scanner_version)`
 tuple is already on disk. Expected effect on the CPV repo: a warm
 second run drops from ~17 s to < 0.5 s — roughly a 50× speedup on
@@ -310,7 +310,7 @@ HybridMatcher.scan(text):
 ```
 
 The compatibility partition is decided at runtime, per pattern, inside
-`scripts/cpv_re2_matcher.py::HybridMatcher`: each catalog pattern is fed
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_re2_matcher.py::HybridMatcher`: each catalog pattern is fed
 to `re2.Set.Add`, and any pattern RE2 refuses (lookaround, backrefs,
 syntax it deems incompatible) is moved to the Python `re` fallback list
 for that matcher instance. The matcher rebuilds the partition every time
@@ -336,7 +336,7 @@ Optional install:
 
 - `pip install -e .[performance]` (extra in `pyproject.toml`)
   ships `google-re2 >= 1.1` explicitly
-- `scripts/cpv_install_scanners.py` runs a best-effort
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_install_scanners.py` runs a best-effort
   `pip install google-re2` on first invocation; failure logs a
   WARNING and falls back to pure-Python re (no error raised)
 - Default `pip install -e .` (no extra) works with the pure-Python
@@ -417,12 +417,12 @@ Two guards enforce this:
 
 ## See also
 
-- `scripts/cpv_fork_safety.py` — the fork-safe context SSOT, and the full
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fork_safety.py` — the fork-safe context SSOT, and the full
   rationale including why `forkserver` was rejected.
-- `scripts/cpv_fork_parity.py` — the Linux fork-parity probe behind gate G4b.
-- `scripts/cpv_parallel_runner.py` — the shared `ProcessPoolExecutor`
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_fork_parity.py` — the Linux fork-parity probe behind gate G4b.
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_parallel_runner.py` — the shared `ProcessPoolExecutor`
   harness (`parallel_scan`, `parallel_scan_aggregated`, `ScanResult`).
-- `scripts/cpv_validate_benchmark.py` — A10's three-phase benchmark
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validate_benchmark.py` — A10's three-phase benchmark
   (all-serial / inner-parallel-only / fully-parallel).
 - `tests/test_skillaudit_native_parallelism.py` — pins the per-tier
   speedup floors so a future refactor can't silently regress them.

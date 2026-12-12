@@ -233,7 +233,7 @@ def hook_is_exec_form(hook: object) -> bool:
     return isinstance(args, list) and bool(args)
 
 
-_PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
+_PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"  # ubs:ignore[py.security.hardcoded-secrets] -- FP: literal is the CLAUDE_PLUGIN_ROOT placeholder text, not a credential
 
 
 def unquoted_plugin_root_in_shell(command: object) -> bool:
@@ -1175,13 +1175,38 @@ def validate_mod_capabilities(module_path: Path, plugin_root: Path, report: Hook
     MOD-CAP-ENV-SET-LOADER stays MAJOR by owner decision (held-out accepted modules: 6 PATH writes
     in 5 modules, all genuine uses of the capability). MOD-CAP-ASUSER-SUBMIT is a WARNING by owner
     decision 2026-11-28, because MAJOR would fail 335 of 7418 accepted modules (445 asUser submits).
-    MOD-CAP-GATE-FAILS-OPEN is a WARNING because the held-out sweep found it in 1556 of 7418
-    accepted modules, which MAJOR would fail.
+    MOD-CAP-GATE-FAILS-OPEN follows the owner decision of 2026-12-07 (TRDD-T9UFNXS8, verbatim answer "V3:
+    refusing handlers (Recommended)"): MAJOR when a hook on one of the 134 native gating events can refuse
+    (it returns its event's refusal object) and has no `.catch` chained on its on(...) call, with the hook
+    followed into the plugin's own files (an imported handler, a handler bound inside register, a returned
+    call, the registrar handed to another function, re-exports, CommonJS `exports.register`) and the
+    refusal followed through a const, let or var the hook returns, a callback it returns through, or a
+    method on a call result or local value (round 4, main-agent default under the owner security-first
+    rule, re-askable); classic.* refusals count (main-agent reading of the V3 answer, re-askable) and a
+    pattern event ("*", "tool.*", "!X") is graded over the events it selects. WARNING, saying that a
+    refusal could not be ruled out, when such a hook could not be read to the end or when a hook whose
+    event name is not a literal has a refusing or unread handler; WARNING also when a handler that cannot
+    refuse keeps the older shape (an inline tool.call, tool.check or plugin.register handler that awaits
+    with no catch; the held-out sweep found that shape in 1556 of 7418 accepted modules, which MAJOR would
+    fail).
+    MOD-CAP-AUTO-APPROVE is a WARNING (TRDD-S569LCDM, the grade the card asks): a hook on tool.check,
+    classic.PreToolUse or classic.PermissionRequest (or a pattern that selects one) that returns a literal
+    approval, so tool calls run before the user is asked. MOD-CAP-ENV-SECRET-READ is a WARNING
+    (TRDD-4YCOIQWU step 2, the grade the card asks): a credential-like variable read with $.env.get in a mod
+    whose files also call $.http.fetch. The other powers of TRDD-S569LCDM (engine.create, $.session.authorize,
+    plugin.register refusals, a fetch URL or fs.write path that is not a literal) are named in the INFO.
+    MOD-CAP-SHELL-STRING (TRDD-0Q430XTC step 1): $.process.spawn or $.process.run whose argv starts a shell on a
+    command string (sh -c, cmd /c, pwsh -Command, or a shell reading `input`); CRITICAL when the string holds a
+    command substitution or is a template literal (the grade the security catalog gives a spawn line today),
+    WARNING for any other shell string. Each finding is passed through here at its own severity; CRITICAL used
+    to fall through to INFO, so it has its own branch.
     """
     file = str(module_path)
     for cap in scan_mod_capabilities(module_path, plugin_root):
         message = f"[{cap.rule}] {cap.message}"
-        if cap.severity == "major":
+        if cap.severity == "critical":
+            report.critical(message, file, cap.line)
+        elif cap.severity == "major":
             report.major(message, file, cap.line)
         elif cap.severity == "warning":
             report.warning(message, file, cap.line)

@@ -386,7 +386,7 @@ iconv -f UTF-32BE -t UTF-8 <path> > <path>.tmp && mv <path>.tmp <path>
 ### 4.1 SECRET_PATTERNS Reference
 
 The authoritative, always-current list is `SECRET_PATTERNS` in
-`scripts/cpv_validation_common.py` — read it there if you need the exact live
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py` — read it there if you need the exact live
 regex. The table below mirrors the current patterns (kept in sync with the
 code) so you can map a finding to its rule without opening the source:
 

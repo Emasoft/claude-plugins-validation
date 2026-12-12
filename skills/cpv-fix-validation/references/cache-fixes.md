@@ -186,11 +186,11 @@ If the unbounded output is genuinely needed (rare), redirect it to a file and ha
 After applying any cache-audit fix (always via the launcher — direct script call refused by environment-isolation guard):
 
 ```bash
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   cache <plugin-root>
 ```
 
-All CA-NN findings should clear. If you also touched a hook script, also run the hook validator: `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook <plugin-root>/hooks/hooks.json --strict`.
+All CA-NN findings should clear. If you also touched a hook script, also run the hook validator: `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook <plugin-root>/hooks/hooks.json --strict`.
 
 For empirical confirmation that cache hits are happening at runtime, look for `cache_creation_input_tokens` and `cache_read_input_tokens` in the API response telemetry — a cache hit shows a high `cache_read` and low `cache_creation`.

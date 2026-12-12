@@ -52,13 +52,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from cpv_validation_common import safe_which
 
 # Cache root. Uses XDG-ish layout (~/.cache/cpv/scanner-results/) so it
 # stays out of the project tree and survives `rm -rf .cpv-cache/` style
@@ -471,7 +472,7 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
             if scanner_name in _VERSION_CACHE:
                 return _VERSION_CACHE[scanner_name]
 
-        if not shutil.which(scanner_name):
+        if not safe_which(scanner_name):
             with _VERSION_LOCK:
                 _VERSION_CACHE[scanner_name] = "unknown"
             return "unknown"

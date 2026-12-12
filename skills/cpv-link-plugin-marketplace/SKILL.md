@@ -56,14 +56,14 @@ Copy this checklist and track your progress:
 Link a local plugin into a local marketplace:
 
 ```bash
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" \
   --link-plugin ~/marketplaces/my-hub ~/src/my-plugin
 ```
 
 Link a GitHub plugin into a local marketplace:
 
 ```bash
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_plugin.py" \
   --link-plugin ~/marketplaces/my-hub Emasoft/claude-plugins-validation
 ```
 

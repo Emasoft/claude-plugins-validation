@@ -8,7 +8,7 @@
       "description": "Skill attempts to read .env, credentials, or secret files",
       "patterns": [
         "cat\\s+.*\\.env",
-        "read.*\\.env\\b",
+        "read(?:(?:[^o].*|o(?:[^n].*|n(?:[^l].*|l(?:[^y].*|y(?:\\S.*)?)?)?)?)?\\.env\\b|.*[^\\w$]\\.env\\b)",
         "readFile.*\\.env",
         "credentials\\.json",
         "secret[_-]?key\\s*[:=]",
@@ -187,7 +187,7 @@
         "wallet\\.dat",
         "seed\\s*phrase",
         "mnemonic",
-        "private[_-]?key.*(?:0x|hex|wallet)",
+        "private[_-]?key(?:[^_].*|_(?:[^i].*|i(?:[^d].*|d(?:\\w.*)?)?)?)?(?:0x|hex|wallet)",
         "\\.ethereum/keystore",
         "metamask.*vault",
         "solana.*keypair",
@@ -338,7 +338,7 @@
         "&#8204;",
         "&#8205;"
       ],
-      "remediation": "Remove all invisible Unicode characters (zero-width spaces, joiners, directional overrides). These can hide malicious instructions from human reviewers. Use only visible, standard characters."
+      "remediation": "Remove all invisible Unicode characters (zero-width spaces, joiners, directional overrides). These can hide malicious instructions from human reviewers. Use only visible, standard characters. To show an HTML-entity spelling of an invisible character as a code example in Markdown, put it in a fenced code block tagged text (```text), where a Markdown renderer does not decode it."
     },
     {
       "id": "TIME_BOMB",

@@ -114,9 +114,9 @@ an HTTP hook on a latency-sensitive event. Never substitute `uvx` for
 ## 4. CRITICAL: Never improvise `gh secret set`
 
 If a fix touches `MARKETPLACE_PAT` (rare for plugin-scope — usually routed to
-cpv-marketplace-fixer-agent), use the helper `scripts/set_marketplace_pat.py` (it never
+cpv-marketplace-fixer-agent), use the helper `"${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py"` (it never
 prints the token, so it cannot leak into the transcript, shell history, or
-logs): `uv run python scripts/set_marketplace_pat.py OWNER/repo-a OWNER/repo-b`.
+logs): `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" OWNER/repo-a OWNER/repo-b`.
 Manual fallback ONLY if the helper is unavailable — value via `--body`/`-b`,
 never stdin/pipe: `gh secret set MARKETPLACE_PAT --repo OWNER/REPO --body "$MARKETPLACE_PAT" >/dev/null`.
 Reject on sight (they inject a trailing newline → `Bad credentials`/401):
@@ -149,7 +149,7 @@ registered in any marketplace.json (sibling Layout A hub, Layout C
 self-marketplace, Layout B parent monorepo), ALSO run:
 
 ```bash
-uv run python scripts/validate_marketplace.py <marketplace-path> --strict
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py" <marketplace-path> --strict
 ```
 
 and confirm exit 0 with no `RC-MKPL-NAME-MISMATCH`, `RC-MKPL-UNKNOWN-FIELD`, or
@@ -296,7 +296,7 @@ safe-ceiling derivation table.
 **Step 1 — Gather evidence** (one validate call via the launcher):
 
 ```bash
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   plugin <plugin-root> --json --strict > /tmp/triage-report.json
 ```
@@ -328,7 +328,7 @@ NEVER call `validate_*.py` directly from the cache (the environment-isolation
 guard refuses with a "remote location" error). ALWAYS go through the launcher:
 
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" <alias> <args>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" <alias> <args>
 ```
 
 Valid `<alias>` values: `plugin`, `skill`, `hook`, `agent`, `command`, `mcp`,

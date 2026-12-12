@@ -179,8 +179,14 @@ def test_fp2_vendored_dir_name_is_skipped(tmp_path: Path) -> None:
         # the untracked node_modules/ is pruned — not because the path is benign.
         vendored.write_text('import x from "/lib/utils"\n', encoding="utf-8")
         if kind == "git":
-            subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
-            subprocess.run(["git", "add", ".claude-plugin/plugin.json"], cwd=root, check=True, capture_output=True)
+            # TRDD-AQDK6633 WHY: without a commit git proves nothing and node_modules/ is scanned like a non-git
+            # tree; the commit keeps this arm a real repository with node_modules/ untracked. Global excludes and
+            # hooks off and a fixed identity, as in _aqdk6633_fixtures.git.
+            cfg = ["-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+            cfg += ["-c", "user.email=t@t.t", "-c", "user.name=t"]
+            _git(root, *cfg, "init", "-q")
+            _git(root, *cfg, "add", ".claude-plugin/plugin.json")
+            _git(root, *cfg, "commit", "-qm", "x")
         report = ValidationReport()
         validate_no_absolute_paths(root, report, respect_gitignore=False)
         findings[kind] = _abs_path_findings(report)

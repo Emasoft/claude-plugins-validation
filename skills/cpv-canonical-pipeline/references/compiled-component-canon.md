@@ -122,7 +122,7 @@ relaxed by a manifest key.
 | `RC-EXTRACT-UNVERIFIED` | INFO | The extract records were not contacted (offline scan). Reported so that "could not check" never reads as "checked". |
 | `RC-MIXED-COMPILED` | INFO | A script-primary plugin (pipeline profile `standard`) that ALSO ships a compiled component. Informational: its build is covered by the checks above and the generated `publish.py` G2e gate regardless of profile. |
 
-The strip-dev engine (`scripts/cpv_strip_dev.py`) refuses to strip compile
+The strip-dev engine (`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_strip_dev.py`) refuses to strip compile
 source in the first place; dev-part stripping of `tests/`, `design/` and
 `git-hooks/` is unchanged.
 
@@ -158,7 +158,7 @@ Historical note; none of these identifiers is emitted any more.
 
 > **Where the canon actually lives — read this before diffing anything.**
 > A plugin's canonical `publish.py` is the output of **`gen_publish_py()` in
-> `scripts/generate_plugin_repo.py`**. That function is the canon; the gates
+> `${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py`**. That function is the canon; the gates
 > below exist only there.
 >
 > **`<cpv>/scripts/publish.py` is CPV's OWN release pipeline, not a template.**
@@ -169,10 +169,12 @@ Historical note; none of these identifiers is emitted any more.
 > the real canon for your plugin, generate it:
 >
 > ```bash
-> uv run python -c "import sys; sys.path.insert(0,'scripts'); \
->   import generate_plugin_repo as g; \
->   print(g.gen_publish_py(g.PluginParams(name='<your-plugin>', description='x', \
->     author='x', author_email='x@example.com'), profile='<your-profile>'))" > /tmp/canon-publish.py
+> uvx --python '>=3.12' --with pyyaml --with pathspec python -I - "${CLAUDE_PLUGIN_ROOT}" > /tmp/canon-publish.py <<'PY'
+> import sys; sys.path.insert(0, sys.argv[1] + "/scripts")
+> import generate_plugin_repo as g
+> print(g.gen_publish_py(g.PluginParams(name='<your-plugin>', description='x',
+>     author='x', author_email='x@example.com'), profile='<your-profile>'))
+> PY
 > diff /tmp/canon-publish.py scripts/publish.py
 > ```
 >

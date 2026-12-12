@@ -332,4 +332,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     sys.exit(main())

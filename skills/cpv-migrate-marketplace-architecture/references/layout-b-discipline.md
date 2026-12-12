@@ -110,8 +110,8 @@ request. It must:
 - Run `uv run ruff check .`.
 - Run `uv run mypy scripts/`.
 - Loop over every `plugins/<name>/` directory and run
-  `uv run --with pyyaml python scripts/validate_plugin.py plugins/<name> --strict`.
-- Run `uv run --with pyyaml python scripts/validate_marketplace.py . --strict`.
+  `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin plugins/<name> --strict`.
+- Run `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate marketplace . --strict`.
 - Run `uv run pytest tests/ -q` if a `tests/` directory exists.
 - Fail the job on any non-WARNING finding.
 
@@ -135,9 +135,9 @@ jobs:
       - run: uv run mypy scripts/
       - run: |
           for d in plugins/*/; do
-            uv run --with pyyaml python scripts/validate_plugin.py "$d" --strict
+            uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin "$d" --strict
           done
-      - run: uv run --with pyyaml python scripts/validate_marketplace.py . --strict
+      - run: uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate marketplace . --strict
 ```
 
 ## Generate CHANGELOG.md
@@ -280,7 +280,7 @@ architecture warnings in the report:
 ```bash
 MAIN_ROOT="$(git worktree list | head -n1 | awk '{print $1}')"
 mkdir -p "$MAIN_ROOT/reports_dev/cpv-migrate-marketplace-architecture"
-uv run --with pyyaml python scripts/validate_marketplace.py . --strict \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace . --strict \
   2>&1 | tee "$MAIN_ROOT/reports_dev/cpv-migrate-marketplace-architecture/$(date +%Y%m%d_%H%M%S%z)-layout-b-verify.log"
 ```
 
@@ -289,7 +289,7 @@ surfaces any leftover MAJOR findings in individual plugins:
 
 ```bash
 for d in plugins/*/; do
-  uv run --with pyyaml python scripts/validate_plugin.py "$d" --strict || break
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin "$d" --strict || break
 done
 ```
 

@@ -73,7 +73,7 @@ Throughout this table, **`cpv`** is the standalone alias =
 | **Validate a skill / component** | One skill's SKILL.md, or an agent / command / hook / MCP / LSP | `cpv-skill-validation-agent` (skill) · `cpv-plugin-validator-agent` (any component) | `cpv skill /path --strict` · `cpv agent` · `cpv command` · `cpv hook` · `cpv mcp` · `cpv lsp` |
 | **Security scan** | 5 external scanners (trufflehog, cc-audit, tirith, semgrep, Cisco) + native skillaudit | `cpv-plugin-validator-agent` agent, or fleet-wide `/cpv-batch-security-audit` | `cpv security /path` |
 | **Pre-install gate** | Sandboxed scan of an untrusted plugin / skill / marketplace BEFORE install — never writes to the plugin cache | `/cpv-pre-install-scan <target>` | `cpv security <github-url-or-path>` |
-| **Version-skew checker** | Read-only: compares an installed plugin's version against its marketplace-pinned version (semver skew none/major/minor/patch), with a best-effort CHANGELOG.md `BREAKING` hint | — (standalone script only) | `uv run python scripts/cpv_version_skew.py <installed-plugin-dir> <marketplace-ref> [--json]` |
+| **Version-skew checker** | Read-only: compares an installed plugin's version against its marketplace-pinned version (semver skew none/major/minor/patch), with a best-effort CHANGELOG.md `BREAKING` hint | — (standalone script only) | `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_version_skew.py" <installed-plugin-dir> <marketplace-ref> [--json]` |
 | **Fix findings (don't hand-edit)** | Mechanical per-rule remediation; CPV ships the fixer so you never hand-patch | `cpv-plugin-fixer-agent` agent (validate → fix loop), or fleet-wide `/cpv-batch-fix` · `/cpv-batch-validate-and-fix` | — (fixing needs write access) |
 | **Devitalize threats (don't suppress)** | Convert flagged execution-class code into provably-inert data so a plugin passes the security gate by neutralizing the shape — never by muting a rule or relaxing `--strict`; load-bearing code is flagged, not broken | `cpv-plugin-devitalizer-agent` agent (scan → devitalize → re-scan loop) | — (rewriting needs write access) |
 | **Prevent leaks & harden (don't suppress)** | Redact exposed secrets and runtime-read the genuinely-needed ones (env / exported / GitHub / keychain); implement missing safeguards (safe config parse, input sanitization, launch/deploy params, prompt-injection pre-scan); never mute a rule; flags what it can't safely fix | `cpv-plugin-leaks-preventer-agent` agent (scan → redact/harden → re-scan loop) | — (rewriting needs write access) |
@@ -165,7 +165,7 @@ A **sixth scanner — Snyk Agent Scan — is opt-in** and behaves differently fr
 
 | Scanner | Source | What it adds | Resolution path |
 |---------|--------|--------------|-----------------|
-| **cc-audit** | [ryo-ebata/cc-audit](https://github.com/ryo-ebata/cc-audit) | 100+ AI-specific threat rules tailored to Claude Code plugins | persistent `cc-audit` (preferred — `npm install -g @cc-audit/cc-audit`) → `npx --yes @cc-audit/cc-audit` fallback |
+| **cc-audit** | [ryo-ebata/cc-audit](https://github.com/ryo-ebata/cc-audit) | 100+ AI-specific threat rules tailored to Claude Code plugins | installed `cc-audit` only (`npm install -g @cc-audit/cc-audit` or `cpv-doctor --install-scanners`); never npx — npx run from the plugin folder would start the plugin's own `node_modules` copy; when it is not installed the step is SKIPPED with a WARNING |
 | **tirith** | [sheeki03/tirith](https://github.com/sheeki03/tirith) | Terminal-security, homograph domains, ANSI/bidi/zero-width injection, hidden Unicode, supply-chain pipe-to-shell | PATH → docker → nix → auto-install (pipx/brew/npm/cargo); set `CPV_NO_TIRITH_INSTALL=1` to disable the install fallback |
 | **trufflehog** | [trufflesecurity/trufflehog](https://github.com/trufflesecurity/trufflehog) | ~700 verified-secret detectors (Stripe, Slack, AWS, GitHub, …) — runs with `--concurrency=cpu_count` for parallel scans | `brew install trufflehog` or `go install github.com/trufflesecurity/trufflehog/v3@latest` |
 | **semgrep** | [semgrep/semgrep](https://github.com/semgrep/semgrep) | Thousands of static-analysis rules via the `p/security-audit` and `p/secrets` rule packs | `brew install semgrep` or `pipx install semgrep` |
@@ -567,7 +567,7 @@ The 37 individual slash commands from prior versions were consolidated:
 
 See [`design/archived/TRDD-c50531c2-menu-unification.md`](design/archived/TRDD-c50531c2-menu-unification.md) for the full migration rationale.
 
-For CI/CD and scripting, the Python validators are still callable directly (no menu): `python3 scripts/validate_plugin.py <path>`, `python3 scripts/validate_skill.py <path>`, etc.
+For CI/CD and scripting, the validators are still callable without the menu, through the remote launcher: `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin <path>`, `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate skill <path>`, etc.
 
 ---
 

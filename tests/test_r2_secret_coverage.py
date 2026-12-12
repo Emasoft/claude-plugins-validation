@@ -163,26 +163,40 @@ def test_private_username_in_rules_json_is_critical(tmp_path: Path, leak_user: s
     assert not _portability_findings(report, "rules/bar.json")
 
 
-def test_private_username_in_vendored_dir_is_critical(tmp_path: Path, leak_user: str) -> None:
-    """A vendored file is skipped by the portability rule but still gets the CRITICAL scan."""
+def _vendored_fixture(tmp_path: Path, leak_user: str) -> tuple[Path, str, str]:
+    """A plugin repo (git init + staged manifest, no commit) with an untracked third_party/lib/ holding a leak."""
     plugin = _make_plugin(tmp_path)
     vend = plugin / "third_party" / "lib"
     vend.mkdir(parents=True)
     (vend / "notes.md").write_text(f"built on /home/{leak_user}/src/lib\n")
     (vend / "example.md").write_text("built on /home/john/src/lib\n")
-
-    rel = str(Path("third_party") / "lib" / "notes.md")
-    rel_example = str(Path("third_party") / "lib" / "example.md")
-    # Non-vacuity: the walker reaches this dir, and the portability rule skips it.
-    # ``is_vendored_path`` only exempts content git does NOT track inside a real
-    # work tree (scripts/cpv_validation_common.py:2120), so the fixture must BE
-    # one: a bare directory would leave the assertion unsatisfiable and this
-    # test could never distinguish a skip from a scan.
     subprocess.run(
         ["git", "init", "-q", str(plugin)], check=True, capture_output=True
     )
     subprocess.run(
         ["git", "-C", str(plugin), "add", ".claude-plugin"],
+        check=True,
+        capture_output=True,
+    )
+    return plugin, str(Path("third_party") / "lib" / "notes.md"), str(Path("third_party") / "lib" / "example.md")
+
+
+def test_private_username_in_vendored_dir_is_critical(tmp_path: Path, leak_user: str) -> None:
+    """A vendored file is skipped by the portability rule but still gets the CRITICAL scan."""
+    plugin, rel, rel_example = _vendored_fixture(tmp_path, leak_user)
+    # Non-vacuity: the walker reaches this dir, and the portability rule skips it.
+    # ``is_vendored_path`` only exempts content git does NOT track inside a real
+    # repository (a commit and a tracked file, TRDD-AQDK6633), so the fixture must
+    # BE one: otherwise the assertion is unsatisfiable and this test could never
+    # distinguish a skip from a scan. Hooks and global excludes are off so the
+    # machine pre-commit hook cannot refuse the fixture.
+    subprocess.run(
+        [
+            "git", "-C", str(plugin),
+            "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+            "-c", "user.email=t@t.t", "-c", "user.name=t",
+            "commit", "-qm", "x",
+        ],
         check=True,
         capture_output=True,
     )
@@ -196,6 +210,19 @@ def test_private_username_in_vendored_dir_is_critical(tmp_path: Path, leak_user:
     assert not _private_criticals(report, rel_example)
     assert not _portability_findings(report, rel)
     assert not _portability_findings(report, rel_example)
+
+
+def test_private_username_in_vendored_dir_of_a_no_commit_repo_is_critical(tmp_path: Path, leak_user: str) -> None:
+    """TRDD-AQDK6633 twin: with no commit nothing is proven vendored, so both rules scan the file."""
+    plugin, rel, rel_example = _vendored_fixture(tmp_path, leak_user)
+    assert not is_vendored_path(Path(rel), plugin)
+
+    report = ValidationReport()
+    validate_no_absolute_paths(plugin, report, respect_gitignore=False)
+
+    assert _private_criticals(report, rel), "private username in an unproven vendored file not reported"
+    assert not _private_criticals(report, rel_example)
+    assert _portability_findings(report, rel)
 
 
 def test_portability_rule_still_fires_on_ordinary_file(tmp_path: Path, leak_user: str) -> None:

@@ -51,11 +51,14 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
-import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from cpv_validation_common import _git_run, git_is_distrusted, git_proves_tree
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -122,7 +125,33 @@ class GitmodulesFinding:
     message: str
 
 
+class GitmodulesUnreadable(RuntimeError):
+    """git could not parse `.gitmodules` (or could not start), so its submodule URLs are unknown."""
+
+
 # ── Internal helpers ───────────────────────────────────────────────────────────
+
+
+def _unverified_pin_severity(plugin_root: Path) -> str:
+    """Severity of STRIP-G016 (a recorded SHA pin git could not read).
+
+    WHY (TRDD-HD4ANIV5, coordinator order: never soften a finding): CRITICAL whenever the tree carries a `.git`
+    here or in a folder above it, trusted or not. A distrusted archive `.git` is not read at all, and a broken
+    one fails to read, but in both cases the pin was declared against a repository and is now unverified; a
+    mismatched pin there must not drop from blocking to advisory. Only a tree with no `.git` anywhere above it
+    gets WARNING: there the pin can never be checked, and the old code reported nothing. Decided on the file
+    system, never by asking git, because a malformed config makes git fail exactly where it matters.
+    """
+    if git_is_distrusted(plugin_root):
+        return "CRITICAL"
+    try:
+        start = plugin_root.resolve()
+    except (OSError, RuntimeError):
+        return "CRITICAL"
+    for folder in (start, *start.parents):
+        if os.path.lexists(folder / ".git"):
+            return "CRITICAL"
+    return "WARNING"
 
 
 def _read_remote_owner(plugin_root: Path) -> str | None:
@@ -131,19 +160,19 @@ def _read_remote_owner(plugin_root: Path) -> str | None:
     Used to compute the same-owner allowlist rule (the only rule besides the
     CPV-defined CPV_SUBMODULE_URL_ALLOWLIST).
     """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(plugin_root), "config", "--get", "remote.origin.url"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    # WHY (TRDD-AQDK6633 rule, lane-534 reader gates): a .git with no commit or no tracked file proves nothing and
+    # is read like no git. Without this gate `git init` plus a chosen remote.origin.url made every submodule URL of
+    # that owner "same owner", which dropped the CRITICAL STRIP-G013 that a tree with no git keeps (owner None).
+    if git_proves_tree(plugin_root) is None:
         return None
-    if result.returncode != 0:
+    # WHY the hardened helper (TRDD-HD4ANIV5): this reads the config of the plugin under
+    # validation, whose .git can come from an archive or a local folder. Every git call on
+    # that tree goes through `_git_run` (inherited GIT_* dropped, fsmonitor and pager off),
+    # never a bare subprocess call.
+    result = _git_run(str(plugin_root), "config", "--get", "remote.origin.url", timeout=10)
+    if result is None or result.returncode != 0:
         return None
-    url = result.stdout.strip().rstrip("/")
+    url = result.stdout.decode("utf-8", "surrogateescape").strip().rstrip("/")
     if url.endswith(".git"):
         url = url[:-4]
     m = re.search(r"[:/]([^:/\s]+)/[^/\s]+$", url)
@@ -260,53 +289,50 @@ def parse_gitmodules_urls(
 
     Uses `git config --file .gitmodules --get-regexp` so the parsing is
     100% git-compatible (no homegrown INI parser). Returns an empty list
-    if `.gitmodules` is absent or git is not on PATH.
+    if `.gitmodules` is absent or declares no submodule URL; raises
+    GitmodulesUnreadable when git cannot parse it or cannot be started.
     """
     gm = plugin_root / ".gitmodules"
     if not gm.is_file():
         return []
-    try:
-        urls_result = subprocess.run(
-            [
-                "git",
-                "config",
-                "--file",
-                str(gm),
-                "--get-regexp",
-                r"^submodule\..*\.url$",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+    # WHY the hardened helper (TRDD-HD4ANIV5): every git call CPV makes goes through `_git_run`
+    # (inherited GIT_* dropped, fsmonitor and pager off).
+    # WHY a fresh empty cwd, NOT the plugin: `.gitmodules` is read as a plain file, so git needs no
+    # repository here. With `-C <plugin_root>` git first parses the target's own .git/config, and a
+    # malformed one (attacker-written in an archive) made it exit 128 (measured, git 2.56.1); that
+    # read as "no .gitmodules" and dropped every submodule finding (fail-open).
+    gm_abs = str(gm.resolve())
+    with tempfile.TemporaryDirectory(prefix="cpv-gitmodules-") as neutral:
+        # WHY tree=plugin_root (lane-534): the cwd is a neutral temp dir, so the plugin must be named for _git_run
+        # to refuse a git (or PATH entry) inside it.
+        urls_result = _git_run(
+            neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.url$", timeout=10, tree=plugin_root
         )
-        paths_result = subprocess.run(
-            [
-                "git",
-                "config",
-                "--file",
-                str(gm),
-                "--get-regexp",
-                r"^submodule\..*\.path$",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
+        paths_result = _git_run(
+            neutral, "config", "--file", gm_abs, "--get-regexp", r"^submodule\..*\.path$", timeout=10, tree=plugin_root
         )
-    except (OSError, subprocess.SubprocessError):
+    # WHY (TRDD-HD4ANIV5, measured git 2.56.1): `config --file F --get-regexp` exits 0 with matches, 1 when no key
+    # matches (also an empty file), and 128 when F is malformed ("fatal: bad config line N"). Only exit 1 means
+    # "no submodules". A malformed file, any other exit, or git not starting raises GitmodulesUnreadable, which
+    # validate_gitmodules reports as STRIP-G017: returning [] here dropped every submodule finding (fail-open).
+    if urls_result is None or paths_result is None:
+        raise GitmodulesUnreadable("git could not be started to parse it")
+    for result in (urls_result, paths_result):
+        if result.returncode not in (0, 1):
+            detail = result.stderr.decode("utf-8", "surrogateescape").strip()
+            raise GitmodulesUnreadable(f"git exited {result.returncode}: {detail}")
+    if urls_result.returncode == 1:
         return []
-    if urls_result.returncode != 0:
-        return []
-
+    urls_out = urls_result.stdout.decode("utf-8", "surrogateescape")
+    paths_out = paths_result.stdout.decode("utf-8", "surrogateescape")
     name_to_url: dict[str, str] = {}
     name_to_path: dict[str, str] = {}
-    for line in urls_result.stdout.splitlines():
+    for line in urls_out.splitlines():
         # Format: `submodule.<name>.url <url>`
         m = re.match(r"^submodule\.(.+)\.url\s+(.+)$", line)
         if m:
             name_to_url[m.group(1)] = m.group(2)
-    for line in paths_result.stdout.splitlines():
+    for line in paths_out.splitlines():
         m = re.match(r"^submodule\.(.+)\.path\s+(.+)$", line)
         if m:
             name_to_path[m.group(1)] = m.group(2)
@@ -332,7 +358,22 @@ def validate_gitmodules(plugin_root: Path) -> list[GitmodulesFinding]:
     The function does not enforce ANY rule when `.gitmodules` is absent.
     """
     findings: list[GitmodulesFinding] = []
-    entries = parse_gitmodules_urls(plugin_root)
+    try:
+        entries = parse_gitmodules_urls(plugin_root)
+    except GitmodulesUnreadable as exc:
+        # WHY (TRDD-HD4ANIV5): an unparseable .gitmodules used to read as "no submodules", which dropped every
+        # URL finding below. git itself (and Claude Code, which runs it) decides what the file declares, so a
+        # file git cannot parse is refused, not trusted.
+        return [
+            GitmodulesFinding(
+                severity="CRITICAL",
+                code="STRIP-G017",
+                submodule_name="",
+                url="",
+                path=".gitmodules",
+                message=f".gitmodules could not be read, so no submodule URL could be checked: {exc}",
+            )
+        ]
     if not entries:
         return findings
 
@@ -412,23 +453,36 @@ def validate_gitmodules(plugin_root: Path) -> list[GitmodulesFinding]:
         # 3. SHA-pin verification (best-effort; needs git in working repo).
         pinned_sha = sha_pins.get(path.rstrip("/"))
         if pinned_sha is not None:
-            try:
-                tree_result = subprocess.run(
-                    ["git", "-C", str(plugin_root), "ls-tree", "HEAD", path],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                tree_result = None
+            # WHY the hardened helper (TRDD-HD4ANIV5): this runs git on the plugin under validation.
+            tree_result = _git_run(str(plugin_root), "ls-tree", "HEAD", path, timeout=10)
             actual_sha = ""
             if tree_result is not None and tree_result.returncode == 0:
                 # ls-tree format: `<mode> <type> <sha>\t<path>`
-                m = re.search(r"\s([0-9a-f]{40})\s", tree_result.stdout)
+                m = re.search(r"\s([0-9a-f]{40})\s", tree_result.stdout.decode("utf-8", "surrogateescape"))
                 if m:
                     actual_sha = m.group(1)
-            if actual_sha and not actual_sha.startswith(pinned_sha[: len(actual_sha)]):
+            if not actual_sha:
+                # WHY (TRDD-HD4ANIV5): a pin that cannot be read was skipped in silence, and whoever writes the
+                # tree controls every way to make it unreadable: a malformed .git/config, a tree object missing
+                # from a "partial clone" (lazy fetch is refused, so ls-tree fails), a path the tree lacks, or an
+                # archive whose .git is not read at all (distrusted). An unverified pin is now a finding.
+                findings.append(
+                    GitmodulesFinding(
+                        severity=_unverified_pin_severity(plugin_root),
+                        code="STRIP-G016",
+                        submodule_name=name,
+                        url=url,
+                        path=path,
+                        message=(
+                            f"Submodule '{path}' has a recorded `cpv.strip.extract[].submodule_commit_sha` "
+                            f"({pinned_sha[:12]}…) that CPV could not verify: git gave no commit SHA for "
+                            f"that path (no readable repository, an unreadable or distrusted .git, or the "
+                            f"path is not a submodule in HEAD). Commit the submodule pointer in a readable "
+                            f"repository, or remove the recorded SHA."
+                        ),
+                    )
+                )
+            elif not actual_sha.startswith(pinned_sha[: len(actual_sha)]):
                 findings.append(
                     GitmodulesFinding(
                         severity="CRITICAL",

@@ -1,6 +1,6 @@
 ---
 name: cpv-main-menu-skill
-description: Routes the /cpv-main-menu Stop-hook menu via scripts/print_menu.py + claude-menu-system. Used dynamically via cpv-the-skills-menu (TRDD-478d9687) — used by the /cpv-main-menu flow. Use when navigating CPV's many commands via a single entry point.
+description: Routes the /cpv-main-menu Stop-hook menu via ${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py + claude-menu-system. Used dynamically via cpv-the-skills-menu (TRDD-478d9687) — used by the /cpv-main-menu flow. Use when navigating CPV's many commands via a single entry point.
 when_to_use: When the cpv-main-menu command needs the per-category sub-menu definitions, per-leaf execution recipes, and per-menu fixed letter→action maps. Never invoke directly.
 user-invocable: false
 ---
@@ -14,7 +14,7 @@ as JSON files in `skill-menus/NN-<slug>.json`), per-leaf execution
 recipes, AND the FIXED-KEY ROUTING CONTRACT (letter→action maps) for
 every menu in the tree. Every menu is rendered by the
 `claude-menu-system` plugin's Stop-hook emitter — the orchestrator
-queues a spec via `scripts/print_menu.py` and ENDS its turn; the hook
+queues a spec via `${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py` and ENDS its turn; the hook
 prints the menu post-turn via the hook JSON `systemMessage` field,
 so the menu is shown to the user but NEVER enters the transcript or
 prompt cache. `print_menu.py` keeps the queue Bash card tiny: a FIXED

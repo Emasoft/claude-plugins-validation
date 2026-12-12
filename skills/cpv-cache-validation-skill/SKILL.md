@@ -31,7 +31,7 @@ rule is embedded under "Resources" at the bottom of this file.
 
 - A Claude Code plugin directory OR a project root that uses Claude Code.
 - `uv` available on PATH so the validator can run via the launcher
-  (`uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" cache <path>`).
+  (`uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" cache <path>`).
 
 ## Scanner contract
 
@@ -52,7 +52,7 @@ self-scan filter chain (skips catalog / test / dev-scratch files).
 
 ```bash
 # Audit a plugin (or any project root with CLAUDE.md / .claude/)
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   cache ~/Code/my-plugin/ --report "$REPORT"
 ```
@@ -91,7 +91,7 @@ Copy this checklist and track your progress:
 
 ## Resources
 
-- `scripts/validate_cache.py` — validator
+- `${CLAUDE_PLUGIN_ROOT}/scripts/validate_cache.py` — validator
 - [references/ca-rules.md](references/ca-rules.md) — per-rule details
   > CA-01 — dynamic placeholders in cached content · CA-02 — SessionStart / UserPromptSubmit / PreCompact write CLAUDE.md or settings · CA-03 — hook scripts flip permissions / enabledMcpServers between turns · CA-04 — `model:` frontmatter forces in-line model switch · CA-05 — hook scripts run unbounded-output commands · CA-06 — PreCompact / PostCompact / SubagentStart hooks don't preserve prefix · CA-07 — `context: fork`/`branch` re-primes the cache from cold · Why these specific seven
 - `skills/cpv-fix-validation/references/cache-fixes.md` — fix recipes

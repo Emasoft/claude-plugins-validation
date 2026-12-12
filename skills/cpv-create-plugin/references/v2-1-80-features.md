@@ -39,7 +39,7 @@ tools:
 ---
 ```
 
-Validator: `scripts/cpv_validation_common.py` — `Monitor` is a member of the `VALID_TOOLS` set.
+Validator: `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py` — `Monitor` is a member of the `VALID_TOOLS` set.
 
 ## userConfig (plugin.json)
 
@@ -71,7 +71,7 @@ Since Claude Code **v2.1.207**, `${user_config.*}` is **rejected in a shell-form
 
 Plugin option values (`pluginConfigs`) are also no longer read from project-level `.claude/settings.json` as of v2.1.207 — only user, `--settings`, and managed settings are honored.
 
-Validator: `scripts/validate_plugin.py` — `validate_user_config_structure()`.
+Validator: `${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py` — `validate_user_config_structure()`.
 
 ## channels (plugin.json)
 
@@ -96,13 +96,13 @@ Channel declarations for message injection. Each entry needs a `server` field th
 }
 ```
 
-Validator: `scripts/validate_plugin.py` — `validate_channels_structure()`.
+Validator: `${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py` — `validate_channels_structure()`.
 
 ## CLAUDE_PLUGIN_OPTION_<KEY> env vars
 
 For every key in `userConfig`, Claude Code auto-exports an env var named `CLAUDE_PLUGIN_OPTION_<KEY>` (uppercase, starts with a letter). Non-sensitive values can be interpolated into skill body text, hook scripts, and MCP config as `${CLAUDE_PLUGIN_OPTION_REGION}`.
 
-The pattern is enforced by CPV: `^CLAUDE_PLUGIN_OPTION_[A-Z][A-Z0-9_]*$` — the env var whitelist (`PLUGIN_ENV_VAR_PATTERNS` in `scripts/cpv_validation_common.py`) matches any name fitting that shape, so no manual whitelisting is needed.
+The pattern is enforced by CPV: `^CLAUDE_PLUGIN_OPTION_[A-Z][A-Z0-9_]*$` — the env var whitelist (`PLUGIN_ENV_VAR_PATTERNS` in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py`) matches any name fitting that shape, so no manual whitelisting is needed.
 
 Example usage inside a SKILL.md:
 

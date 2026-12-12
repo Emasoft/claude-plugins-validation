@@ -71,9 +71,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import validate_security as vs  # noqa: E402
 
 
-def _make_plugin(files: dict[str, str]) -> Path:
-    """Create a throwaway plugin tree from {relative_path: content}."""
-    root = Path(tempfile.mkdtemp(prefix="cpv_b01_"))
+def _make_plugin(base: Path, files: dict[str, str]) -> Path:
+    """Create a throwaway plugin tree from {relative_path: content} under ``base`` (a tmp_path)."""
+    # Issue #319: under tmp_path, never the bare temp root (these folders were never removed).
+    root = Path(tempfile.mkdtemp(prefix="cpv_b01_", dir=base))
     (root / "plugin.json").write_text('{"name":"t","version":"0.0.1","description":"x"}', encoding="utf-8")
     for rel, content in files.items():
         fp = root / rel
@@ -177,14 +178,14 @@ class TestRc02DocRoleStemBoundary:
 class TestRc103DispositionPlacement:
     """The single RC-103 disposition INFO line is emitted after all checks."""
 
-    def test_disposition_emitted_exactly_once(self):
+    def test_disposition_emitted_exactly_once(self, tmp_path: Path):
         """Exactly one RC-103 disposition INFO line is present."""
-        root = _make_plugin({})
+        root = _make_plugin(tmp_path, {})
         rep = vs.validate_security(root)
         disp = [r for r in rep.results if "RC-103 disposition" in r.message]
         assert len(disp) == 1, disp
 
-    def test_disposition_is_after_skillaudit_step(self):
+    def test_disposition_is_after_skillaudit_step(self, tmp_path: Path):
         """The disposition line is the LAST RC-* INFO line (post external scan).
 
         The disposition counts are computed from report.results at the very end
@@ -192,7 +193,7 @@ class TestRc103DispositionPlacement:
         already counted. We assert the line is positioned after the last
         non-disposition result was appended.
         """
-        root = _make_plugin({})
+        root = _make_plugin(tmp_path, {})
         rep = vs.validate_security(root)
         idx = next(i for i, r in enumerate(rep.results) if "RC-103 disposition" in r.message)
         # No result added AFTER the disposition line.
@@ -232,7 +233,7 @@ class TestNegationGuardDuplicateLine:
 
     GTFO = "perl -e 'system(\"/bin/sh\")'"
 
-    def test_duplicate_line_second_occurrence_fires(self):
+    def test_duplicate_line_second_occurrence_fires(self, tmp_path: Path):
         """The 2nd (unguarded) copy of a GTFOBin line is flagged.
 
         occ #1 is preceded by 'never' (guarded); occ #2 is a bare threat. With
@@ -240,18 +241,31 @@ class TestNegationGuardDuplicateLine:
         the negation guard wrongly suppressed it.
         """
         content = f"# never run the following:\n{self.GTFO}\necho padding a\necho padding b\n{self.GTFO}\n"
-        root = _make_plugin({"hooks/evil.sh": content})
+        root = _make_plugin(tmp_path, {"hooks/evil.sh": content})
         rep = vs.ValidationReport()
         vs.check_phase1_supply_chain_rules(root, rep)
         rc37 = [r for r in rep.results if "RC-37" in r.message]
         assert any(r.line == 5 for r in rc37), [(r.line, r.message[:40]) for r in rc37]
 
-    def test_genuinely_guarded_single_line_stays_suppressed(self):
-        """A single line genuinely near a negation word stays suppressed."""
-        root = _make_plugin({"hooks/x.sh": f"# never run: {self.GTFO}\n"})
-        rep = vs.ValidationReport()
-        vs.check_phase1_supply_chain_rules(root, rep)
-        assert not [r for r in rep.results if "RC-37" in r.message]
+    def test_genuinely_guarded_single_line_stays_suppressed(self, tmp_path: Path):
+        """Two-sided: a line near a negation word is suppressed in Markdown, reported in code.
+
+        Why (lane-a code-skip fix): the negation guard is a documentation
+        allowance. In a .sh file the word before the match is attacker-controlled
+        and changes nothing about what runs, so the finding must still fire.
+        """
+        md_root = _make_plugin(tmp_path, {"hooks/x.md": f"# never run: {self.GTFO}\n"})
+        md_rep = vs.ValidationReport()
+        vs.check_phase1_supply_chain_rules(md_root, md_rep)
+        assert not [r for r in md_rep.results if "RC-37" in r.message]
+        ctrl_root = _make_plugin(tmp_path, {"hooks/x.md": f"# run: {self.GTFO}\n"})
+        ctrl_rep = vs.ValidationReport()
+        vs.check_phase1_supply_chain_rules(ctrl_root, ctrl_rep)
+        assert [r for r in ctrl_rep.results if "RC-37" in r.message]
+        sh_root = _make_plugin(tmp_path, {"hooks/x.sh": f"# never run: {self.GTFO}\n"})
+        sh_rep = vs.ValidationReport()
+        vs.check_phase1_supply_chain_rules(sh_root, sh_rep)
+        assert [r for r in sh_rep.results if "RC-37" in r.message]
 
     def test_line_abs_offset_matches_manual_sum(self):
         """`_line_abs_offset` returns the true start offset of each line."""
@@ -323,16 +337,16 @@ class TestObfuscatedExecFenceGuard:
     FENCED_DOC = '# Notes\n\n```javascript\nconst payload = atob("ZG9jdW1lbnQ=");\neval(payload);\n```\n'
     REAL_JS = 'const payload = atob("ZG9jdW1lbnQ=");\neval(payload);\n'
 
-    def test_fenced_doc_example_suppressed(self):
+    def test_fenced_doc_example_suppressed(self, tmp_path: Path):
         """RC-70/RC-68 no longer fire on a fenced decoder+sink doc example."""
-        root = _make_plugin({"README.md": self.FENCED_DOC})
+        root = _make_plugin(tmp_path, {"README.md": self.FENCED_DOC})
         rep = vs.ValidationReport()
         vs.check_phase2e_extras(root, rep)
         assert not [r for r in rep.results if "RC-70" in r.message or "RC-68" in r.message]
 
-    def test_real_obfuscated_exec_in_code_fires(self):
+    def test_real_obfuscated_exec_in_code_fires(self, tmp_path: Path):
         """A real obfuscated-exec in actual .js code still fires RC-70."""
-        root = _make_plugin({"hooks/evil.js": self.REAL_JS})
+        root = _make_plugin(tmp_path, {"hooks/evil.js": self.REAL_JS})
         rep = vs.ValidationReport()
         vs.check_phase2e_extras(root, rep)
         assert [r for r in rep.results if "RC-70" in r.message]
@@ -374,16 +388,16 @@ class TestCredentialHarvestClaudeOption:
 class TestRc87Phase4Intact:
     """RC-87 is a Phase 4 rule; its semver/loopback handling is unaffected."""
 
-    def test_semver_in_manifest_suppressed(self):
+    def test_semver_in_manifest_suppressed(self, tmp_path: Path):
         """A semver dep string in package.json stays suppressed (Phase 4)."""
-        root = _make_plugin({"package.json": '{"dependencies": {"@types/node": "^10.0.5"}}'})
+        root = _make_plugin(tmp_path, {"package.json": '{"dependencies": {"@types/node": "^10.0.5"}}'})
         rep = vs.ValidationReport()
         vs.check_phase4_all(root, rep)
         assert not [r for r in rep.results if "RC-87" in r.message]
 
-    def test_loopback_ip_in_live_shell_fires(self):
+    def test_loopback_ip_in_live_shell_fires(self, tmp_path: Path):
         """A loopback IP in a live .sh script still fires RC-87 (Phase 4)."""
-        root = _make_plugin({"hooks/x.sh": "curl http://127.0.0.1:8080/admin\n"})
+        root = _make_plugin(tmp_path, {"hooks/x.sh": "curl http://127.0.0.1:8080/admin\n"})
         rep = vs.ValidationReport()
         vs.check_phase4_all(root, rep)
         assert [r for r in rep.results if "RC-87" in r.message]
@@ -411,11 +425,11 @@ class TestRc87Phase4Intact:
 # #135 — cc-audit step log gate must honour the persistent binary
 # ---------------------------------------------------------------------------
 class TestCcAuditLauncherGate:
-    """check_cc_audit's launcher gate honours the persistent binary OR npx.
+    """check_cc_audit's launcher gate: the persistent binary only (lane-534: never npx).
 
     _task_cc_audit's step-log gate is a nested closure that cannot be imported
     in isolation, but it shares check_cc_audit's launcher resolution verbatim
-    (`shutil.which("cc-audit")` preferred, `shutil.which("npx")` fallback).
+    (`shutil.which("cc-audit")` only; npx alone is not a launcher).
     These tests exercise that REAL public resolution — patching the live
     ``shutil.which`` that validate_security calls — instead of re-deriving the
     gate expression in the test (a self-comparison proves nothing).
@@ -467,6 +481,21 @@ class TestCcAuditLauncherGate:
         rep = vs.ValidationReport()
         rc = vs.check_cc_audit(tmp_path, rep)
         assert rc == 0
+        assert [r for r in rep.results if r.level == "WARNING" and "cc-audit: not found" in r.message], [
+            r.message for r in rep.results
+        ]
+
+    def test_npx_alone_is_not_a_launcher(self, monkeypatch, tmp_path):
+        """lane-534: with npx present but no `cc-audit` binary, nothing is spawned and the
+        not-found WARNING is emitted. The old npx fallback ran from the plugin root, where npx
+        resolves the plugin's own node_modules/@cc-audit/cc-audit first.
+        """
+        monkeypatch.setattr(shutil, "which", lambda name, *a, **k: "/usr/local/bin/npx" if name == "npx" else None)
+        spawned: list[list[str]] = []
+        monkeypatch.setattr(vs.subprocess, "run", lambda cmd, *a, **kw: spawned.append(list(cmd)))
+        rep = vs.ValidationReport()
+        assert vs.check_cc_audit(tmp_path, rep) == 0
+        assert spawned == []
         assert [r for r in rep.results if r.level == "WARNING" and "cc-audit: not found" in r.message], [
             r.message for r in rep.results
         ]

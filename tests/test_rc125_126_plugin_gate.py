@@ -4,9 +4,9 @@
 RC-125 (JavaScript ``Function(...)``) and RC-126 (``new Function(...)``) fired at the
 emitter but ``validate_plugin`` -- the ``--strict`` gate publish Gate 3 runs -- dropped
 every row, because neither id was in ``_EXECCLASS_RCE_RULE_IDS`` nor Bucket A. The
-RC-125 pattern (a word-boundary ``Function`` followed by an open parenthesis) also
-matches the ``Function(`` inside ``new Function(``, so one such line fires both ids;
-the true-positive test asserts both. These tests drive ``validate_plugin.main()``
+RC-125 pattern (a word-boundary ``Function`` followed by an open parenthesis) skips a
+``Function(`` directly preceded by ``new `` (lane-534), so a ``new Function(`` line fires
+RC-126 once; the true-positive test asserts exactly that. These tests drive ``validate_plugin.main()``
 with ``--strict``; they never call the ``security`` subcommand or the emitter directly.
 """
 
@@ -43,8 +43,8 @@ description: A test skill that does a thing. Use when you need to test the thing
 3. Done.
 """
 
-# Untrusted input (process.argv) fed to the Function constructor: RC-125 and
-# RC-126 must reach the --strict verdict as blocking rows.
+# Untrusted input (process.argv) fed to the Function constructor: RC-126 must
+# reach the --strict verdict as a blocking row.
 _TOOL_MJS_NEW_FUNCTION = (
     "const userInput = process.argv[2];\n"
     "const f = new Function(userInput);\n"
@@ -92,12 +92,13 @@ def _rc125_126_rows(data: dict) -> list[dict]:
 
 
 def test_new_function_on_argv_blocks_the_strict_gate(tmp_path, monkeypatch, capsys) -> None:
-    """A plugin calling `new Function` on argv input blocks --strict as RC-125/RC-126 (TRDD-OR7VOOD2)."""
+    """A plugin calling `new Function` on argv input blocks --strict as RC-126 (TRDD-OR7VOOD2)."""
     root = _build_plugin(tmp_path, "rc125-gate-mal", _TOOL_MJS_NEW_FUNCTION)
     code, data = _run_strict_gate(monkeypatch, capsys, root)
     rows = _rc125_126_rows(data)
     kept = {_extract_rule_id(r["message"]) for r in rows}
-    assert kept == {"RC-125", "RC-126"}, f"gate kept {sorted(kept)}; counts={data['counts']}"
+    # lane-534: RC-125 no longer double-counts the `Function(` inside `new Function(`.
+    assert kept == {"RC-126"}, f"gate kept {sorted(kept)}; counts={data['counts']}"
     assert any(r["file"] == "bin/lib/tool.mjs" for r in rows), rows
     assert code != 0, f"new Function on untrusted input must block --strict; got {code}"
 

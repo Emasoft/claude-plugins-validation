@@ -42,10 +42,10 @@ When creating a marketplace or adding a plugin, use `AskUserQuestion` to gather 
 All at `${CLAUDE_PLUGIN_ROOT}/scripts/`. **VALIDATORS** must always be invoked via the launcher (NEVER directly — environment-isolation guard refuses):
 
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" <alias> <args>
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" <alias> <args>
 ```
 
-**SCAFFOLD/STANDARDIZE/UTILITY scripts** (no environment-isolation guard) can be invoked directly with `uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
+**SCAFFOLD/STANDARDIZE/UTILITY scripts** (no environment-isolation guard) can be invoked directly with `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/<script>" <args>`.
 
 | Script | Purpose | Invocation |
 |---|---|---|
@@ -70,7 +70,7 @@ This sequence is the agent's choreography. The notify/PAT/publish chain detail l
 
 Load them on demand; don't re-derive here.
 
-1. **Validate** (launcher): `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin <folder> --strict --verbose`
+1. **Validate** (launcher): `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin <folder> --strict --verbose`
 2. **Standardize** (adds missing files): `… remote_validation.py standardize <folder> --fix`
 3. **FIX ALL ISSUES** (CRITICAL → NIT): **always delegate to the `cpv-plugin-fixer-agent` agent** (`/cpv-fix-validation <report-or-plugin-path>`) — never improvise ad-hoc patches. The fixer accepts a report or a plugin path, runs the full validate→fix→re-validate loop, owns the error-to-fix mapping (including runtime-only Zod drift like `userConfig.<key>.type`/`title` the docs omit), and returns only when clean.
 4. **Generate README component tables**: scan `commands/*.md`, `agents/*.md`, `skills/*/SKILL.md` frontmatter → tables; add Install/Uninstall/Update/Troubleshooting sections.
@@ -81,8 +81,8 @@ Load them on demand; don't re-derive here.
 9. **Install git hooks — FROM INSIDE the newly-scaffolded plugin repo** (NOT CPV itself): `uv run python scripts/publish.py --install-hook`. The `--install-hook`/`--gate` flags live in the `publish.py` that `generate_plugin_repo.py` writes into every new plugin (`gen_publish_py`, `scripts/generate_plugin_repo.py`). CPV's own `scripts/publish.py` is the minimal bump variant and errors with `unrecognized arguments: --install-hook`. Once installed, the pre-push hook delegates to `publish.py --gate` (lint + validate `--strict` + tests; blocks on any non-WARNING).
 10. **Determine target marketplace** (MANDATORY — never invent one). Use `AskUserQuestion`: an existing marketplace the user names (verify `gh repo view`); one visible via `claude plugin marketplace list`; or "create a new marketplace" → load `cpv-setup-github-marketplace` and create it BEFORE proceeding (Layout A default for multi-plugin; Layout C when this is the only plugin + single repo wanted; Layout B only on explicit monorepo request).
 11. **Verify marketplace is CPV-standard**: `gh repo view <owner>/<marketplace> --json name` + `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate marketplace <owner>/<marketplace> --strict`. Anything above WARNING → route to `cpv-marketplace-fixer-agent` (`/cpv-fix-marketplace-validation <report>`) and wait. Never register into a broken marketplace.
-12. **Configure marketplace notification on the plugin repo** (REQUIRED): update notify-marketplace.yml with MARKETPLACE_OWNER/MARKETPLACE_REPO; check `test -n "$MARKETPLACE_PAT"` (if unset ask for a PAT with `repo` scope); **set the secret ONLY via** `uv run python scripts/set_marketplace_pat.py <owner>/<plugin> <owner>/<marketplace>`. FORBIDDEN: `echo "$MARKETPLACE_PAT" | gh secret set …` (pipe stores a trailing newline → Bad credentials at push time).
-13. **Final plugin validation + CI-parity preflight** (BEFORE the first publish — `--strict` does NOT mirror CI's Lint job, the #137-143 root cause): run the `--strict` validate (only WARNINGs — else loop to step 3) AND `uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight <plugin-root>` to catch the actionlint / Mega-Linter-`mypy` / jscpd / `uv sync --extra dev` gates plus the CIP-1..5 (#137-143) defect shapes that `--strict` skips. Resolve every non-WARNING ci-preflight finding before step 14; a WARNING (tool absent on this box) degrades and does not block. This is the gate that stops the first publish from RED-CI'ing on an actionlint / mypy / #137-143 class — the same `ci-preflight` `cpv-plugin-fixer-agent` runs in its completion gate.
+12. **Configure marketplace notification on the plugin repo** (REQUIRED): update notify-marketplace.yml with MARKETPLACE_OWNER/MARKETPLACE_REPO; check `test -n "$MARKETPLACE_PAT"` (if unset ask for a PAT with `repo` scope); **set the secret ONLY via** `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" <owner>/<plugin> <owner>/<marketplace>`. FORBIDDEN: `echo "$MARKETPLACE_PAT" | gh secret set …` (pipe stores a trailing newline → Bad credentials at push time).
+13. **Final plugin validation + CI-parity preflight** (BEFORE the first publish — `--strict` does NOT mirror CI's Lint job, the #137-143 root cause): run the `--strict` validate (only WARNINGs — else loop to step 3) AND `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight <plugin-root>` to catch the actionlint / Mega-Linter-`mypy` / jscpd / `uv sync --extra dev` gates plus the CIP-1..5 (#137-143) defect shapes that `--strict` skips. Resolve every non-WARNING ci-preflight finding before step 14; a WARNING (tool absent on this box) degrades and does not block. This is the gate that stops the first publish from RED-CI'ing on an actionlint / mypy / #137-143 class — the same `ci-preflight` `cpv-plugin-fixer-agent` runs in its completion gate.
 14. **Run the publish pipeline**: `uv run python scripts/publish.py` (the plugin repo's, not CPV's) — bumps version, creates release, pushes tag, triggers `notify-marketplace.yml`. Wait for the dispatch.
 15. **Verify marketplace registration**: poll until the marketplace repo's sync workflow completes AND `marketplace.json` on the default branch lists the plugin at the new version (`gh run watch <run-id>` + `gh api repos/<owner>/<marketplace>/contents/.claude-plugin/marketplace.json`). On failure: `gh run view --log-failed`, fix, re-dispatch. Don't claim success until `marketplace.json` reflects the new version.
 16. **Emit final user instructions** — tell the user EXACTLY what to run. Use this template verbatim (substitute placeholders):
@@ -128,7 +128,7 @@ Only use a manifest field for a NON-default path or to declare additional files.
 ## 5. HARD-WON LESSONS
 
 See the **cpv-plugin-management** skill for the full list of 19 hard-won lessons from real publish runs. Key ones to never forget:
-- Always `uv run --with pyyaml python` when running CPV scripts from outside the CPV venv
+- Always `uvx --python '>=3.12' --with pyyaml --with pathspec python` when running CPV scripts from outside the CPV venv
 - Always `--body` flag for `gh secret set`
 - Always `git config user.name/email` before committing in /tmp directories
 - Always run `publish.py --gate` before the first push
@@ -160,7 +160,7 @@ cat > "$PLUGIN_DEV_STRIPPING_SPEC" <<'JSON'
   "footer": "Type a key:"
 }
 JSON
-uv run python "${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py" "$PLUGIN_DEV_STRIPPING_SPEC"
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py" "$PLUGIN_DEV_STRIPPING_SPEC"
 ```
 
 `standard` → pass `--strip-dev` (default) to `generate_plugin_repo.py`, which adds the `cpv.strip` block to plugin.json with ONE extract entry (`tests/`, matching PSS's single-submodule pattern); `cpv strip-dev-parts --auto` reads it later. `legacy` → `--no-strip-dev`. No GitHub repos created at scaffold time; add more extract entries by hand for additional heavy dev folders. Default-ON because new plugins start with the right structure, reviewers see the block from day 1, migration is just `cpv strip-dev-parts` later, and there's zero downside (no submodules until opt-in).
@@ -181,7 +181,7 @@ Before running any workflow, read the current state and identify what is missing
 | Marketplace specified but doesn't exist on GitHub | Load `cpv-setup-github-marketplace` skill and create it (Layout A by default) |
 | Marketplace exists but is missing CI/CD + sync workflow | Load `cpv-setup-github-marketplace` skill → "link existing marketplace" phase; or route to `cpv-marketplace-fixer-agent` agent if validation report has `category: architecture` findings |
 | Plugin not yet linked in marketplace.json | Load `cpv-publish-to-marketplace` skill → Phase 1 (configure notification) + Phase 3 (publish bumps version + triggers dispatch that adds the entry) |
-| PAT secret missing | Ask user, then call `scripts/set_marketplace_pat.py` (NEVER pipe to `gh secret set`) |
+| PAT secret missing | Ask user, then call `"${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py"` (NEVER pipe to `gh secret set`) |
 | Marketplace sync workflow failed after push | Investigate the run with `gh run view`, fix, rerun. Do NOT declare victory until `marketplace.json` in the marketplace repo shows the new version |
 
 ### When to delegate vs. do it yourself
@@ -207,8 +207,8 @@ Other Path-Resolution notes: `validate_plugin.py` emits most of the resolution h
 
 When shape-detection returns "single skill"/"single agent"/"loose commands"/"unknown folder", refuse to wrap and use shape-detection.md's hard-refusal protocol. The three acceptable next steps:
 
-1. **Wrap into a NEW plugin** — invoke `scripts/cpv_pack_components.py` (the multi-select packer) so components land in the correct subfolders: `skills/<name>/SKILL.md`, `agents/<name>.md`, `commands/<name>.md`, `hooks/<file>.json`, `.mcp.json`, `.lsp.json`, `monitors/<file>.json`, `output-styles/<name>.md`. NEVER just drop a `plugin.json` next to misplaced content. The packer's `--list-only` enumerates what's there for a multi-select prompt. Menu: §3.6.8 in `skills/cpv-main-menu-skill/references/menu-tree.md`.
-2. **ADD to an existing plugin** — append via `scripts/add_component.py`.
+1. **Wrap into a NEW plugin** — invoke `"${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py"` (the multi-select packer) so components land in the correct subfolders: `skills/<name>/SKILL.md`, `agents/<name>.md`, `commands/<name>.md`, `hooks/<file>.json`, `.mcp.json`, `.lsp.json`, `monitors/<file>.json`, `output-styles/<name>.md`. NEVER just drop a `plugin.json` next to misplaced content. The packer's `--list-only` enumerates what's there for a multi-select prompt. Menu: §3.6.8 in `skills/cpv-main-menu-skill/references/menu-tree.md`.
+2. **ADD to an existing plugin** — append via `"${CLAUDE_PLUGIN_ROOT}/scripts/add_component.py"`.
 3. **Cancel.**
 
 The canonical plugin layout, manifest schema, env vars, caching rules, and CLI commands are EMBEDDED VERBATIM in [plugins-reference](../skills/cpv-plugin-validation-skill/references/plugins-reference.md). Read it BEFORE deciding the new plugin's shape.

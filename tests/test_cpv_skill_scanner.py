@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -91,7 +92,7 @@ class TestBuildScanCommand:
         """v2.48 — when no persistent ``skill-scanner`` binary is on PATH,
         the launcher falls back to ``uvx --from cisco-ai-skill-scanner``."""
         # Force the uvx fallback path (no persistent install).
-        monkeypatch.setattr(css.shutil, "which", lambda name: None)
+        monkeypatch.setattr(shutil, "which", lambda name: None)
         out = tmp_path / "out.json"
         cmd = css.build_scan_command(tmp_path, json_output_path=out)
         assert cmd[:3] == ["uvx", "--from", "cisco-ai-skill-scanner"]
@@ -117,7 +118,7 @@ class TestBuildScanCommand:
         uses it directly and skips the ``uvx --from`` resolve cost (~5-10s
         per invocation)."""
         monkeypatch.setattr(
-            css.shutil,
+            shutil,
             "which",
             lambda name: "/Users/test/.local/bin/skill-scanner" if name == "skill-scanner" else None,
         )
@@ -154,7 +155,7 @@ class TestBuildScanCommand:
         whichever version was previously installed via ``uv tool install`` and
         ignores ``package_spec`` — so we must force the uvx path for this
         test by mocking the persistent binary as absent."""
-        monkeypatch.setattr(css.shutil, "which", lambda name: None)
+        monkeypatch.setattr(shutil, "which", lambda name: None)
         cmd = css.build_scan_command(
             tmp_path,
             json_output_path=tmp_path / "o.json",

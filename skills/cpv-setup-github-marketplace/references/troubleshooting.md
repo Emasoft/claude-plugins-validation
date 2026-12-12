@@ -361,7 +361,7 @@ git submodule foreach 'git fetch origin main && echo "$name behind by $(git rev-
 
 ```bash
 # Full validation pipeline
-python scripts/validate_marketplace_pipeline.py .claude-plugin/marketplace.json
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" validate_marketplace_pipeline .claude-plugin/marketplace.json
 
 # Check each plugin's plugin.json individually
 git submodule foreach 'python -m json.tool .claude-plugin/plugin.json > /dev/null 2>&1 && echo "$name: valid" || echo "$name: INVALID"'

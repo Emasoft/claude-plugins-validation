@@ -38,7 +38,7 @@ tools:
 ```
 
 Validator: `Monitor` is in the valid-agent-tools allowlist in
-`scripts/cpv_validation_common.py` (so an agent may declare it under
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py` (so an agent may declare it under
 `tools:` without tripping the unknown-tool check).
 
 ## userConfig (plugin.json)
@@ -96,7 +96,7 @@ Since Claude Code **v2.1.207**, `${user_config.*}` is **rejected in a shell-form
 
 Plugin option values (`pluginConfigs`) are also no longer read from project-level `.claude/settings.json` as of v2.1.207 — only user, `--settings`, and managed settings are honored.
 
-Validator: `scripts/validate_plugin.py` — `validate_user_config_structure` enforces the 5-type whitelist (`USER_CONFIG_TYPE_ENUM`) and the required-`title`/`type` fields.
+Validator: `${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py` — `validate_user_config_structure` enforces the 5-type whitelist (`USER_CONFIG_TYPE_ENUM`) and the required-`title`/`type` fields.
 
 ## channels (plugin.json)
 
@@ -121,7 +121,7 @@ Channel declarations for message injection. Each entry's `server` field MUST mat
 }
 ```
 
-Validator: `validate_channels_structure` in `scripts/validate_plugin.py` — cross-checks `channels[].server` against `mcpServers` keys and raises MAJOR on mismatch.
+Validator: `validate_channels_structure` in `${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py` — cross-checks `channels[].server` against `mcpServers` keys and raises MAJOR on mismatch.
 
 ## CLAUDE_PLUGIN_OPTION_<KEY> env vars
 
@@ -153,7 +153,7 @@ what it needs from its own environment (non-sensitive keys) or from the keychain
 ones); a value read inside a process is never exposed on a command line.
 
 Validator: the `PLUGIN_ENV_VAR_PATTERNS` allowlist in
-`scripts/cpv_validation_common.py` matches `^CLAUDE_PLUGIN_OPTION_[A-Z][A-Z0-9_]*$`.
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py` matches `^CLAUDE_PLUGIN_OPTION_[A-Z][A-Z0-9_]*$`.
 
 ## Inline marketplace (settings.json)
 

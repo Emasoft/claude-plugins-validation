@@ -181,9 +181,10 @@ class TestDocReferencesAreCorrect:
         """No fixed marketplace doc still uses the deprecated CPV_SKIP_GITHUB_INTEGRITY."""
         assert "CPV_SKIP_GITHUB_INTEGRITY" not in path.read_text()
 
-    def test_canonical_integrity_env_var_is_present(self):
-        """The preflight recipe uses the canonical PLUGIN_SKIP_GITHUB_INTEGRITY."""
-        assert "PLUGIN_SKIP_GITHUB_INTEGRITY" in PREFLIGHT.read_text()
+    def test_preflight_recipe_never_skips_integrity(self):
+        """Neither the recipe nor the doctor agent may tell anyone to switch off the self-integrity check."""
+        for doc in (PREFLIGHT, REPO_ROOT / "agents" / "cpv-doctor-agent.md"):
+            assert "SKIP_GITHUB_INTEGRITY" not in doc.read_text(), doc.name
 
     def test_source_shape_uses_nested_form(self):
         """source-shape.md teaches the nested object form, not the flat sibling form."""

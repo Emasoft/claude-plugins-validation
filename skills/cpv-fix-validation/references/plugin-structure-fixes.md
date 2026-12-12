@@ -1136,7 +1136,7 @@ Add the `<!--BADGES-START-->` / `<!--BADGES-END-->` HTML comments around the exi
 <description>...
 ```
 
-The `scripts/generate_plugin_repo.py` scaffold emits this form by default, so new plugins get the markers for free. For existing READMEs, just add the two comments around whatever badges are already there.
+The `${CLAUDE_PLUGIN_ROOT}/scripts/generate_plugin_repo.py` scaffold emits this form by default, so new plugins get the markers for free. For existing READMEs, just add the two comments around whatever badges are already there.
 
 **Valid CI-placeholder variant**: if the plugin's CI populates badges on push, the wrapped region can be left empty — CI fills it in:
 
@@ -1913,9 +1913,8 @@ The full list of built-in names CPV checks against is `cpv_validation_common::BU
 3. **Pass `--marketplace-context PATH`** when validating in CI / outside the production marketplace tree:
 
    ```bash
-   uv run python scripts/validate_plugin.py \
-     --marketplace-context /path/to/host-marketplace/ \
-     /path/to/plugin/
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/plugin/ \
+     --marketplace-context /path/to/host-marketplace/
    ```
 
    This is the right answer when the plugin lives in a worktree, an extracted tarball, or a freshly cloned PR branch where the on-disk auto-discovery (Layout C / Layout B / cache layout) cannot find the production marketplace.

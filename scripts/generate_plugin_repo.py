@@ -124,6 +124,9 @@ LANGUAGE_MANIFESTS: dict[str, str] = {
 _FALLBACK_CPV_REF = "master"
 
 
+_CPV_MANIFEST_NAMES = frozenset({"claude-plugins-validation", "complete-plugin-validation"})
+
+
 def _default_cpv_ref() -> str:
     """Return the CPV git ref a freshly-scaffolded plugin should pin to.
 
@@ -139,34 +142,41 @@ def _default_cpv_ref() -> str:
     next — the generator must never crash because it could not introspect its
     own version):
 
-      1. ``importlib.metadata.version("claude-plugins-validation")`` — works
-         when CPV runs as a uvx/pip-installed PACKAGE (the layout in which
-         ``.claude-plugin/plugin.json`` is NOT present). Issue #139: without
-         this, the installed-package case fell straight through to the fallback,
-         which used to be the non-existent ``main`` ref → every standardized
-         plugin pinned ``@main`` → ``uvx --from …@main`` 404'd.
-      2. ``.claude-plugin/plugin.json`` ``version`` — the in-repo case (running
-         the generator from a CPV checkout). The lookup walks up from this file
-         (scripts/generate_plugin_repo.py) to the repo root.
+      1. ``.claude-plugin/plugin.json`` ``version`` of the tree THIS file sits in
+         (scripts/generate_plugin_repo.py -> repo root), used only when the
+         manifest names CPV itself. It describes the code that is actually
+         running. WHY first: installed-package metadata can belong to another
+         tree. A shared virtualenv held an EDITABLE install of a different CPV
+         checkout (5.31.0) while this checkout was at 5.33.1, so the metadata
+         won, and every rendered pin and the baked publish.py ``CANON_VERSION``
+         named the wrong canon. The release bump rewrites plugin.json, so this
+         source never drifts from the release.
+      2. ``importlib.metadata.version("claude-plugins-validation")`` — the
+         uvx/pip-installed PACKAGE layout, where ``.claude-plugin/plugin.json`` is
+         NOT present. Issue #139: without this, the installed-package case fell
+         straight through to the fallback, which used to be the non-existent
+         ``main`` ref → every standardized plugin pinned ``@main`` → ``uvx --from
+         …@main`` 404'd.
       3. ``_FALLBACK_CPV_REF`` (``master``) — when neither source is readable.
 
     The returned version is always prefixed with a leading ``v`` (e.g.
     ``v2.137.0``); the fallback branch ref is returned verbatim.
     """
-    # 1. Installed-package metadata (pip/uvx layout — no plugin.json on disk).
+    # 1. This tree's own manifest (running from a CPV checkout).
     try:
-        version = importlib.metadata.version("claude-plugins-validation")
-    except importlib.metadata.PackageNotFoundError:
+        manifest = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        version = data.get("version") if data.get("name") in _CPV_MANIFEST_NAMES else None
+    except (OSError, ValueError, json.JSONDecodeError, AttributeError):
         version = None
     if isinstance(version, str) and version.strip():
         version = version.strip()
         return version if version.startswith("v") else f"v{version}"
 
-    # 2. In-repo manifest (running from a CPV checkout).
+    # 2. Installed-package metadata (pip/uvx layout — no plugin.json on disk).
     try:
-        manifest = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
-        version = json.loads(manifest.read_text(encoding="utf-8")).get("version")
-    except (OSError, ValueError, json.JSONDecodeError):
+        version = importlib.metadata.version("claude-plugins-validation")
+    except importlib.metadata.PackageNotFoundError:
         version = None
     if isinstance(version, str) and version.strip():
         version = version.strip()
@@ -1646,7 +1656,8 @@ Modes:
   --gate                  Quality gate, no bump/push. Runs, in order: ruff (G2),
                           jscpd (G2b), actionlint (G2c), mypy (G2d), the compiled
                           build gates (G2e), shellcheck (G2f), the remote CPV
-                          validate (G3), the trufflehog secret scan (G3s), the
+                          validate (G3), the remote CPV CI-parity preflight (G3p),
+                          the trufflehog secret scan (G3s), the
                           test suite (G4) and the Linux fork-parity probe (G4b).
                           Runs STANDALONE for a local pre-release check. When
                           invoked by the pre-push hook it ALSO enforces that the
@@ -1869,8 +1880,9 @@ _CPV_TIMEOUT_SEC = 600.0
 # The suite is budgeted TWICE: the branch-aware pre-push hook runs the full test
 # suite at G4 and again at G4b (the fork-parity probe re-runs it under a forced
 # `fork` start method), both inside the push's own clock. Budgeting one suite run
-# killed the push mid-G4b on a slow tree.
-_PUSH_TIMEOUT_SEC = _CPV_TIMEOUT_SEC + 2 * _DEFAULT_TEST_SUITE_TIMEOUT + 1800.0
+# killed the push mid-G4b on a slow tree. Remote CPV is budgeted twice too: the
+# gate runs G3 (validate) and G3p (ci-preflight, issue #300) inside the same clock.
+_PUSH_TIMEOUT_SEC = 2 * _CPV_TIMEOUT_SEC + 2 * _DEFAULT_TEST_SUITE_TIMEOUT + 1800.0
 _PUSH_MAX_ATTEMPTS = 3
 
 # The numbered pipeline stages, in the order main() runs them. SINGLE SOURCE OF
@@ -3551,6 +3563,16 @@ def run_gate(root: Path) -> int:
                f" validated — UNKNOWN is not clean.{NC}")
         return 1
 
+    # Gate 3p: CI-parity preflight (issue #300). The SAME `ci-preflight` call as
+    # pipeline stage 8, via the shared `_ci_preflight`. Without it the gate ran
+    # jscpd, actionlint and mypy itself but none of the Mega-Linter sub-linters
+    # (cspell, checkov, trivy, bandit), so a commit this gate passed could still
+    # fail CI. A missing tool degrades to a WARNING inside ci-preflight, exactly
+    # as on the publish path; a failure, a timeout or a missing uvx BLOCKS.
+    cprint(f"\n{BLUE}[G3p] CI-parity preflight (remote CPV)...{NC}")
+    if _ci_preflight(root) != 0:
+        return 1
+
     # Gate 3s: Secret scan. A leak BLOCKS the release. Body lives in
     # `_secret_scan` because it is ALSO a pipeline stage (audit row 6): a plugin
     # that never ran --install-hook (or whose core.hooksPath was reset) would
@@ -3670,7 +3692,7 @@ def stage_bypass_guard() -> None:
         sys.exit(1)
     cprint(f"  {GREEN}No bypass vars set.{NC}")
 
-def stage_check_clean(root: Path) -> None:
+def stage_check_clean(root: Path, dry_run: bool = False) -> None:
     """Step 2: Working tree must be clean, apart from a lone re-resolved uv.lock.
 
     THE uv.lock CARVE-OUT (audit row 26, CPV issue #149). The outer `uv run` that
@@ -3695,10 +3717,16 @@ def stage_check_clean(root: Path) -> None:
     dirty = [ln for ln in r.stdout.splitlines() if ln.strip()]
     if (len(dirty) == 1 and dirty[0][:2] in (" M", "M ", "MM")
             and dirty[0][3:].strip() == "uv.lock"):
-        cprint(f"  {YELLOW}Only uv.lock is dirty (the launching `uv run` re-resolved "
-               f"it) — auto-committing it (issue #149).{NC}")
-        run(["git", "add", "--", "uv.lock"], cwd=root)
-        run(["git", "commit", "-m", "chore: re-resolve uv.lock"], cwd=root)
+        if dry_run:
+            # Issue #313: a preview must not write. The commit used to run here
+            # before any preview-aware stage, so `--dry-run` committed the lockfile.
+            cprint(f"  {YELLOW}Only uv.lock is dirty (the launching `uv run` re-resolved "
+                   f"it). Would auto-commit uv.lock (issue #149); dry-run commits nothing.{NC}")
+        else:
+            cprint(f"  {YELLOW}Only uv.lock is dirty (the launching `uv run` re-resolved "
+                   f"it) — auto-committing it (issue #149).{NC}")
+            run(["git", "add", "--", "uv.lock"], cwd=root)
+            run(["git", "commit", "-m", "chore: re-resolve uv.lock"], cwd=root)
         dirty = []
     if dirty:
         cprint(f"  {RED}Working tree is dirty. Commit or stash changes first.{NC}")
@@ -3963,10 +3991,24 @@ def stage_ci_preflight(root: Path) -> None:
     which CI still enforces. Do not "harden" this into a hard tool requirement.
     """
     cprint(f"\n{BOLD}[8/15] CI-parity preflight (remote CPV)...{NC}")
+    if _ci_preflight(root) != 0:
+        sys.exit(1)
+
+
+def _ci_preflight(root: Path) -> int:
+    """Run `cpv-remote-validate ci-preflight .` via REMOTE CPV: 0 = passed, 1 = BLOCK.
+
+    Shared by `stage_ci_preflight` (publish path) and gate G3p of `run_gate`
+    (issue #300). With the publish path as its only caller, `--gate`, which the
+    pre-push hook runs, never ran the Mega-Linter sub-linters this covers (cspell,
+    checkov, trivy, bandit), so a gate-green commit pushed by hand still failed CI.
+    Same contract in both callers: a missing tool degrades to a WARNING inside
+    ci-preflight (exit 0); a failed gate, a timeout or a missing uvx BLOCKS.
+    """
     if not shutil.which("uvx"):
         cprint(f"  {RED}BLOCKED: uvx not found on PATH.{NC}")
         cprint(f"  {RED}Install via: brew install uv  or  pip install uv{NC}")
-        sys.exit(1)
+        return 1
     # Explicit timeout (audit row 3): without one a stalled uvx or a network
     # hiccup hung the publish forever with the tree already lint/test/
     # validate-clean. A timeout BLOCKS, as `run()` does — an unfinished preflight
@@ -3981,14 +4023,15 @@ def stage_ci_preflight(root: Path) -> None:
     except subprocess.TimeoutExpired:
         cprint(f"  {RED}BLOCKED: CI-parity preflight timed out after "
                f"{_CPV_TIMEOUT_SEC:g}s — it did not finish, so nothing was checked.{NC}")
-        sys.exit(1)
+        return 1
     if rc != 0:
         cprint(f"  {RED}BLOCKED: CI-parity preflight FAILED.{NC}")
         cprint(f"  {RED}The gates listed above would fail GitHub CI — and without this{NC}")
-        cprint(f"  {RED}stage they would only have failed AFTER the tag and release were{NC}")
-        cprint(f"  {RED}pushed. Fix the causes, then re-run publish.py.{NC}")
-        sys.exit(1)
+        cprint(f"  {RED}check they would only have failed AFTER the push (and, on the{NC}")
+        cprint(f"  {RED}publish path, after the tag and release). Fix the causes, then re-run.{NC}")
+        return 1
     cprint(f"  {GREEN}CI-parity preflight passed.{NC}")
+    return 0
 
 
 # ── Marketplace-registration helpers (mirror of CPV's own publish.py Gate 6) ─
@@ -4726,6 +4769,59 @@ def _ensure_tag_at_head(root: Path, tag_name: str, message: str) -> bool:
     return True
 
 
+def _drop_unpushed_release_tag(root: Path, tag_name: str) -> bool:
+    """Drop a release tag a refused earlier publish left behind, before git-cliff (issue #301).
+
+    After a publish whose push was refused, `v<X>` and the dependency tag stay on the
+    old bump commit. Every commit made since then (typically the fix that lets the retry
+    pass) falls outside the tag, so `git-cliff --bump --tag v<X>` renders those commits
+    as a SECOND `## [X]` section above the tagged one, and the strict validation of
+    stage 5 then refuses that CHANGELOG (MD024) on every later run. The release notes
+    have the same flaw: `--unreleased` stops at the stale tag.
+
+    Deleting the tag restores the first-run state, so both renderings cover the whole
+    release window once; stage 14 (`_ensure_tag_at_head`) re-creates it at the release
+    commit. Same FAIL-CLOSED rule as `_ensure_tag_at_head`: the tag is deleted ONLY on
+    the remote POSITIVE answer that it is unpushed. A tag already on the remote is never
+    touched, and an unreadable remote is not consent: both REFUSE when the tag is not at
+    HEAD (stage 14 would refuse it anyway, and refusing here leaves the tree untouched);
+    at HEAD the tag is left as it is, as before this fix.
+
+    Returns True to continue, False when the caller must abort.
+    """
+    if not _local_tag_exists(root, tag_name):
+        return True
+    tag_result = run_program("git", ["rev-parse", "--verify", f"refs/tags/{tag_name}^{{commit}}"],
+                             cwd=root, check=False, capture=True)
+    tag_sha = tag_result.stdout.strip()
+    head_result = run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=root,
+                      check=False, capture=True)
+    head_sha = head_result.stdout.strip()
+    if tag_result.returncode != 0 or not tag_sha or head_result.returncode != 0 or not head_sha:
+        cprint(f"  {RED}Could not resolve local tag {tag_name} or HEAD to a commit. "
+               f"Refusing to continue.{NC}")
+        return False
+    remote_state = _remote_tag_state(root, tag_name)
+    if remote_state is False:
+        cprint(f"  {YELLOW}Local tag {tag_name} (at {tag_sha[:8]}) is unpushed, left by an "
+               f"earlier attempt. Deleting it before git-cliff so this release gets ONE "
+               f"CHANGELOG section; stage 14 re-creates it at the release commit.{NC}")
+        run_program("git", ["tag", "-d", tag_name], cwd=root)
+        return True
+    if tag_sha == head_sha:
+        return True
+    if remote_state is None:
+        cprint(f"  {RED}Local tag {tag_name} points at {tag_sha[:8]} (HEAD {head_sha[:8]}) "
+               f"and the publish remote tags cannot be read (ls-remote failed). REFUSING to "
+               f"drop the tag: that is only safe when the remote confirms it is unpushed. "
+               f"Re-run once the remote is reachable.{NC}")
+        return False
+    cprint(f"  {RED}Local tag {tag_name} points at {tag_sha[:8]} but HEAD is {head_sha[:8]}, "
+           f"and the tag is ALREADY ON THE PUBLISH REMOTE. REFUSING to touch a published "
+           f"tag. Bump to a new version instead.{NC}")
+    return False
+
+
 def stage_bump(root: Path, new_ver: str, dry_run: bool) -> None:
     """Step 11: Bump version. Idempotent — skips when local already matches target.
 
@@ -4760,10 +4856,39 @@ def stage_bump(root: Path, new_ver: str, dry_run: bool) -> None:
         sys.exit(1)
     cprint(f"  {GREEN}Version bumped to {new_ver}.{NC}")
 
-def stage_update_badges(root: Path, old_ver: str, new_ver: str, dry_run: bool) -> None:
-    """Step 12: Replace version badge in README.md.
+def _update_badge_in(readme: Path, old_ver: str, new_ver: str, dry_run: bool) -> None:
+    """Replace the version badge in ONE README file (exact match, then any-version regex)."""
+    content = readme.read_text(encoding="utf-8")
+    old_badge = f"version-{old_ver}-blue"
+    new_badge = f"version-{new_ver}-blue"
 
-    Strategy:
+    if old_badge in content:
+        if dry_run:
+            cprint(f"  Would update badge in {readme.name} (exact match): {old_badge} -> {new_badge}")
+            return
+        readme.write_text(content.replace(old_badge, new_badge, 1), encoding="utf-8")
+        cprint(f"  {GREEN}Updated {readme.name} badge: {old_ver} -> {new_ver}{NC}")
+        return
+
+    # Fallback: regex match on any version-X.Y.Z-blue pattern
+    badge_re = re.compile(r"version-\d+\.\d+\.\d+-blue")
+    match = badge_re.search(content)
+    if match is None:
+        cprint(f"  {YELLOW}WARNING: no version-X.Y.Z-blue badge found in {readme.name}.{NC}")
+        cprint(f"  {YELLOW}Add a shields.io badge so future releases can update it automatically.{NC}")
+        return
+    found = match.group(0)
+    if dry_run:
+        cprint(f"  Would update badge in {readme.name} (regex match): {found} -> {new_badge}")
+        return
+    readme.write_text(badge_re.sub(new_badge, content, count=1), encoding="utf-8")
+    cprint(f"  {GREEN}Updated {readme.name} badge (was {found}, now {new_badge}){NC}")
+
+
+def stage_update_badges(root: Path, old_ver: str, new_ver: str, dry_run: bool) -> None:
+    """Step 12: Replace version badge in README.md and every translated README.<lang>.md.
+
+    Strategy, per file (_update_badge_in):
       1. Try exact-string substitution `version-<old>-blue` → `version-<new>-blue`
       2. If the exact old version is not present, fall back to a regex that
          matches ANY `version-X.Y.Z-blue` pattern (handles drift from a hand-edit
@@ -4771,37 +4896,22 @@ def stage_update_badges(root: Path, old_ver: str, new_ver: str, dry_run: bool) -
          itself when its README badge fell 20 releases behind.
       3. Emit a WARNING (not silent skip) when no badge is found at all so the
          author notices the README has no shields.io version badge to update.
+
+    WHY the translations (issue #304): only README.md was rewritten, so a plugin
+    shipping README.ja.md / README.zh-CN.md / ... left every translation one
+    release behind after each publish. The glob README.*.md never matches
+    README.md itself, and the release commit stages the tracked translations
+    through `git add -u`.
     """
     cprint(f"\n{BOLD}[12/15] Updating README badge...{NC}")
     readme = root / "README.md"
     if not readme.exists():
         cprint(f"  {YELLOW}WARNING: no README.md — skipping badge update.{NC}")
-        return
-    content = readme.read_text(encoding="utf-8")
-    old_badge = f"version-{old_ver}-blue"
-    new_badge = f"version-{new_ver}-blue"
-
-    if old_badge in content:
-        if dry_run:
-            cprint(f"  Would update badge (exact match): {old_badge} -> {new_badge}")
-            return
-        readme.write_text(content.replace(old_badge, new_badge, 1), encoding="utf-8")
-        cprint(f"  {GREEN}Updated README badge: {old_ver} -> {new_ver}{NC}")
-        return
-
-    # Fallback: regex match on any version-X.Y.Z-blue pattern
-    badge_re = re.compile(r"version-\d+\.\d+\.\d+-blue")
-    match = badge_re.search(content)
-    if match is None:
-        cprint(f"  {YELLOW}WARNING: no version-X.Y.Z-blue badge found in README.md.{NC}")
-        cprint(f"  {YELLOW}Add a shields.io badge so future releases can update it automatically.{NC}")
-        return
-    found = match.group(0)
-    if dry_run:
-        cprint(f"  Would update badge (regex match): {found} -> {new_badge}")
-        return
-    readme.write_text(badge_re.sub(new_badge, content, count=1), encoding="utf-8")
-    cprint(f"  {GREEN}Updated README badge (was {found}, now {new_badge}){NC}")
+    else:
+        _update_badge_in(readme, old_ver, new_ver, dry_run)
+    for translated in sorted(root.glob("README.*.md")):
+        if translated.is_file():
+            _update_badge_in(translated, old_ver, new_ver, dry_run)
 
 def detect_bump_type(root: Path, baseline: str) -> str:
     """Auto-detect the next bump type from conventional commits via git-cliff.
@@ -4950,10 +5060,20 @@ def stage_changelog(root: Path, new_ver: str, dry_run: bool) -> None:
         cprint(f"  {YELLOW}No cliff.toml — skipping changelog.{NC}")
         return
     tag = f"v{new_ver}"
+    # Issue #301 (defect 1): the release tags a refused earlier attempt may have left behind.
+    dep_tag = _dependency_tag_name(root, new_ver)
+    release_tags = [tag] + ([dep_tag] if dep_tag else [])
     if dry_run:
+        for _stale in release_tags:
+            if _local_tag_exists(root, _stale):
+                cprint(f"  Would drop local tag {_stale} before git-cliff if the remote "
+                       f"confirms it is unpushed (issue #301)")
         cprint(f"  Would run: git-cliff --bump --tag {tag} -o CHANGELOG.md")
         cprint(f"  Would render release notes: git-cliff --unreleased --tag {tag} --strip all")
         return
+    for _stale in release_tags:
+        if not _drop_unpushed_release_tag(root, _stale):
+            sys.exit(1)
     run_program(
         "git-cliff", ["--bump", "--tag", tag, "-o", "CHANGELOG.md"],
         cwd=root,
@@ -5824,7 +5944,7 @@ def main() -> int:
     # no flags runs the full publish pipeline with an auto-detected bump type.
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--gate", action="store_true",
-                            help="Pre-push gate mode: lint + copy-paste (jscpd) + validate + tests only (no bump/push)")
+                            help="Pre-push gate mode: lint + copy-paste (jscpd) + validate + CI-parity preflight + tests only (no bump/push)")
     mode_group.add_argument("--install-hook", action="store_true",
                             help="Install pre-push hook into .git/hooks/ and set core.hooksPath")
     mode_group.add_argument("--install-branch-rules", action="store_true",
@@ -5932,7 +6052,7 @@ def main() -> int:
     # untouched, instead of being discovered on GitHub after the tag was pushed
     # and the release was cut.
     stage_bypass_guard()
-    stage_check_clean(root)
+    stage_check_clean(root, args.dry_run)
     stage_lint(root)
     stage_tests(root)  # MANDATORY — no skip flag, no exceptions
     stage_validate(root)
@@ -6756,6 +6876,14 @@ tracking_tip_confirmed() {
 	return "$ct_cache_rc"
 }
 
+# 0 when git's resolution of the BARE name $1 (the short name trufflehog is given) is
+# exactly the commit $2. A tag or refs/<name> of the same name wins over refs/heads/<name>
+# in that resolution, so a shadowed branch name fails here (issue #323). The caller never
+# passes a name starting with "-"; $2 is a hex-validated id.
+name_resolves_to() {
+	[ "$(git rev-parse --verify --quiet "$1^{commit}" 2>/dev/null)" = "$2" ]
+}
+
 # Secret-scan ONLY the new commits of a pushed ref.
 #   $1 local sha   $2 remote sha   $3 pushed ref name (short branch name, or the full ref)
 # Returns 0 (clean -> allow) or non-zero (secret found / cannot scan -> block).
@@ -6816,40 +6944,100 @@ secret_scan_range() {
 	# scan of the local feat would pass them unscanned. Issue #213: a name that does
 	# not resolve makes trufflehog scan 0 bytes and exit 0, so it is never passed.
 	#   (a) refs/heads/$3, only when its tip is exactly $1;
-	#   (b) else the first local branch whose tip is $1 ($1 is hex-validated above);
+	#   (b) else a local branch whose tip is $1 ($1 is hex-validated above);
 	#   (c) else block: no local branch stands for the pushed commit.
+	# Issue #323: trufflehog gets the SHORT name and resolves it like git does, where a
+	# tag (refs/tags/<name>) or refs/<name> wins over refs/heads/<name>. A tag named like
+	# the branch at an older commit made the scan head that old commit, the range came out
+	# empty ("no commits in range") and the push passed unscanned. So a name is used only
+	# when git's own resolution of the bare name is exactly $1 (name_resolves_to).
 	# A name starting with "-" is never used (git or trufflehog could read an option).
 	scan_branch=""
 	case "$3" in
 	"" | -*) : ;;
 	*)
 		if [ "$(git rev-parse --verify --quiet "refs/heads/$3^{commit}" 2>/dev/null)" = "$1" ]; then
-			scan_branch="$3"
+			# Issue #323: the bare name must resolve to $1 too, else fall through to (b).
+			if name_resolves_to "$3" "$1"; then
+				scan_branch="$3"
+			fi
 		fi
 		;;
 	esac
 	if [ -z "$scan_branch" ]; then
-		at_sha="$(git for-each-ref --count=1 --points-at "$1" --format='%(refname)' refs/heads 2>/dev/null)"
-		case "$at_sha" in
-		refs/heads/?*) scan_branch="${at_sha#refs/heads/}" ;;
-		esac
+		# Every local branch at $1, in order; the first whose bare name resolves to $1
+		# is used. The here-document keeps the loop out of a subshell and off the hook
+		# stdin (git's ref lines, still being read by the caller's `while read`).
+		at_refs="$(git for-each-ref --points-at "$1" --format='%(refname)' refs/heads 2>/dev/null)"
+		while read -r at_ref; do
+			[ -n "$scan_branch" ] && continue
+			case "$at_ref" in
+			refs/heads/?*) at_name="${at_ref#refs/heads/}" ;;
+			*) continue ;;
+			esac
+			case "$at_name" in
+			-*) continue ;;
+			esac
+			if name_resolves_to "$at_name" "$1"; then
+				scan_branch="$at_name"
+			fi
+		done <<EOT
+$at_refs
+EOT
 	fi
 	case "$scan_branch" in
 	"" | -*)
 		echo "BLOCKED: cannot secret-scan '$3': no local branch points at the pushed" >&2
 		echo "         commit $1 (the pushed name does not resolve to a local ref at that" >&2
-		echo "         commit), so no scan can cover it. Push a local branch whose tip is" >&2
-		echo "         the pushed commit, or push through scripts/publish.py." >&2
+		echo "         commit, or a tag or other ref of the same name points elsewhere), so no" >&2
+		echo "         scan can cover it. Push a local branch whose tip is the pushed commit," >&2
+		echo "         or push through scripts/publish.py." >&2
+		return 1
+		;;
+	esac
+	# Issue #323: count the commits this push sends past the scan start, independently of
+	# the scanner, so an empty scanner range can be told apart from an empty push. Both ids
+	# are hex-validated above. A count that cannot be read fails closed.
+	if [ -n "$base" ]; then
+		range_count="$(git rev-list --count "$base..$1" 2>/dev/null)"
+	else
+		range_count="$(git rev-list --count "$1" 2>/dev/null)"
+	fi
+	case "$range_count" in
+	"" | *[!0123456789]*)
+		echo "BLOCKED: cannot secret-scan '$3': the commits of this push could not be counted." >&2
 		return 1
 		;;
 	esac
 	# </dev/null: this runs inside the `while read` loop, whose stdin is git's list
 	# of ref lines; a scanner reading stdin would swallow the lines still to come.
+	# The output is captured (then replayed on stderr) so the range check below can read it.
 	if [ -n "$base" ]; then
-		trufflehog git "file://$REPO_ROOT" --since-commit "$base" --branch "$scan_branch" --no-update --fail </dev/null
+		scan_out="$(trufflehog git "file://$REPO_ROOT" --since-commit "$base" --branch "$scan_branch" --no-update --fail </dev/null 2>&1)"
 	else
-		trufflehog git "file://$REPO_ROOT" --branch "$scan_branch" --no-update --fail </dev/null
+		scan_out="$(trufflehog git "file://$REPO_ROOT" --branch "$scan_branch" --no-update --fail </dev/null 2>&1)"
 	fi
+	scan_rc=$?
+	if [ -n "$scan_out" ]; then
+		printf '%s\\n' "$scan_out" >&2
+	fi
+	[ "$scan_rc" -eq 0 ] || return "$scan_rc"
+	# FAIL CLOSED on an empty scanner range (issue #323): commits are being pushed past the
+	# scan start but the scanner reports it found none to scan, so nothing was checked.
+	if [ "$range_count" -gt 0 ]; then
+		case "$scan_out" in
+		*"no commits in range"*)
+			echo "BLOCKED: the secret scan of '$3' covered no commit, but this push sends" >&2
+			echo "         $range_count commit(s) past the scan start: the scanner resolved an empty" >&2
+			echo "         range (issue #323), so nothing was checked. Push through scripts/publish.py," >&2
+			echo "         or push a branch whose name no tag or other ref shares." >&2
+			return 1
+			;;
+		esac
+	else
+		echo "NOTE: '$3' sends no commit past the scan start (all already on the remote)." >&2
+	fi
+	return 0
 }
 
 release_push=0

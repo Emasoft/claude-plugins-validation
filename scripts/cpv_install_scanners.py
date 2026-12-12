@@ -76,9 +76,12 @@ def _silent_run(argv: list[str], timeout: int = _INSTALL_TIMEOUT_SECONDS) -> boo
             text=True,
             timeout=timeout,
             check=False,
+            # A scan can call an installer while the cwd is the scanned plugin. `python -m pip` imports
+            # modules from the cwd; no installer needs the cwd, so none gets the scanned tree.
+            cwd=str(Path.home()),
         )
         return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError, RuntimeError):
         return False
 
 
@@ -620,6 +623,13 @@ _OPTIONAL_SCANNERS = frozenset({"google-re2", "snyk-agent-scan"})
 
 
 if __name__ == "__main__":  # pragma: no cover — convenience entry point
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     statuses = install_all_scanners()
     width = max(len(name) for name in statuses)
     for name, ok in statuses.items():

@@ -37,13 +37,13 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import stat
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import yaml
+from cpv_validation_common import _GIT_LOCATIONS, _git_run
 
 if TYPE_CHECKING:
     from cpv_validation_common import ValidationReport
@@ -139,10 +139,11 @@ MAX_CLAUDE_MD_IMPORT_DEPTH: int = 5
 # Git binary resolution (aegis LOW-4)
 # =============================================================================
 
-# Pin the ``git`` binary at import time so later PATH changes cannot substitute
-# a malicious shim. ``None`` means git is unavailable — classifier helpers
-# return False/"no-git" gracefully in that case.
-GIT_BIN: str | None = shutil.which("git")
+# lane-534 / TRDD-HD4ANIV5 (2026-12-11): git is never looked up on PATH. ``GIT_BIN`` is the first literal install
+# location in ``cpv_validation_common._GIT_LOCATIONS`` that holds an executable at import time (None: none does).
+# It is only a preference: ``_git_run`` runs nothing but one of those constants, and never one inside the
+# inspected tree.
+GIT_BIN: str | None = next((c for c in _GIT_LOCATIONS if os.path.isfile(c) and os.access(c, os.X_OK)), None)
 
 
 # =============================================================================
@@ -891,24 +892,29 @@ Scope = Literal["project", "local", "missing", "no-git"]
 
 
 def _run_git(args: list[str], cwd: Path, *, timeout: int = 10) -> subprocess.CompletedProcess[str] | None:
-    """Run a pinned-binary git command. Returns None on any exec failure.
+    """Run a git command through the hardened helper. Returns None on any exec failure or when no git is found.
 
-    This is the only place that calls ``subprocess.run`` for git — every
-    caller goes through it so binary pinning and timeout are uniform.
+    This is the only place that runs git — every caller goes through it so
+    binary choice and timeout are uniform.
+
+    TRDD-HD4ANIV5 WHY: the repository named by ``cwd`` can configure commands that a plain
+    git call runs (core.fsmonitor ran on ``ls-files``, measured git 2.56.1). The call goes
+    through ``cpv_validation_common._git_run``, the one hardened route (inherited GIT_*
+    dropped; fsmonitor, pager, transports and signature programs off). lane-534 WHY: git is
+    chosen only from the literal install locations there, so there is no early return on a
+    missing ``GIT_BIN`` (it used to skip a git present at a fixed location when PATH had none);
+    when no git is found, ``_git_run`` returns None and prints its one warning. Output is
+    decoded to text here, as the old ``text=True`` call returned it.
     """
-    if GIT_BIN is None:
+    proc = _git_run(str(cwd), *args, timeout=timeout, git_bin=GIT_BIN or "git")
+    if proc is None:
         return None
-    try:
-        return subprocess.run(
-            [GIT_BIN, *args],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    return subprocess.CompletedProcess(
+        proc.args,
+        proc.returncode,
+        proc.stdout.decode("utf-8", "surrogateescape"),
+        proc.stderr.decode("utf-8", "surrogateescape"),
+    )
 
 
 def find_git_root(path: Path, *, boundary: Path | None = None) -> Path | None:

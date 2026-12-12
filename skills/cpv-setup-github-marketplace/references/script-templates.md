@@ -398,7 +398,7 @@ def validate_marketplace_json(repo_root: Path) -> tuple[bool, str]:
     )
     if code == 0:
         return True, ""
-    return False, "Run: uv run --with pyyaml python ${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py marketplace . --verbose"
+    return False, "Run: uvx --python '>=3.12' --with pyyaml --with pathspec python ${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py marketplace . --verbose"
 
 
 def validate_plugin_json(file_path: Path) -> tuple[bool, str]:
@@ -1250,7 +1250,7 @@ if [ "$PLUGIN_COUNT" -gt 0 ]; then
 
         # Validate with CPV --strict
         if [ -n "$VALIDATE" ]; then
-            VOUTPUT=$(cd "$CPV_DIR" && uv run python "$VALIDATOR" "$plugin_path" --strict 2>&1)
+            VOUTPUT=$(cd "$CPV_DIR" && uvx --python '>=3.12' --with pyyaml --with pathspec python "$VALIDATOR" "$plugin_path" --strict 2>&1)
             VCODE=$?
             if [ "$VCODE" -eq 0 ]; then
                 echo -n "PASSED "
@@ -1299,7 +1299,7 @@ echo "--- marketplace validation (--strict) ---"
 if [ -n "$VALIDATE" ] && [ -f "$MARKETPLACE_VALIDATOR" ]; then
     echo -n "  marketplace.json... "
     set +e
-    VOUTPUT=$(cd "$CPV_DIR" && uv run python "$MARKETPLACE_VALIDATOR" "$MARKETPLACE_DIR" --strict 2>&1)
+    VOUTPUT=$(cd "$CPV_DIR" && uvx --python '>=3.12' --with pyyaml --with pathspec python "$MARKETPLACE_VALIDATOR" "$MARKETPLACE_DIR" --strict 2>&1)
     VCODE=$?
     set -e
     if [ "$VCODE" -eq 0 ]; then

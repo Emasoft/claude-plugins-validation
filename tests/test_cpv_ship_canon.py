@@ -772,6 +772,11 @@ class TestShippedSurface:
     def _git(root: Path, *args: str) -> None:
         subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
+    @classmethod
+    def _commit(cls, root: Path) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null")
+        cls._git(root, *identity, "commit", "-qm", "c")
+
     @pytest.mark.skipif(shutil.which("git") is None, reason="git is required for the shipped-surface test")
     def test_a_gitignored_build_directory_does_not_ship(self, tmp_path: Path) -> None:
         root = _plugin(
@@ -785,6 +790,7 @@ class TestShippedSurface:
         )
         self._git(root, "init")
         self._git(root, "add", "-A")
+        self._commit(root)
         assert verify_build_roles(root) == []
 
     @pytest.mark.skipif(shutil.which("git") is None, reason="git is required for the shipped-surface test")
@@ -804,6 +810,7 @@ class TestShippedSurface:
         self._git(root, "init")
         self._git(root, "add", "-A")
         self._git(root, "add", "-f", "dist/index.js")
+        self._commit(root)
         assert _rules(verify_build_roles(root)) == ["RC-BUILD-OUTPUT-SHIPS-SOURCE"]
 
     def test_a_non_repository_tree_is_scanned_whole(self, tmp_path: Path) -> None:

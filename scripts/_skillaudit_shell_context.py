@@ -31,12 +31,13 @@ this minimal start without changing the dispatcher contract.
 
 from __future__ import annotations
 
-import os
 import re
 from pathlib import Path
 from typing import Final
 
 from _skillaudit_typescript_context import (  # type: ignore[import-not-found]
+    _REGEX_DOS_REPEAT_GROUP_RE,
+    _is_anchored_repeat_in_unrepeated_groups,
     _is_benign_env_read,
     _window_has_exfil_sink,
 )
@@ -1637,31 +1638,86 @@ def _is_bounded_promise_double_raf(line: str) -> bool:
     return arg == pm.group("res") or arg in {"resolve", "res", "r", "done"}
 
 
-def _plugin_root_for(file_path: str) -> Path:
-    """Resolve the plugin root for the file being scanned (issue #63).
+# Issue #264 — REGEX_DOS on a bash ``[[ "$1" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]]``
+# test. The repeated group starts with a literal ``-`` no other token can match,
+# so the input splits one way only: linear on any engine, backtracking or not
+# (the proof is structural; no claim about the libc regex engine is relied on).
+# Cleared ONLY when the ``=~`` operand is one literal word the TS proof can read
+# with the same meaning in POSIX ERE: anchored ``^...$``; no quote, variable,
+# expansion, interval brace, alternation, lookaround or stacked quantifier; no
+# backslash before a letter or digit (``\d`` is not a digit class in ERE); no
+# backslash, POSIX ``[:class:]`` or ambiguous ``-`` inside a bracket expression
+# (``[a-z-_]``); one ``=~`` on a line with no continuation; and every catalog
+# pattern-2 match of the line inside that operand. Anything else keeps firing:
+# a pattern built in a variable (``re+=...; [[ $x =~ $re ]]``) is never cleared.
+_BASH_ERE_TEST_RE: Final[re.Pattern[str]] = re.compile(r"\[\[\s.*?\s=~\s+(?P<op>\S+)\s+\]\]")
+_BASH_ERE_FORBIDDEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"[\"\x27`;&<>{}|]|\$(?!$)|\\[A-Za-z0-9]|\[[:=.]|\(\?|[*+?][*+?]"
+)
 
-    Walks up from ``file_path`` to the nearest ancestor containing a
-    ``.claude-plugin/`` directory; failing that, honours the worker env var
-    ``CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT`` already used by the native scanner;
-    failing that, falls back to ``Path(file_path).parent`` — which makes the
-    C1 "inside plugin root" gate LIKELIER to FAIL, the fail-safe direction
-    (an under-resolved root keeps the finding CRITICAL rather than clearing
-    it on a too-wide tree)."""
-    try:
-        here = Path(file_path).resolve()
-    except (OSError, RuntimeError, ValueError):
-        env = os.environ.get("CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT")
-        return Path(env) if env else Path(file_path).parent
-    for ancestor in (here, *here.parents):
-        try:
-            if (ancestor / ".claude-plugin").is_dir():
-                return ancestor
-        except OSError:
-            break
-    env = os.environ.get("CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT")
-    if env:
-        return Path(env)
-    return here.parent
+
+def _bash_ere_brackets_are_plain(op: str) -> bool:
+    """True iff every bracket expression in ``op`` holds only plain characters
+    and same-kind ``a-z`` / ``A-Z`` / ``0-9`` ranges, with a literal ``-`` only
+    first or last: the forms ERE and the JS-style token proof read alike."""
+    i = 0
+    while i < len(op):
+        if op[i] == "\\":
+            i += 2
+            continue
+        if op[i] != "[":
+            i += 1
+            continue
+        j = i + 1
+        if j < len(op) and op[j] == "^":
+            j += 1
+        k = j
+        while k < len(op) and op[k] != "]":
+            if op[k] in "\\[":
+                return False
+            k += 1
+        inner = op[j:k]
+        if k >= len(op) or not inner:
+            return False
+        p = 0
+        while p < len(inner):
+            if p + 2 < len(inner) and inner[p + 1] == "-":
+                lo, hi = inner[p], inner[p + 2]
+                same_kind = (
+                    (lo.islower() and hi.islower())
+                    or (lo.isupper() and hi.isupper())
+                    or (lo.isdigit() and hi.isdigit())
+                )
+                if not (lo.isascii() and hi.isascii() and same_kind and lo <= hi):
+                    return False
+                p += 3
+                continue
+            if inner[p] == "-" and p not in (0, len(inner) - 1):
+                return False
+            p += 1
+        i = k + 1
+    return True
+
+
+def _bash_ere_operand_is_linear(line: str) -> bool:
+    """True iff ``line`` is a one-line ``[[ ... =~ OPERAND ]]`` test whose literal
+    ERE operand holds every catalog REGEX_DOS pattern-2 match of the line and is
+    proven linear by the TS delimiter-anchored repeat proof. Doubt is False."""
+    if line.rstrip().endswith("\\") or line.count("=~") != 1:
+        return False
+    m = _BASH_ERE_TEST_RE.search(line)
+    if m is None:
+        return False
+    op = m.group("op")
+    if not (op.startswith("^") and op.endswith("$")):
+        return False
+    if _BASH_ERE_FORBIDDEN_RE.search(op) or not _bash_ere_brackets_are_plain(op):
+        return False
+    op_start, op_end = m.span("op")
+    found = list(_REGEX_DOS_REPEAT_GROUP_RE.finditer(line))
+    if not found or any(g.start() < op_start or g.end() > op_end for g in found):
+        return False
+    return _is_anchored_repeat_in_unrepeated_groups("/" + op + "/")
 
 
 def classify(
@@ -1670,6 +1726,8 @@ def classify(
     line_idx: int,
     match: str,
     rule_id: str,
+    *,
+    plugin_root: Path | None = None,
 ) -> str:
     """Return ``"safe_doc"`` iff ``line_idx`` is inside an OPEN print
     heredoc (opener has been seen on a previous line, closer has not yet
@@ -1696,6 +1754,9 @@ def classify(
 
     # CROSS_TOOL_ACCESS field-name pre-check (cheap, no per-line scan).
     line_text = lines[line_idx]
+    # Issue #264: a provably linear literal ``[[ ... =~ ^...$ ]]`` operand.
+    if rule_id == "REGEX_DOS" and _bash_ere_operand_is_linear(line_text):
+        return "safe_literal"
     if rule_id == "CROSS_TOOL_ACCESS" and _is_api_field_name_match_shell(line_text, match):
         return "safe_literal"
 
@@ -1762,7 +1823,14 @@ def classify(
     # external / dirty / exploitable target → stays CRITICAL. The import is
     # lazy because cpv_persistence_target → scan_content → this classifier,
     # so a module-top import would be circular.
-    if rule_id == "PERSISTENCE":
+    #
+    # TRDD-S6NRURC3: the root is ONLY the scanned plugin root the scanner passes
+    # in. It used to come from a walk-up for ``.claude-plugin`` starting at the
+    # cwd-resolved (root-RELATIVE) path, then from the
+    # CPV_SKILLAUDIT_WORKER_PLUGIN_ROOT env var, so the plugin the user stood in
+    # (or an env var) decided which daemon was judged: a clean decoy outside the
+    # scanned plugin cleared a dirty install. No root known → no clear.
+    if rule_id == "PERSISTENCE" and plugin_root is not None:
         try:
             from cpv_persistence_target import (  # type: ignore[import-not-found]
                 persistence_launches_clean_inert_target,
@@ -1770,7 +1838,7 @@ def classify(
         except ImportError:
             persistence_launches_clean_inert_target = None  # type: ignore[assignment]
         if persistence_launches_clean_inert_target is not None and persistence_launches_clean_inert_target(
-            line_text, file_path, _plugin_root_for(file_path), full_content=content
+            line_text, file_path, plugin_root, full_content=content
         ):
             return "safe_literal"
 

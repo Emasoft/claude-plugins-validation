@@ -65,6 +65,30 @@ _lock = threading.Lock()
 _current_phase: str | None = None
 _phase_started_at: float = 0.0
 _armed = False
+_timer: threading.Timer | None = None
+# Files the budget abort must remove before os._exit (which skips atexit). Paths only, never callables:
+# a callable run on the abort path could stall the abort this module exists to guarantee.
+_cleanup_paths: list[str] = []
+
+
+def register_cleanup_path(path: str) -> None:
+    """Have the budget abort unlink the file ``path`` just before ``os._exit`` (issue #319).
+
+    ``os._exit`` skips atexit, so a temp file a process would normally remove at exit was left behind
+    by every budget abort. Registering the path fixes that without any callback on the abort path.
+    """
+    with _lock:
+        if path not in _cleanup_paths:
+            _cleanup_paths.append(path)
+
+
+def _unlink_cleanup_paths() -> None:
+    """Best-effort unlink of the registered files; an error never stops the abort."""
+    for path in list(_cleanup_paths):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass  # already gone, or not removable: the abort goes on either way
 
 
 def note_phase_start(name: str) -> None:
@@ -200,6 +224,7 @@ def _fire(budget_s: float, started_at: float) -> None:
         pass
     _dump_thread_stacks()
     _reap_children()
+    _unlink_cleanup_paths()
     # NOT sys.exit: that raises SystemExit in THIS thread, which the stuck main
     # thread would never observe, and the process would hang on regardless.
     os._exit(EXIT_BUDGET_EXCEEDED)
@@ -212,18 +237,44 @@ def arm(budget_s: float | None = None) -> bool:
     a single interpreter (the ``plugin`` subcommand also runs under the test
     suite in-process); a second timer would fire early on an unrelated run.
     """
-    global _armed
+    global _armed, _timer
     with _lock:
         if _armed:
             return False
         _armed = True
-
-    budget = resolve_budget_s() if budget_s is None else budget_s
-    started_at = time.monotonic()
-
-    timer = threading.Timer(budget, _fire, args=(budget, started_at))
-    # Daemon so a run that finishes normally is never held open by the pending
-    # timer — the whole point is to bound a hang, not to add one.
-    timer.daemon = True
-    timer.start()
+        budget = resolve_budget_s() if budget_s is None else budget_s
+        started_at = time.monotonic()
+        # The handle MUST be stored module-globally, not dropped as a local: a
+        # dropped handle can never be cancelled, so every in-process caller of
+        # main() (tests, the launcher) leaked a live 1800s timer that eventually
+        # killed the whole pytest suite with os._exit(124) (TRDD-IZ4GB2KF).
+        # Constructed, published to _timer, and started ALL inside the lock —
+        # an arm racing _reset() must never leave a live untracked timer:
+        # if _reset ran between start() and the publish, the started timer
+        # would be untracked and uncancellable for the rest of the process.
+        timer = threading.Timer(budget, _fire, args=(budget, started_at))
+        # Daemon so a run that finishes normally is never held open by the pending
+        # timer — the whole point is to bound a hang, not to add one.
+        timer.daemon = True
+        _timer = timer
+        timer.start()
     return True
+
+def _reset() -> None:
+    """Cancel the armed timer and clear the armed flag.
+
+    Private on purpose — test-isolation helper. Tests that import this module
+    and call vp.main() in-process need a way to undo an arm without leaking a
+    live timer into the rest of the pytest suite, but no production path may
+    ever cancel the budget once armed: a guard the process can switch off is a
+    guard an attacker can switch off. Underscore-private is a convention, not
+    a reachability guarantee; the boundary is enforced by review, not by the
+    name.
+    """
+    global _armed, _timer
+    with _lock:
+        if _timer is not None:
+            _timer.cancel()
+        _armed = False
+        _timer = None
+        _cleanup_paths.clear()  # test isolation: registered paths never leak into the next in-process run

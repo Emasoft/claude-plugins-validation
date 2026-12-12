@@ -266,7 +266,7 @@ No per-plugin report body ever crosses the main-session context.
 ## See also
 
 - TRDD-3dcbb37c §1-5 — full design
-- `scripts/cpv_marketplace_input.py` — input resolver
-- `scripts/cpv_batch_orchestrator.py` — plan / status helper
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py` — input resolver
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py` — plan / status helper
 - `agents/cpv-plugin-validator-agent.md` — `batch_validate` mode contract
 - `commands/cpv-batch-security-audit.md`, `commands/cpv-batch-caching-audit.md`, `commands/cpv-batch-caching-optimize.md` — sibling batch skills

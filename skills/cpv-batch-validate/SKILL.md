@@ -10,12 +10,12 @@ argument-hint: "<plugin-or-marketplace-or-list> [--max-parallel N]"
 ## Overview
 
 Parallel-validation skill for a fleet of Claude Code plugins.
-Resolves the user's input via `scripts/cpv_marketplace_input.py`
+Resolves the user's input via `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py`
 (every shape from §Inputs), builds a batch plan via
-`scripts/cpv_batch_orchestrator.py`, dispatches one
+`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py`, dispatches one
 `cpv-plugin-validator-agent` subagent per plugin in `batch_validate` mode,
 and aggregates per-plugin status JSONs into a CMS-shaped
-``status_table`` spec which is queued via `scripts/print_menu.py`.
+``status_table`` spec which is queued via `${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py`.
 The claude-menu-system Stop hook emits the table to the user
 post-turn (zero token cost — never enters the agent transcript).
 
@@ -28,8 +28,8 @@ slash command directly.
 ## Prerequisites
 
 - `claude-plugins-validation` plugin installed (provides
-  `scripts/cpv_marketplace_input.py`,
-  `scripts/cpv_batch_orchestrator.py`, `scripts/print_menu.py` (the
+  `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py`,
+  `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/print_menu.py` (the
   claude-menu-system bridge), and the `cpv-plugin-validator-agent` agent).
 - `claude-menu-system` plugin installed (the Stop-hook menu emitter
   that ``print_menu.py`` queues specs for). Declared as a hard
@@ -117,8 +117,8 @@ See [error-handling](references/error-handling.md) §Examples.
 
 - TRDD-3dcbb37c — full design (in this plugin's `design/tasks/`)
 - `commands/cpv-batch-validate.md` — orchestrator body
-- `scripts/cpv_marketplace_input.py` — universal input resolver
-- `scripts/cpv_batch_orchestrator.py` — plan / status helper
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_marketplace_input.py` — universal input resolver
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_orchestrator.py` — plan / status helper
 - `agents/cpv-plugin-validator-agent.md` — `batch_validate` mode contract
 - Sibling batch skills (this plugin): `cpv-batch-security-audit`,
   `cpv-batch-caching-audit`, `cpv-batch-caching-optimize`,

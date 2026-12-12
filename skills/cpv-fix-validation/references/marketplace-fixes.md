@@ -1613,11 +1613,13 @@ jobs:
       - name: Install dependencies
         run: pip install pyyaml
 
+      - uses: astral-sh/setup-uv@v4
+
       - name: Validate marketplace
-        run: python scripts/validate_marketplace.py .
+        run: uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate marketplace .
 
       - name: Validate pipeline
-        run: python scripts/validate_marketplace_pipeline.py .
+        run: uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate validate_marketplace_pipeline .
 ```
 
 ---
@@ -2350,12 +2352,12 @@ ls: .github/workflows/*.yml: No such file or directory
              submodules: recursive
          - uses: astral-sh/setup-uv@v3
          - name: Validate marketplace
-           run: uvx claude-plugins-validation cpv-validate-marketplace .
+           run: uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate marketplace .
          - name: Validate each plugin (Layout B)
            run: |
              for plugin in $(find . -maxdepth 3 -name plugin.json -path '*/.claude-plugin/*'); do
                dir=$(dirname $(dirname $plugin))
-               uvx claude-plugins-validation cpv-validate-plugin "$dir"
+               uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate plugin "$dir"
              done
    ```
 2. Commit:

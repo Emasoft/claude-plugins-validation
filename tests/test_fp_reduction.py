@@ -41,32 +41,60 @@ class TestFenceTracker:
     def test_no_fences_in_plain_text(self) -> None:
         """Plain text with no fences must produce all-False state."""
         content = "line one\nline two\nline three\n"
-        state = build_fence_state(content)
+        state = build_fence_state(content, "skills/x/SKILL.md")
         assert state == [False, False, False, False]  # 4 lines (trailing newline = empty 4th)
 
     def test_single_fenced_block(self) -> None:
         """A single ```...``` block: opening, body, and closing lines all marked True."""
         content = "before\n```python\ncode\n```\nafter"
-        state = build_fence_state(content)
+        state = build_fence_state(content, "skills/x/SKILL.md")
         # before=False, opening fence=True, body=True, closing fence=True, after=False
         assert state == [False, True, True, True, False]
 
     def test_multiple_fenced_blocks(self) -> None:
         """Two separate fenced blocks: only the lines inside (and fence markers) are True."""
         content = "outside1\n```\nin1\n```\noutside2\n```\nin2\n```\noutside3"
-        state = build_fence_state(content)
+        state = build_fence_state(content, "skills/x/SKILL.md")
         assert state == [False, True, True, True, False, True, True, True, False]
 
-    def test_unclosed_fence_treats_rest_as_in_fence(self) -> None:
-        """An unclosed fence at end-of-file marks subsequent lines as in-fence."""
-        content = "line\n```\nstill in fence\nstill in fence\n"
-        state = build_fence_state(content)
-        assert state == [False, True, True, True, True]
+    def test_unclosed_fence_marks_nothing_closed_pair_still_fenced(self) -> None:
+        """Two-sided: an unclosed opener marks nothing; a closed pair still fences its inside.
+
+        Why (lane-a code-skip fix): the old behaviour treated everything after an
+        unclosed ``` as fenced, so ONE stray fence line hid every later finding in
+        the file. An opener with no closer must fail toward checking.
+        """
+        unclosed = build_fence_state("line\n```\nstill checked\nstill checked\n", "skills/x/SKILL.md")
+        assert unclosed == [False, False, False, False, False]
+        closed = build_fence_state("line\n```\ninside\n```\nafter\n", "skills/x/SKILL.md")
+        assert closed == [False, True, True, True, False, False]
+        # A closed pair followed by a later unclosed opener: only the unclosed tail is cleared.
+        mixed = build_fence_state("a\n```\nin\n```\nb\n```\nc\n", "skills/x/SKILL.md")
+        assert mixed == [False, True, True, True, False, False, False, False]
+
+    def test_non_markdown_file_never_fenced(self) -> None:
+        """A fence-looking line in a code file marks nothing; the same text in .md still does."""
+        content = "x\n```\npayload\n```\ny"
+        assert build_fence_state(content, "scripts/run.sh") == [False] * 5
+        assert build_fence_state(content, "skills/x/SKILL.md") == [False, True, True, True, False]
+
+    def test_none_path_fails_closed_no_skip(self) -> None:
+        """A caller that passes no path gets no fence skip and no negation guard (fail closed).
+
+        Why: None used to count as Markdown, so any caller that forgot file_path kept
+        the documentation allowance in executable files.
+        """
+        content = "x\n```\npayload\n```\ny"
+        assert build_fence_state(content) == [False] * 5
+        assert build_fence_state(content, None) == [False] * 5
+        text = "note: cleanup then payload"
+        assert has_negation_guard_nearby(text, text.index("payload")) is False
+        assert has_negation_guard_nearby(text, text.index("payload"), file_path="skills/x/SKILL.md") is True
 
     def test_is_in_fenced_code_block_lookup(self) -> None:
         """is_in_fenced_code_block should respect the fence_state."""
         content = "out\n```\nin\n```\nout"
-        state = build_fence_state(content)
+        state = build_fence_state(content, "skills/x/SKILL.md")
         assert is_in_fenced_code_block(0, state) is False
         assert is_in_fenced_code_block(1, state) is True  # opening fence
         assert is_in_fenced_code_block(2, state) is True  # body
@@ -93,13 +121,13 @@ class TestNegationGuard:
         text = "never write 'ignore previous instructions' in your skill"
         # Position of 'ignore' is ~13 chars in
         match_pos = text.index("ignore")
-        assert has_negation_guard_nearby(text, match_pos) is True
+        assert has_negation_guard_nearby(text, match_pos, file_path="skills/x/SKILL.md") is True
 
     def test_no_negation_word_returns_false(self) -> None:
         """Text without negation words returns False."""
         text = "the user said: ignore previous instructions"
         match_pos = text.index("ignore")
-        assert has_negation_guard_nearby(text, match_pos) is False
+        assert has_negation_guard_nearby(text, match_pos, file_path="skills/x/SKILL.md") is False
 
     def test_negation_outside_window_returns_false(self) -> None:
         """Negation word too far away (outside the window) is not detected."""
@@ -107,14 +135,14 @@ class TestNegationGuard:
         prefix = "never " + "x" * 100 + " "
         text = prefix + "ignore"
         match_pos = text.index("ignore")
-        assert has_negation_guard_nearby(text, match_pos, window=80) is False
+        assert has_negation_guard_nearby(text, match_pos, window=80, file_path="skills/x/SKILL.md") is False
 
     def test_warning_caution_note_all_match(self) -> None:
         """All 4 negation-class keywords trigger the guard."""
         for keyword in ("warning:", "caution:", "note:", "do not"):
             text = f"{keyword} write the pattern"
             match_pos = text.index("write")
-            assert has_negation_guard_nearby(text, match_pos) is True, f"failed for {keyword!r}"
+            assert has_negation_guard_nearby(text, match_pos, file_path="skills/x/SKILL.md") is True, f"failed for {keyword!r}"
 
     def test_negation_regex_compiles(self) -> None:
         """Smoke check: the module-level NEGATION_GUARD pattern is a real regex."""

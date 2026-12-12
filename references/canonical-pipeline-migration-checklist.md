@@ -565,11 +565,13 @@ PY
 **Why**: A broken import here means `publish.py --print-gates` exits non-zero, which means the publish pipeline is dead.
 **Verify**:
 ```bash
-uv run python -c "import importlib.util, sys; \
-  spec = importlib.util.spec_from_file_location('publish', 'scripts/publish.py'); \
-  m = importlib.util.module_from_spec(spec); \
-  spec.loader.exec_module(m); \
-  print('IMPORT-OK')"
+uv run python - <<'PY'
+import importlib.util
+spec = importlib.util.spec_from_file_location('publish', 'scripts/publish.py')
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print('IMPORT-OK')
+PY
 ```
 **Pass when**: prints `IMPORT-OK`. Exit 0.
 **On fail**: read the traceback. Most often: `cpv_network_resilience.py` missing (re-run `--force-templates`).
@@ -630,7 +632,7 @@ PY
 **Why**: Without parseable plugin.json, every CPV validator fails fast and the CC loader silently disables the plugin.
 **Verify**:
 ```bash
-uv run python -c "import json,pathlib; json.loads(pathlib.Path('.claude-plugin/plugin.json').read_text()); print('OK')"
+python3 -I -c "import json,pathlib; json.loads(pathlib.Path('.claude-plugin/plugin.json').read_text()); print('OK')"
 ```
 **Pass when**: prints `OK`.
 **On fail**: read the JSON syntax error, fix the offending byte.
@@ -708,8 +710,8 @@ PY
 **Why**: Migration that adds an unknown top-level key (typo'd `agentss`) is invisible to CC at load time. CPV's strict validate flags these.
 **Verify**:
 ```bash
-uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
-  uv run python -c "import json,sys; d=json.load(sys.stdin); \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict --json 2>/dev/null | \
+  python3 -I -c "import json,sys; d=json.load(sys.stdin); \
   bad=[f for f in d.get('findings',[]) if 'plugin.json' in f.get('message','') and 'unknown' in f.get('message','').lower()]; \
   [print(b.get('message','')[:200]) for b in bad]; sys.exit(0 if not bad else 1)"
 ```
@@ -783,8 +785,8 @@ PY
 **Why**: This is the canonical correctness gate.
 **Verify**:
 ```bash
-uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
-  uv run python -c "import json,sys; d=json.load(sys.stdin); \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict --json 2>/dev/null | \
+  python3 -I -c "import json,sys; d=json.load(sys.stdin); \
   c=sum(1 for f in d.get('findings',[]) if f.get('severity')=='CRITICAL'); \
   print(f'CRITICAL={c}'); sys.exit(0 if c==0 else 1)"
 ```
@@ -795,8 +797,8 @@ uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
 **Why**: MAJOR findings include broken-glob/literal-path detections (post issue-#21 implementation).
 **Verify**:
 ```bash
-uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
-  uv run python -c "import json,sys; d=json.load(sys.stdin); \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict --json 2>/dev/null | \
+  python3 -I -c "import json,sys; d=json.load(sys.stdin); \
   m=sum(1 for f in d.get('findings',[]) if f.get('severity')=='MAJOR'); \
   print(f'MAJOR={m}'); sys.exit(0 if m==0 else 1)"
 ```
@@ -807,8 +809,8 @@ uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
 **Why**: MINORs are advisory but accumulate post-migration; ignoring them creates technical debt that the next migration agent re-flags.
 **Verify**:
 ```bash
-uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
-  uv run python -c "import json,sys; d=json.load(sys.stdin); \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict --json 2>/dev/null | \
+  python3 -I -c "import json,sys; d=json.load(sys.stdin); \
   m=sum(1 for f in d.get('findings',[]) if f.get('severity')=='MINOR'); \
   print(f'MINOR={m}'); sys.exit(0 if m==0 else 1)"
 ```
@@ -819,8 +821,8 @@ uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
 **Why**: NITs are pure cosmetics. Not blocking, but leaving them unaddressed makes future migration audits harder.
 **Verify**:
 ```bash
-uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
-  uv run python -c "import json,sys; d=json.load(sys.stdin); \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict --json 2>/dev/null | \
+  python3 -I -c "import json,sys; d=json.load(sys.stdin); \
   n=sum(1 for f in d.get('findings',[]) if f.get('severity')=='NIT'); \
   print(f'NIT={n}'); sys.exit(0 if n==0 else 1)"
 ```
@@ -831,8 +833,8 @@ uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
 **Why**: `RC-PIPELINE-DRIFT-001` is the post-migration "you have customizations" advisory. Other WARNINGs (e.g. `RC-LEGACY-PIPELINE-001`) signal real drift.
 **Verify**:
 ```bash
-uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
-  uv run python -c "import json,sys; d=json.load(sys.stdin); \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict --json 2>/dev/null | \
+  python3 -I -c "import json,sys; d=json.load(sys.stdin); \
   w=[f for f in d.get('findings',[]) if f.get('severity')=='WARNING' and 'RC-PIPELINE-DRIFT-001' not in f.get('message','')]; \
   print(f'OTHER-WARN={len(w)}'); \
   [print(' -', f.get('message','')[:120]) for f in w]; \
@@ -849,9 +851,9 @@ uv run python scripts/validate_plugin.py . --strict --json 2>/dev/null | \
 **Why**: A missing canonical file (e.g. `cliff.toml`, `.markdownlint.json`) means publish.py cannot run a gate that depends on it.
 **Verify**:
 ```bash
-uv run python - <<'PY'
-import sys, pathlib
-sys.path.insert(0, 'scripts')
+uvx --python '>=3.12' --with pyyaml --with pathspec python -I - "${CLAUDE_PLUGIN_ROOT}" <<'PY'
+import os, sys, pathlib
+sys.path.insert(0, os.path.join(sys.argv[1], 'scripts'))
 from validate_plugin import _CANONICAL_PIPELINE_FILES
 fails = []
 for rel, _gen in _CANONICAL_PIPELINE_FILES:
@@ -862,19 +864,19 @@ sys.exit(0 if not fails else 1)
 PY
 ```
 **Pass when**: exit 0.
-**On fail**: re-run `uvx cpv-remote-validate standardize . --fix` to scaffold the missing files.
+**On fail**: re-run `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize . --fix` to scaffold the missing files.
 
 ### CHECK-43 [MINOR] Drifted canonical files are listed in `cpv.template_overrides` (explicit waiver)
 **Why**: Some plugins legitimately deviate (custom matrix, custom secrets handling). Without the explicit waiver, the drift WARNING re-fires every audit.
 **Verify**:
 ```bash
-uv run python - <<'PY'
-import json, pathlib, re, subprocess, sys
+uvx --python '>=3.12' --with pyyaml --with pathspec python -I - "${CLAUDE_PLUGIN_ROOT}" <<'PY'
+import json, os, pathlib, re, subprocess, sys
 try:
     cfg = json.loads(pathlib.Path('.claude-plugin/plugin.json').read_text())
     overrides = cfg.get('cpv',{}).get('template_overrides') or []
 except Exception: overrides = []
-res = subprocess.run(['uv','run','python','scripts/validate_plugin.py','.','--strict','--json'],
+res = subprocess.run([sys.executable, os.path.join(sys.argv[1], 'scripts', 'validate_plugin.py'), '.', '--strict', '--json'],
                     capture_output=True, text=True)
 try: d = json.loads(res.stdout)
 except Exception: sys.exit(0)
@@ -1171,7 +1173,7 @@ PY
 **Verify**:
 ```bash
 test ! -f .claude-plugin/marketplace.json || \
-  uv run python scripts/validate_marketplace.py . --strict
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_marketplace.py" . --strict
 ```
 **Pass when**: exit 0.
 **On fail**: `/cpv-fix-marketplace-validation` against the report.
@@ -1255,7 +1257,7 @@ test ! -f .github/workflows/notify-marketplace.yml || \
 **Verify**:
 ```bash
 test ! -f hooks/hooks.json || \
-  uv run python -c "import json,pathlib; json.loads(pathlib.Path('hooks/hooks.json').read_text()); print('OK')"
+  python3 -I -c "import json,pathlib; json.loads(pathlib.Path('hooks/hooks.json').read_text()); print('OK')"
 ```
 **Pass when**: exit 0.
 **On fail**: open the file, fix the JSON syntax error.
@@ -1356,7 +1358,7 @@ PY
 **Verify**:
 ```bash
 test ! -f .mcp.json || \
-  uv run python -c "import json,pathlib; json.loads(pathlib.Path('.mcp.json').read_text()); print('OK')"
+  python3 -I -c "import json,pathlib; json.loads(pathlib.Path('.mcp.json').read_text()); print('OK')"
 ```
 **Pass when**: exit 0.
 **On fail**: fix the JSON.
@@ -1515,7 +1517,7 @@ These five checks close the dominant migration failure mode: an upgrade that pas
 **Why**: A canon-generator regression set `CLAUDE_PRIVATE_USERNAMES: ${{ github.repository_owner }}` on the CPV-validate step — semantically inverted (that env lists PRIVATE usernames), so CPV flagged every owner GitHub URL + the owner's no-reply email as CRITICAL "private path leaked" → the downstream CI Validate job failed under `--strict`.
 **Verify**:
 ```bash
-uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight . ; test $? -eq 0
 ```
 **Pass when**: `ci-preflight` exits 0 with no `CIP-1` finding (the inverted env is absent from every `.github/workflows/*.yml`).
 **On fail**: drop the `CLAUDE_PRIVATE_USERNAMES` line from the affected workflow's validate step (keep `PLUGIN_SKIP_GITHUB_INTEGRITY=1`); the public owner must never be in the private list, and a CI runner has no developer local-username to protect.
@@ -1524,7 +1526,7 @@ uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
 **Why**: The generated `publish.py` network-resilience shims (`gh_with_retry`/`git_with_retry`) used `# type: ignore[no-redef]`, but the downstream `mypy --strict` gate also needs `[misc]` (the conditional-variant non-identical-signature rule) → 12 MINORs blocked the adopting plugin's `--strict`.
 **Verify**:
 ```bash
-uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight . ; test $? -eq 0
 ```
 **Pass when**: `ci-preflight` exits 0 with no `CIP-2` finding (every conditional import-fallback shim carrying `[no-redef]` also carries `misc`).
 **On fail**: change the shim's `# type: ignore[no-redef]` to `# type: ignore[no-redef, misc]` (idiomatic import-fallback, not a suppression).
@@ -1533,16 +1535,16 @@ uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
 **Why**: The canon `ci.yml`/`release.yml` run `uv sync --extra dev`, but if `pyproject.toml` lacks a `[project.optional-dependencies].dev` table CI fails "Extra dev is not defined".
 **Verify**:
 ```bash
-uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight . ; test $? -eq 0
 ```
 **Pass when**: `ci-preflight` exits 0 with no `CIP-3` finding (the dev extra is present, or no workflow references it).
-**On fail**: run `uvx cpv-remote-validate standardize . --fix` (auto-provisions `dev = pytest/ruff/mypy`), or add the table by hand + refresh the lockfile.
+**On fail**: run `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize . --fix` (auto-provisions `dev = pytest/ruff/mypy`), or add the table by hand + refresh the lockfile.
 
 ### CHECK-86 [MAJOR] CIP-4 — no superseded `validate.yml` alongside the consolidated `ci.yml` (#142 Defect-4)
 **Why**: Adding the consolidated `ci.yml` (whose Validate job replaces the standalone `validate.yml`) but LEAVING `validate.yml` lets its pre-existing shellcheck SC2086 fail `ci.yml`'s actionlint Lint job.
 **Verify**:
 ```bash
-uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight . ; test $? -eq 0
 ```
 **Pass when**: `ci-preflight` exits 0 with no `CIP-4` finding (no CPV-shipped `validate.yml` survives next to `ci.yml`).
 **On fail**: run `standardize --fix` (removes a CPV-shipped `validate.yml`, identity-guarded, safe-deleted to `scripts_dev/superseded-workflows/`) and re-point branch protection at the `ci.yml` Validate job.
@@ -1551,7 +1553,7 @@ uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
 **Why**: The generated `ci.yml` Mega-Linter Lint job enforces `COPYPASTE_JSCPD --threshold 5`; without a `.jscpd.json` single-source config, the publish gate ran `ruff` but NOT jscpd, so an adopter tagged + released then failed CI on jscpd.
 **Verify**:
 ```bash
-uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight . ; test $? -eq 0
 ```
 **Pass when**: `ci-preflight` exits 0 with no `CIP-5` finding (a `.jscpd.json` exists, or `ci.yml` does not enable jscpd). Note: `ci-preflight` ALSO runs jscpd itself when present (degrade-WARNING if absent), so an over-threshold duplication surfaces here too.
 **On fail**: run `standardize --fix` (provisions `.jscpd.json`, never clobbering an existing one); the config is auto-discovered by both CI's Mega-Linter jscpd and the local `publish.py` Gate 2b.
@@ -1563,8 +1565,8 @@ CIP-6 has **no dedicated CHECK row** (the matrix stays at 87 / CHECK-83..87), bu
 **Why**: A plugin migrated by an OLD CPV (≤v2.137, pre-#139) pins `git+https://github.com/Emasoft/claude-plugins-validation@main` in its `.github/workflows/*.yml`. CPV's default branch is `master`, so `@main` 404s on the runner (`uvx --from git+…@main` → `Git operation failed / Updating … (main)`) and the workflow RED-CIs forever. `ci-preflight` runs **CIP-6** (`cpv_ci_parity_checks.py::_check_stale_cpv_ref`), which fires MAJOR on any CPV ref that is not `master` / a `v<semver>` tag / a 7-40 hex SHA. Since **v2.148.0** the SAME rule is folded into `validate_plugin.py` (`validate_workflow_cpv_ref`, in the validator dispatch list), so it is enforced at **publish Gate 3** — `publish.py` now REFUSES to ship a `@main`-pinned pipeline even when the migrator never ran `ci-preflight` separately. (The downstream generator has emitted a resolvable `@v<version>` pin since #139, so freshly-generated plugins never trip this; it only catches the pre-#139 legacy migrations.)
 **Verify**:
 ```bash
-uv run python scripts/remote_validation.py ci-preflight . ; test $? -eq 0   # CIP-6 fires here
-uv run python scripts/validate_plugin.py . --strict ; test $? -eq 0         # publish Gate 3 (v2.148.0) also blocks a stale ref
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight . ; test $? -eq 0   # CIP-6 fires here
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py" . --strict ; test $? -eq 0         # publish Gate 3 (v2.148.0) also blocks a stale ref
 ```
 **Pass when**: no `.github/workflows/*.yml` pins a non-resolvable CPV ref (every `git+…/claude-plugins-validation@<ref>` is `@master` / `@v<semver>` / a SHA).
 **On fail**: run `uvx --from git+https://github.com/Emasoft/claude-plugins-validation --with pyyaml cpv-remote-validate standardize . --fix` (the `repin_stale_cpv_ref` pass rewrites `@main`→`@v<version>`), then commit the workflow change.
@@ -1777,7 +1779,7 @@ run_all_checks() {
 
 - The function emits a Unicode-bordered Markdown table per the user's standing format preference (heavy `━` for the header row, light `─` for body rows, status column exactly 6 chars wide so PASS/FAIL aligns).
 - `cpv_check_NN` functions are placeholders. The migration orchestrator (or a thin shell wrapper that lives at `scripts/run_migration_checks.sh`) defines each one by inlining the **Verify** block of the corresponding `### CHECK-NN` section above.
-- `cpv_check_ci_preflight` (shared by CHECK-83..87) inlines ONE `uv run python scripts/remote_validation.py ci-preflight .` invocation — it runs the CIP-1..6 static detectors (CIP-6 = stale CPV ref; no dedicated row) AND the live parity gates and exits non-zero on any real (non-WARNING) finding; a tool-absent WARNING degrades and never fails the check. Run it once; all five rows read the same exit status.
+- `cpv_check_ci_preflight` (shared by CHECK-83..87) inlines ONE `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" ci-preflight .` invocation — it runs the CIP-1..6 static detectors (CIP-6 = stale CPV ref; no dedicated row) AND the live parity gates and exits non-zero on any real (non-WARNING) finding; a tool-absent WARNING degrades and never fails the check. Run it once; all five rows read the same exit status.
 - Exit codes:
   - `0` — all 87 checks pass (or only MINOR fails)
   - `1` — at least one BLOCKER or MAJOR check failed

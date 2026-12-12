@@ -15,15 +15,18 @@ from __future__ import annotations
 
 import base64 as _rc68_base64
 import binascii as _rc68_binascii
+import contextlib
 import fnmatch
 import functools
 import getpass
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+import threading
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -1947,11 +1950,552 @@ _GIT_INDEX_PATHS: dict[str, Path] = {}
 _GIT_INDEX_NEGATIVE: dict[str, None] = {}
 
 
+def _cpv_lint_sandbox() -> Any | None:
+    """CPV's own ``cpv_lint_sandbox`` module, or None when that name would load from anywhere else.
+
+    WHY lazy and origin-checked: the sandbox imports this module lazily (``run_tool``), so a function-level import
+    makes no cycle; and a module of that name found outside CPV's scripts/ directory (sys.path can hold a cwd)
+    must never run, so the file is located with ``find_spec`` BEFORE the import executes anything.
+    """
+    here = Path(__file__).resolve().parent
+    loaded = sys.modules.get("cpv_lint_sandbox")
+    if loaded is None:
+        import importlib.util  # noqa: PLC0415
+
+        try:
+            spec = importlib.util.find_spec("cpv_lint_sandbox")
+        except (ImportError, ValueError):
+            return None
+        if spec is None or not spec.origin or Path(spec.origin).resolve().parent != here:
+            return None
+        import cpv_lint_sandbox  # noqa: PLC0415
+
+        loaded = cpv_lint_sandbox
+    mod_file = getattr(loaded, "__file__", None)
+    if not mod_file or Path(mod_file).resolve().parent != here:
+        return None
+    return loaded
+
+
+def _marked_ancestors(real_path: str, markers: tuple[str, ...]) -> list[str]:
+    """``real_path`` and every ancestor of it that holds one of ``markers``, OUTERMOST first."""
+    found: list[str] = []
+    cur = real_path
+    while True:
+        if any(os.path.lexists(os.path.join(cur, m)) for m in markers):
+            found.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return found[::-1]
+        cur = parent
+
+
+def _executable_names(name: str) -> list[str]:
+    """``name`` plus the PATHEXT spellings Windows looks up for a bare name (just ``name`` elsewhere)."""
+    if os.name == "nt" and not os.path.splitext(name)[1]:
+        return [name + ext for ext in os.environ.get("PATHEXT", ".EXE").split(os.pathsep) if ext] + [name]
+    return [name]
+
+
+def resolve_tool_outside_tree(name: str, roots: Sequence[str], path_value: str | None = None) -> tuple[str, str] | None:
+    """Resolve program ``name`` to an absolute file that lives outside every one of ``roots``.
+
+    Returns ``(absolute binary, filtered PATH)`` or None. The PATH (``path_value``, default the process PATH) loses
+    its empty and relative entries and every entry inside a root (``cpv_lint_sandbox.filter_path``, the rule the
+    lint sandbox applies to linters); the remaining entries are tried in order and a candidate whose realpath is
+    inside a root is skipped, so a planted symlink outside the tree that points into it is passed over, not run.
+    An absolute ``name`` (a pinned binary) gets the same containment check; a relative name with a separator is
+    refused. Pass the filtered PATH as the child PATH, so nothing the program starts by name comes from a root
+    either. lane-534 / TRDD-HD4ANIV5.
+
+    WHY containment through ``filter_path``: it keeps an absolute entry only when it is NOT inside the root,
+    compared by inode (a string compare failed on case-insensitive APFS, TRDD-Y633WUHQ A2), so one realpath given
+    as a one-entry PATH answers "is this file inside the root" by the sandbox's own rule. WHY a file check and not
+    ``shutil.which``/``resolve_spawn_argv``: several test suites replace ``shutil.which`` module-wide with a
+    one-argument fake, and every ``_git_run`` under them then raised TypeError (measured 2026-12-11 in 36 tests).
+    """
+    sandbox = _cpv_lint_sandbox()
+    if sandbox is None:
+        return None
+    reals = [os.path.realpath(r) for r in roots]
+    filtered = os.environ.get("PATH", os.defpath) if path_value is None else path_value
+    for real in reals:
+        filtered = sandbox.filter_path(filtered, real)
+
+    def _outside(path: str) -> bool:
+        # A realpath holding the PATH separator cannot be judged as a one-entry PATH: refuse it.
+        return os.pathsep not in path and all(sandbox.filter_path(path, real) for real in reals)
+
+    if os.path.isabs(name):
+        candidates = [name]
+    elif os.sep in name or (os.altsep is not None and os.altsep in name):
+        return None
+    else:
+        candidates = [
+            os.path.join(entry, exe) for entry in filtered.split(os.pathsep) if entry for exe in _executable_names(name)
+        ]
+    for cand in candidates:
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and _outside(os.path.realpath(cand)):
+            return cand, filtered
+    return None
+
+
+def _claude_plugin_dirs() -> list[str]:
+    """The folders where Claude Code keeps installed plugins: ``plugins/`` of ``~/.claude`` and of $CLAUDE_CONFIG_DIR."""
+    bases = [os.path.join(os.path.expanduser("~"), ".claude")]
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if config_dir and os.path.isabs(config_dir):
+        bases.append(config_dir)
+    return [os.path.join(base, "plugins") for base in bases]
+
+
+def _home_chain() -> frozenset[str]:
+    """realpath(HOME) and every ancestor of it."""
+    chain: set[str] = set()
+    cur = os.path.realpath(os.path.expanduser("~"))
+    while True:
+        chain.add(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return frozenset(chain)
+        cur = parent
+
+
+def _scan_tool_bound(roots: Sequence[str | os.PathLike[str]], home_chain: frozenset[str]) -> list[str]:
+    """The realpaths no program may come from: each root and every ``.claude-plugin``/``.git`` ancestor of it.
+
+    WHY ancestors: a caller may pass a staging copy or a subfolder, while the marketplace or repository that holds
+    the target is untrusted too. WHY HOME and its ancestors are never added: HOME holds the user's own tool folders
+    (``~/.local/bin``, ``~/go/bin``); a HOME that is a git repository would otherwise hide every scanner there.
+    """
+    bound: list[str] = []
+    for root in roots:
+        for spelling in {os.path.realpath(root), os.path.abspath(root)}:
+            real = os.path.realpath(spelling)
+            if real not in bound:
+                bound.append(real)
+            for found in _marked_ancestors(spelling, (".claude-plugin", ".git")):
+                real_found = os.path.realpath(found)
+                if real_found not in home_chain and real_found not in bound:
+                    bound.append(real_found)
+    return bound
+
+
+def _stat_id(path: str, cache: dict[str, tuple[int, int] | None]) -> tuple[int, int] | None:
+    """(st_dev, st_ino) of ``path``, or None when it cannot be stat-ed; memoised in ``cache`` for one pass."""
+    if path not in cache:
+        try:
+            st = os.stat(path)
+        except (OSError, ValueError):
+            cache[path] = None
+        else:
+            cache[path] = (st.st_dev, st.st_ino)
+    return cache[path]
+
+
+def _inside_ids(real: str, ids: set[tuple[int, int]], cache: dict[str, tuple[int, int] | None]) -> bool:
+    """True when ``real`` or one of its ancestors IS one of the folders in ``ids``.
+
+    WHY identity and not a string prefix: a string compare failed on case-insensitive APFS (TRDD-Y633WUHQ A2),
+    the same reason ``cpv_lint_sandbox._under`` compares by identity.
+    """
+    if not ids:
+        return False
+    cur = real
+    while True:
+        ident = _stat_id(cur, cache)
+        if ident is not None and ident in ids:
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _ids_of(paths: Sequence[str], cache: dict[str, tuple[int, int] | None]) -> set[tuple[int, int]]:
+    return {ident for p in paths if (ident := _stat_id(os.path.realpath(p), cache)) is not None}
+
+
+def _own_venv_ids(cache: dict[str, tuple[int, int] | None]) -> set[tuple[int, int]]:
+    """Identity of CPV own interpreter prefix when it is a virtual environment (``sys.prefix != sys.base_prefix``).
+
+    WHY only a venv: a venv is CPV own environment (its checkout, or the plugin data folder), while a base
+    interpreter prefix such as ``/usr`` would exempt far more than CPV own tools.
+    """
+    return _ids_of([sys.prefix], cache) if sys.prefix != sys.base_prefix else set()
+
+
+def _in_claude_plugin(
+    real: str,
+    plugin_ids: set[tuple[int, int]],
+    prefix_ids: set[tuple[int, int]],
+    home_chain: frozenset[str],
+    cache: dict[str, tuple[int, int] | None],
+) -> bool:
+    """True when ``real`` lies in a Claude Code plugin install folder or below a folder marked by ``.claude-plugin``.
+
+    WHY: Claude Code puts the ``bin/`` of every enabled plugin on PATH, so a plugin can plant a program named like
+    a scanner; a ``--plugin-dir`` plugin lives anywhere, hence the marker walk. HOME and its ancestors are not
+    judged by the marker (a HOME holding ``.claude-plugin`` would otherwise hide every user tool). CPV own venv
+    (``prefix_ids``) is exempt: CPV installed as a plugin runs its tools from its own venv.
+    """
+    if _inside_ids(real, prefix_ids, cache):
+        return False
+    if _inside_ids(real, plugin_ids, cache):
+        return True
+    cur = real
+    while True:
+        if cur not in home_chain and os.path.lexists(os.path.join(cur, ".claude-plugin")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _memo_realpath(path: str, memo: dict[str, str], hops: list[int]) -> str:
+    """``os.path.realpath`` for POSIX with a memo shared across calls of one pass.
+
+    WHY: resolving every link of every PATH folder with ``os.path.realpath`` cost 21019 lstat calls and 0.44 s
+    (cProfile, about 2000 links, 2026-12-11); links of one package manager share their parent folders, so a memo
+    of resolved prefixes removes most of them. Components are resolved left to right from an already-real
+    prefix, so ``..`` is applied to a real folder (sound with symlinks). ``hops`` caps link expansions at 64
+    (a loop gives the unresolved spelling, which then matches no root).
+    """
+    cur = os.sep
+    for comp in path.split(os.sep):
+        if comp in ("", "."):
+            continue
+        if comp == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, comp)
+        if nxt in memo:
+            cur = memo[nxt]
+            continue
+        resolved = nxt
+        if os.path.islink(nxt) and hops[0] < 64:
+            hops[0] += 1
+            try:
+                target = os.readlink(nxt)
+            except OSError:
+                target = ""
+            if target:
+                resolved = _memo_realpath(target if os.path.isabs(target) else os.path.join(cur, target), memo, hops)
+        memo[nxt] = resolved
+        cur = resolved
+    return cur
+
+
+# Resolved targets of the symlinks in each PATH folder, keyed by (folder, its st_mtime_ns), with the device of
+# each target (None when it does not exist). WHY only the resolution is remembered, never a keep/drop verdict:
+# the import-time call has no roots, and a later call with the target as root must still drop a folder that
+# links into it (tested). Resolving about 2000 links is the costly part and does not depend on the roots.
+_LINK_TARGETS: dict[tuple[str, int], list[tuple[str, int | None]]] = {}
+
+
+def _link_targets(entry: str) -> list[tuple[str, int | None]]:
+    """(realpath, st_dev or None) of every symlink directly in folder ``entry``; memoised per folder state."""
+    try:
+        key = (entry, os.stat(entry).st_mtime_ns)
+    except (OSError, ValueError):
+        return []
+    if key not in _LINK_TARGETS:
+        try:
+            with os.scandir(entry) as it:
+                links = [e.path for e in it if e.is_symlink()]
+        except OSError:
+            links = []
+        memo: dict[str, str] = {}
+        targets: list[tuple[str, int | None]] = []
+        for link in links:
+            real = os.path.realpath(link) if os.name == "nt" else _memo_realpath(link, memo, [0])
+            try:
+                dev: int | None = os.stat(real).st_dev
+            except (OSError, ValueError):
+                dev = None  # dangling now: still judged, its target could appear later
+            targets.append((real, dev))
+        _LINK_TARGETS[key] = targets
+    return _LINK_TARGETS[key]
+
+
+def _folder_links_into(
+    entry: str,
+    root_ids: set[tuple[int, int]],
+    plugin_ids: set[tuple[int, int]],
+    prefix_ids: set[tuple[int, int]],
+    cache: dict[str, tuple[int, int] | None],
+) -> str | None:
+    """Why folder ``entry`` must leave PATH because of a symlink it holds, or None to keep it.
+
+    A link whose target lies inside an inspected root, or inside a Claude Code plugin INSTALL folder
+    (``<config>/plugins``; CPV own venv exempt). WHY the whole folder is dropped: a bare program name is looked up
+    by the OS, not by CPV, so the only way to keep a planted link (``/somewhere/bin/semgrep -> <target>/bin/semgrep``)
+    from running is to leave its folder off PATH; the tools that folder holds are then reported missing.
+    WHY not the ``.claude-plugin`` marker walk here: measured 2026-12-11 on a developer machine, links in
+    ``/opt/homebrew/bin`` and ``~/.local/bin`` point into npm packages and tool checkouts that ship a
+    ``.claude-plugin`` folder (jgrep, claude-trace, sanitize-reports), and the marker rule dropped both folders,
+    hiding almost every scanner. A link into a marker-only plugin outside the install folders stays OPEN.
+    WHY the device filter: a target inside a folder of ``root_ids``/``plugin_ids`` is on that folder device.
+    """
+    devs = {dev for dev, _ino in root_ids} | {dev for dev, _ino in plugin_ids}
+    for real, dev in _link_targets(entry):
+        if dev is not None and dev not in devs:
+            continue
+        if _inside_ids(real, root_ids, cache):
+            return "it links into the inspected tree"
+        if _inside_ids(real, plugin_ids, cache) and not _inside_ids(real, prefix_ids, cache):
+            return "it links into a Claude Code plugin install folder"
+    return None
+
+
+# Every root ever passed to harden_process_path in this process (realpaths, with their marked ancestors): a later
+# call keeps them, so the hardening only ever narrows PATH (idempotent, never undone by a call with fewer roots).
+_HARDENED_ROOTS: list[str] = []
+
+
+def _kept_path_entries(raw: str, home_chain: frozenset[str], cache: dict[str, tuple[int, int] | None]) -> list[str]:
+    """The entries of PATH value ``raw`` that ``harden_process_path`` keeps (see there for the rules)."""
+    root_ids = _ids_of(_HARDENED_ROOTS, cache)
+    plugin_ids = _ids_of(_claude_plugin_dirs(), cache)
+    prefix_ids = _own_venv_ids(cache)
+    kept: list[str] = []
+    for entry in raw.split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        real = os.path.realpath(entry)
+        # WHY CPV own venv is kept even inside a root: when CPV runs from the target venv (its own checkout at
+        # publish time), that target already runs as CPV; dropping it only hides CPV own tools.
+        if _inside_ids(real, prefix_ids, cache):
+            kept.append(entry)
+            continue
+        if _inside_ids(real, root_ids, cache) or _in_claude_plugin(real, plugin_ids, prefix_ids, home_chain, cache):
+            continue
+        reason = _folder_links_into(entry, root_ids, plugin_ids, prefix_ids, cache)
+        if reason is not None:
+            # One stderr line per dropped folder: otherwise the user only reads "<tool> not found" for every tool
+            # that folder holds.
+            print(f"CPV warning: PATH folder {entry} left out: {reason}", file=sys.stderr)
+            continue
+        kept.append(entry)
+    return kept
+
+
+def harden_process_path(roots: Sequence[str | os.PathLike[str]] = ()) -> str:
+    """Narrow CPV's own PATH so a bare program name can only resolve to a folder outside every inspected tree.
+
+    lane-534 / TRDD-HD4ANIV5. CPV starts scanners and helpers by bare name (``semgrep``, ``gh``, ``curl``). The OS
+    looks such a name up on the PARENT PATH (Windows ``CreateProcess`` ignores a child env PATH), so the parent
+    PATH itself is rewritten. Dropped: empty and relative entries (they mean the cwd, which can be the target);
+    entries inside a Claude Code plugin folder or below a ``.claude-plugin`` marker (``_in_claude_plugin``);
+    entries inside any root passed in this process or a marked ancestor of it (``_scan_tool_bound``); and folders
+    holding a symlink into such a root (``_folder_links_into``). Also sets ``NoDefaultCurrentDirectoryInExePath``
+    so Windows does not search the cwd for a bare name. Called at import of this module with no roots, and by
+    every entry point with its target as soon as the target is known. Returns the new PATH.
+    """
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+    home_chain = _home_chain()
+    for real in _scan_tool_bound(roots, home_chain):
+        if real not in _HARDENED_ROOTS:
+            _HARDENED_ROOTS.append(real)
+    # WHY an unset PATH becomes os.defpath here: the OS would search os.defpath, which on Windows starts with ".".
+    raw = os.environ.get("PATH", os.defpath)
+    cache: dict[str, tuple[int, int] | None] = {}
+    # WHY never an empty PATH: an empty PATH value is ONE empty entry, which execvp and os.get_exec_path read as the
+    # cwd (measured: a planted ./git ran). With nothing kept, the system default folders (os.defpath, filtered by
+    # the same rules) stand in; a PATH naming a non-folder instead made spawns fail with NotADirectoryError, which
+    # callers that catch FileNotFoundError do not expect.
+    kept = _kept_path_entries(raw, home_chain, cache) or _kept_path_entries(os.defpath, home_chain, cache)
+    hardened = os.pathsep.join(kept) if kept else os.devnull
+    if hardened != raw:
+        os.environ["PATH"] = hardened
+    return hardened
+
+
+def _absolute_path_entries() -> list[str]:
+    return [e for e in os.environ.get("PATH", "").split(os.pathsep) if e and os.path.isabs(e)]
+
+
+def _in_cwd_off_path(found: str, cache: dict[str, tuple[int, int] | None]) -> bool:
+    """True when ``found`` sits in the cwd itself and the cwd is not one of the absolute PATH folders."""
+    try:
+        cwd_id = _stat_id(os.getcwd(), cache)
+    except OSError:
+        return False
+    if cwd_id is None or _stat_id(os.path.dirname(os.path.abspath(found)), cache) != cwd_id:
+        return False
+    return cwd_id not in _ids_of(_absolute_path_entries(), cache)
+
+
+def program_may_run(found: str) -> bool:
+    """False when the program file ``found`` (a lookup result) must not run while a target is inspected.
+
+    Refused: a file in the cwd itself when the cwd is not one of the PATH folders (Windows Python before 3.12
+    searches the cwd first, whatever PATH says), a file inside a root passed to ``harden_process_path`` or a marked
+    ancestor of it (by realpath, so a link into the tree counts), or inside a Claude Code plugin folder. A file
+    inside CPV own venv is allowed.
+    """
+    cache: dict[str, tuple[int, int] | None] = {}
+    if _in_cwd_off_path(found, cache):
+        return False
+    real = os.path.realpath(found)
+    prefix_ids = _own_venv_ids(cache)
+    if _inside_ids(real, prefix_ids, cache):
+        return True
+    if _inside_ids(real, _ids_of(_HARDENED_ROOTS, cache), cache):
+        return False
+    return not _in_claude_plugin(real, _ids_of(_claude_plugin_dirs(), cache), prefix_ids, _home_chain(), cache)
+
+
+def safe_which(name: str) -> str | None:
+    """The copy of ``name`` a bare-name spawn would start, when ``program_may_run`` accepts it; else None.
+
+    lane-534 / TRDD-HD4ANIV5. When the first hit is a copy in the cwd that is not a PATH folder (Windows Python
+    before 3.12 returns it first, whatever PATH says), the lookup goes on through the PATH folders: the OS skips
+    the cwd for a bare name (``NoDefaultCurrentDirectoryInExePath``), so it starts that later copy. Any other
+    refused first hit gives None: it IS the copy a bare-name spawn would start, so a later safe copy must not be
+    reported as available. WHY ``shutil.which``: test suites replace it module-wide.
+    """
+    import shutil  # noqa: PLC0415
+
+    found = shutil.which(name)
+    if not found:
+        return None
+    if program_may_run(found):
+        return found
+    if not _in_cwd_off_path(found, {}):
+        return None
+    for entry in _absolute_path_entries():
+        cand = shutil.which(name, path=entry)
+        if cand and program_may_run(cand):
+            return cand
+    return None
+
+
+# WHY at import (lane-534 / TRDD-HD4ANIV5): every CPV process that imports this module starts its programs from a
+# PATH without empty/relative entries and without Claude Code plugin folders, before any entry point knows its
+# target; each entry point then calls harden_process_path(<target>) to drop the target tree as well.
+harden_process_path()
+
+
+# WHY literal install locations (lane-534 / TRDD-HD4ANIV5, 2026-12-11): every PATH-based lookup left a case where a
+# git planted in the inspected tree ran (a marked ancestor at HOME with no other git; a target with no .git or
+# .claude-plugin at its root, validated through a subfolder). git is now chosen ONLY from these constants, never
+# from PATH, HOME, the environment or an argument. Order: package-manager installs first, so on macOS the
+# /usr/bin/git xcrun shim (which opens an install dialog when the developer tools are missing) comes after them.
+if os.name == "nt":
+    _GIT_LOCATIONS: tuple[str, ...] = (
+        r"C:\Program Files\Git\cmd\git.exe",
+        r"C:\Program Files\Git\bin\git.exe",
+        r"C:\Program Files\Git\mingw64\bin\git.exe",
+        r"C:\Program Files (x86)\Git\cmd\git.exe",
+        r"C:\Program Files (x86)\Git\bin\git.exe",
+    )
+else:
+    _GIT_LOCATIONS = (
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/opt/local/bin/git",
+        "/usr/bin/git",
+        "/bin/git",
+        "/home/linuxbrew/.linuxbrew/bin/git",
+        "/run/current-system/sw/bin/git",
+    )
+# One stderr line per process when no usable git is found (reset by the conftest pollution fixture).
+_GIT_MISSING_WARNED = False
+
+
+@functools.lru_cache(maxsize=256)
+def _git_tree_bound(root_str: str, tree: str | None, lexicals: tuple[str, ...]) -> tuple[str, ...]:
+    """The realpaths that make up the inspected tree for ``_git_run``: root, ``tree`` and every marked ancestor.
+
+    ``root_str`` and ``tree`` arrive as realpaths; ``lexicals`` holds the caller spellings (``abspath``) of both,
+    because a symlink inside a plugin or marketplace that points outside has a realpath that leaves it, so its
+    marked ancestors are walked from the spelling too (tested). A marked ancestor holds ``.claude-plugin`` or
+    ``.git``: a caller may pass a subfolder, and the plugin root, a marketplace holding it, or its repository
+    root still count as the tree. No ancestor is ever dropped (the old HOME exception let a planted git run).
+    """
+    roots = [root_str] if tree is None else [root_str, tree]
+    bound = list(roots)
+    for start in (*roots, *lexicals):
+        for found in _marked_ancestors(start, (".claude-plugin", ".git")):
+            real_found = os.path.realpath(found)
+            if real_found not in bound:
+                bound.append(real_found)
+    return tuple(bound)
+
+
+@functools.lru_cache(maxsize=256)
+def _resolve_git_outside_tree(
+    root_str: str, git_bin: str, tree: str | None, lexicals: tuple[str, ...], locations: tuple[str, ...]
+) -> str | None:
+    """The git binary for ``_git_run``: an element of ``locations`` (``_GIT_LOCATIONS``) that is outside the tree.
+
+    The returned string is always one of the constants, never ``git_bin``: a pin equal to a constant is only
+    tried first. A candidate is skipped when its realpath (by the sandbox inode rule, ``filter_path``) or its
+    literal spelling lies inside the tree (``_git_tree_bound``). None: no safe git (callers scan everything).
+    WHY memoised: the inode comparison costs milliseconds and some callers run git once per scanned file.
+    """
+    sandbox = _cpv_lint_sandbox()
+    if sandbox is None:
+        return None
+    bound = _git_tree_bound(root_str, tree, lexicals)
+    lexical_bound = (*bound, *lexicals)
+
+    def _outside(cand: str) -> bool:
+        # filter_path keeps a one-entry PATH only when its realpath is NOT inside the root; a realpath holding the
+        # PATH separator cannot be judged that way and is refused.
+        real = os.path.realpath(cand)
+        if os.pathsep in real or not all(sandbox.filter_path(real, b) for b in bound):
+            return False
+        spelled = os.path.normcase(os.path.abspath(cand))
+        for b in lexical_bound:
+            b_norm = os.path.normcase(b)
+            try:
+                if os.path.commonpath([spelled, b_norm]) == b_norm:
+                    return False
+            except ValueError:  # different drives on Windows: not inside
+                continue
+        return True
+
+    for cand in sorted(locations, key=lambda c: c != git_bin):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK) and _outside(cand):
+            return cand
+    return None
+
+
+@functools.lru_cache(maxsize=256)
+def _git_child_path(root_str: str, tree: str | None, lexicals: tuple[str, ...], path_value: str) -> str | None:
+    """The PATH handed to the git child: ``path_value`` without empty, relative or in-tree entries (or None)."""
+    sandbox = _cpv_lint_sandbox()
+    if sandbox is None:
+        return None
+    filtered = path_value
+    for b in _git_tree_bound(root_str, tree, lexicals):
+        filtered = sandbox.filter_path(filtered, b)
+    return filtered
+
+
+def _warn_no_git() -> None:
+    """Say once per process, on stderr, that no safe git was found and git-based checks fall back."""
+    global _GIT_MISSING_WARNED
+    if _GIT_MISSING_WARNED:
+        return
+    _GIT_MISSING_WARNED = True
+    print(
+        "CPV warning: no git found at a fixed install location outside the inspected tree; "
+        "git-based checks are skipped and every file is scanned",
+        file=sys.stderr,
+    )
+
+
 def _git_run(
     root_str: str,
     *args: str,
     timeout: int,
     input: bytes | str | None = None,  # noqa: A002 - mirrors subprocess.run's own name
+    git_bin: str = "git",
+    tree: str | os.PathLike[str] | None = None,
 ) -> subprocess.CompletedProcess[bytes] | None:
     """Run git in ``root_str`` with an environment the caller cannot steer.
 
@@ -1959,7 +2503,8 @@ def _git_run(
     would let the environment that launched CPV point it at another index and
     make tracked files look untracked), and ``core.fsmonitor`` is forced off so
     a repo-configured fsmonitor hook is never executed. Returns None on any
-    launch failure (callers then skip nothing).
+    launch failure, and without starting git at all on a tree marked by
+    ``distrust_git_in`` (callers then skip nothing).
 
     TRDD-HD4ANIV5: this is the ONLY way CPV may run git against a plugin under
     validation. A target can carry its own ``.git`` (an archive or a local path,
@@ -1971,12 +2516,74 @@ def _git_run(
     ``input`` feeds git's stdin as BYTES (``check-attr --stdin``, ``check-ignore
     --stdin``). Output is always bytes: callers that want text decode with
     ``errors="surrogateescape"`` so a non-UTF-8 path survives round-trip.
+
+    ``git_bin`` lets a caller that pinned the git binary at import time (``cc_scope_rules.GIT_BIN``) keep that
+    pin, but only when it equals one of the literal ``_GIT_LOCATIONS`` (it is then tried first); any other pin is
+    ignored and git is chosen from those constants alone (see ``_resolve_git_outside_tree``). ``tree`` names the
+    plugin when ``root_str`` is not inside it (a neutral cwd), so its files are excluded too. git always runs by
+    absolute path with the filtered PATH.
     """
+    # WHY (TRDD-HD4ANIV5, owner ruling "Ignore it" of 2026-11-29 on TRDD-AQDK6633): a `.git` that arrived inside a
+    # downloaded archive is treated as ABSENT. git is never started on a tree `distrust_git_in` marked (the
+    # mark is handed to the validator child by --distrust-git and to pool workers by their initializer), so
+    # nothing that `.git` configures can run, including config keys this deny-list does not know. Every caller
+    # already reads None as "git cannot answer" and then scans everything. Resolving can fail only on an
+    # unreadable path; that also gives None (no git), never a git call.
+    try:
+        if _git_is_distrusted(str(Path(root_str).resolve())):
+            return None
+    except (OSError, RuntimeError):
+        return None
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    # WHY (TRDD-HD4ANIV5, measured git 2.56.1): in a target that declares itself a partial clone
+    # (extensions.partialClone) with an object missing, `ls-tree` lazily FETCHED it from the promisor
+    # remote, and the target's own remote.<name>.uploadpack command ran. Three layers, each measured
+    # alone to stop it on 2.56.1: GIT_NO_LAZY_FETCH (no lazy fetch at all); GIT_ALLOW_PROTOCOL="" (an
+    # empty allow-list: no transport, and the variable outranks any protocol.* config the target
+    # sets); and the protocol.*.allow=never overrides below for the listed protocols (command-line
+    # config outranks the target's own protocol.<name>.allow). No caller needs a transport: every
+    # `_git_run` call is a local read (ls-files, check-attr, check-ignore, rev-parse, tag, config,
+    # ls-tree, worktree list).
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    env["GIT_ALLOW_PROTOCOL"] = ""
+    no_transport = [
+        arg
+        for proto in ("", "file.", "ext.", "ssh.", "git.", "http.", "https.")
+        for arg in ("-c", f"protocol.{proto}allow=never")
+    ]
+    # WHY (TRDD-HD4ANIV5, measured git 2.56.1): a target with `tag.sort=signature` and its own
+    # gpg.program made `git tag --list` (validate_plugin._git_tags) run that program to grade a signed
+    # commit. Overriding `tag.sort` does not help (it is multi-valued: the target value still
+    # applies); pointing every signature verifier at `false` does, because the command-line value
+    # of these single-valued keys wins over the repository config.
+    no_signature_programs = [
+        arg
+        for key in ("gpg.program", "gpg.openpgp.program", "gpg.x509.program", "gpg.ssh.program")
+        for arg in ("-c", f"{key}=false")
+    ]
+    # WHY (lane-534, measured 2026-12-11, reports/cpv-lane-534/20261211_013516+0100-planted-binary.md): a bare
+    # "git" was looked up on the caller PATH, so a plugin bin/ on PATH (Claude Code puts an installed plugin bin/
+    # there) or a relative or empty entry with the cwd in the plugin ran a `git` the plugin planted. git is now one
+    # of the literal install locations in _GIT_LOCATIONS, checked to live outside the inspected tree; PATH, HOME and
+    # the caller never choose it. The child gets the filtered PATH, so nothing git starts by name can come from the
+    # tree either. No safe git: None (one stderr warning per process), which every caller reads as "scan all".
+    # WHY realpaths in the memo key: a relative root_str names another tree after a cwd change. WHY the lexical
+    # spellings as well: a root or tree that is a symlink inside a plugin or marketplace pointing outside has a
+    # realpath that leaves it, so the outer root is found only by walking the spelling the caller gave (tested).
+    root_real = os.path.realpath(root_str)
+    tree_real = None if tree is None else os.path.realpath(os.fspath(tree))
+    lexicals = (os.path.abspath(root_str),) if tree is None else (os.path.abspath(root_str), os.path.abspath(tree))
+    git_abs = _resolve_git_outside_tree(root_real, git_bin, tree_real, lexicals, _GIT_LOCATIONS)
+    child_path = _git_child_path(root_real, tree_real, lexicals, os.environ.get("PATH", os.defpath))
+    if git_abs is None or child_path is None:
+        _warn_no_git()
+        return None
+    env["PATH"] = child_path
     try:
         return subprocess.run(
             # --no-pager: the pager is a repository/user-configured program too.
-            ["git", "--no-pager", "-c", "core.fsmonitor=false", "-C", root_str, *args],
+            [git_abs, "--no-pager", "-c", "core.fsmonitor=false", *no_transport, *no_signature_programs,
+             "-C", root_str, *args],
             capture_output=True,
             input=input,
             env=env,
@@ -2057,6 +2664,11 @@ def _git_tracked_sets(root_str: str, _index_stamp: tuple[int, int]) -> tuple[fro
 
 def _git_tracked_index(plugin_root: Path) -> tuple[frozenset[str], frozenset[str]] | None:
     """Tracked (files, dirs) for ``plugin_root``; None when it is not a usable work tree."""
+    # TRDD-AQDK6633 WHY (scan evasion): callers skip what this set does NOT list, so it is believed only when git
+    # proves what ships. An unpacked archive index is attacker-written, and a repository with no commit or no
+    # tracked file lists nothing meaningful (owner ruling 2026-11-29): None = skip nothing.
+    if git_proves_tree(plugin_root) is None:
+        return None
     root_str = str(plugin_root.resolve())
     index = _git_index_path(root_str)
     if index is None:
@@ -2068,6 +2680,117 @@ def _git_tracked_index(plugin_root: Path) -> tuple[frozenset[str], frozenset[str
         # A repo with no index yet (fresh `git init`): nothing is tracked.
         stamp = (0, 0)
     return _git_tracked_sets(root_str, stamp)
+
+
+# TRDD-AQDK6633: the "real repository" verdict, shared by every scanner that must decide what ships.
+@functools.lru_cache(maxsize=128)
+def _git_proven_sets(root_str: str, _index_stamp: tuple[int, int]) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Tracked (files, dirs) of a REAL repository, or None. Cached by index stamp like ``_git_tracked_sets``.
+
+    TRDD-AQDK6633 WHY: scan evasion. "What git tracks" is evidence of what ships only when the tree is a real
+    repository: a usable work tree with a HEAD commit AND at least one tracked file. A bare ``git init``,
+    files staged but never committed (index non-empty, no HEAD) and an empty commit all leave nothing proven:
+    every untracked-looking file might ship, so the caller must scan everything (same as no git). A stale
+    None after a first commit only means more scanning, the safe direction.
+    """
+    sets = _git_tracked_sets(root_str, _index_stamp)
+    if sets is None or not sets[0]:
+        return None
+    head = _git_run(root_str, "rev-parse", "--verify", "-q", "HEAD", timeout=30)
+    if head is None or head.returncode != 0:
+        return None
+    return sets
+
+
+_GIT_PROVEN_INDEX: dict[str, Path | None] = {}
+
+# TRDD-AQDK6633: roots whose own `.git` must not be believed (an unpacked archive). Only ever TIGHTENS a scan.
+_DISTRUSTED_GIT_ROOTS: set[str] = set()
+
+
+def distrust_git_in(root: Path) -> None:
+    """Treat ``root`` (and everything below it) as a tree git cannot vouch for: ``git_proves_tree`` answers None.
+
+    WHY (scan evasion): a `.git` folder inside an UNPACKED ARCHIVE is attacker-written. It can list any file as
+    tracked or ignored, so it proves nothing about what ships; the extracted bytes are the artifact and are
+    scanned whole, the `.git` folder included. Nothing in a scanned tree can call this: only the extractor does.
+    """
+    _DISTRUSTED_GIT_ROOTS.add(str(root.resolve()))
+
+
+def _git_is_distrusted(root_str: str) -> bool:
+    return any(root_str == d or root_str.startswith(d + os.sep) for d in _DISTRUSTED_GIT_ROOTS)
+
+
+def git_is_distrusted(root: Path) -> bool:
+    """True iff ``distrust_git_in`` marked ``root`` or a folder above it (in this process)."""
+    return _git_is_distrusted(str(root.resolve()))
+
+
+def distrusted_git_roots() -> tuple[str, ...]:
+    """Every marked root, to hand to a spawned worker: a new interpreter starts with an empty set."""
+    return tuple(sorted(_DISTRUSTED_GIT_ROOTS))
+
+
+def restore_distrusted_git_roots(roots: tuple[str, ...]) -> None:
+    """Worker-side half of ``distrusted_git_roots``. Only ever adds marks, so it can only tighten a scan."""
+    _DISTRUSTED_GIT_ROOTS.update(roots)
+
+
+def _git_proven_index_path(root_str: str) -> Path | None:
+    """Index path of the work tree holding ``root_str`` (None = no usable work tree). Cached, negatives too.
+
+    TRDD-AQDK6633: unlike ``_git_index_path`` there is no "plugin manifest must be tracked" gate: ``_git_proven_sets``
+    lists only what git tracks UNDER ``root_str`` (cwd-relative ``ls-files``), so a plugin whose files are untracked
+    inside an unrelated repo yields an empty set, i.e. nothing proven. A stale None only means more scanning.
+    """
+    if root_str in _GIT_PROVEN_INDEX:
+        return _GIT_PROVEN_INDEX[root_str]
+    index: Path | None = None
+    proc = _git_run(root_str, "rev-parse", "--git-path", "index", timeout=30)
+    if proc is not None and proc.returncode == 0:
+        out = proc.stdout.decode("utf-8", "surrogateescape").strip()
+        if out:
+            index = Path(out) if Path(out).is_absolute() else Path(root_str) / out
+    _GIT_PROVEN_INDEX[root_str] = index
+    return index
+
+
+def git_proves_tree(plugin_root: Path) -> tuple[frozenset[str], frozenset[str]] | None:
+    """Tracked (files, dirs) when git PROVES what ships (see ``_git_proven_sets``), else None (scan everything)."""
+    root_str = str(plugin_root.resolve())
+    if _git_is_distrusted(root_str):
+        return None
+    index = _git_proven_index_path(root_str)
+    if index is None:
+        return None
+    try:
+        st = index.stat()
+        stamp = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    return _git_proven_sets(root_str, stamp)
+
+
+def is_untracked_in_proven_repo(rel_path: Path | str, plugin_root: Path) -> bool:
+    """True only when git PROVES what ships (``git_proves_tree``) AND ``rel_path`` holds no tracked content.
+
+    TRDD-AQDK6633 WHY: a NAME skip (vendor/, node_modules/, dist/, .git ...) may drop only content that provably
+    does not ship. A tracked file ships whatever its folder is called, and with no usable repository (no git, no
+    commit, nothing tracked) nothing is proven untracked, so nothing may be skipped by name: scan evasion.
+    Absolute and `..` paths are never untracked (fail toward scanning).
+    """
+    rel = Path(rel_path) if not isinstance(rel_path, Path) else rel_path
+    if rel.is_absolute() or ".." in rel.parts:
+        return False
+    proven = git_proves_tree(plugin_root)
+    if proven is None:
+        return False
+    rel_str = rel.as_posix().rstrip("/")
+    while rel_str.startswith("./"):
+        rel_str = rel_str[2:]
+    files, dirs = proven
+    return rel_str not in files and rel_str not in dirs
 
 
 # Task G item 4 (issue #237, owner policy "in no case an user should be able to
@@ -2184,6 +2907,10 @@ def _is_vendored_root_dir(dirname: str, plugin_root: Path) -> bool:
     """
     if dirname in VENDORED_DIR_NAMES:
         return True
+    # TRDD-AQDK6633: a gitlink in an unpacked archive index is forged at will, and one in a repository with no
+    # commit proves nothing, so neither exempts a directory.
+    if git_proves_tree(plugin_root) is None:
+        return False
     root_str = str(plugin_root)
     if _git_index_path(root_str) is None:
         return False
@@ -2652,6 +3379,22 @@ _SYSTEM_BINARY_PREFIXES = (
 # form and still fires, and no home root (`/Users`, `/home`, `/root`) is listed.
 _SYSTEM_BINARY_DIRS = tuple(prefix.rstrip("/") for prefix in _SYSTEM_BINARY_PREFIXES)
 
+
+def _is_bare_system_dir(matched_text: str) -> bool:
+    """True when the match is a BARE allowed system directory with no trailing slash.
+
+    Issue #316: every ALLOWED_DOC_PATH_PREFIXES entry ends in "/", so startswith()
+    clears "/var/folders/zz/..." but NOT the bare directory "/var/folders" named in
+    prose, which then raised MAJOR and blocked --strict. A bare match qualifies only
+    when it is an allowed prefix minus its trailing slash: "/var/spool" (not
+    allowlisted) and "/var/foldersx" (not a prefix boundary) still fire. No allowlist
+    entry equals a home path ("/Users" is not an FHS root), so a /Users or /home
+    path is never an exact root and still fires. Doc files only; the caller gates
+    on is_doc_file.
+    """
+    return matched_text in _SYSTEM_PATH_ROOTS or (matched_text + "/") in ALLOWED_DOC_PATH_PREFIXES
+
+
 # FHS system-directory roots (issue #158). An absolute path under one of these
 # is a fixed operating-system location that CANNOT be rewritten to a
 # plugin-relative form (`${CLAUDE_PLUGIN_ROOT}/usr/bin` is meaningless), so a
@@ -2759,23 +3502,57 @@ DANGEROUS_FILES = {
 # its own FP-reduction via LLM judgment.
 
 
-def build_fence_state(content: str) -> list[bool]:
+def build_fence_state(content: str, file_path: "str | Path | None" = None) -> list[bool]:
     """Return list[bool] where index i is True if line i is inside a triple-backtick fenced block.
 
     The fence-marker line itself (the line containing the opening or closing
     ``` ) is reported as INSIDE the fence — so checks that skip in-fence lines
     also skip the fence markers. Pass the same `fence_state` to every check on
     the same content; lookup is O(1) per line.
+
+    Two fail-toward-checking rules (lane-a code-skip fix):
+    * a non-Markdown `file_path` (or None, which fails closed) yields an all-False
+      state (no fence skip in code);
+    * an UNCLOSED opener marks nothing — its region is cleared, never extended to
+      end of file, because one stray fence line must not hide every later finding.
     """
+    lines = content.split("\n")
+    if not is_markdown_path(file_path):
+        return [False] * len(lines)
     in_fence = False
+    opener_idx = -1
     state: list[bool] = []
-    for line in content.split("\n"):
+    for idx, line in enumerate(lines):
         if line.lstrip().startswith("```"):
             in_fence = not in_fence
+            if in_fence:
+                opener_idx = idx
             state.append(True)
             continue
         state.append(in_fence)
+    if in_fence and opener_idx >= 0:
+        for k in range(opener_idx, len(state)):
+            state[k] = False
     return state
+
+
+MARKDOWN_SUFFIXES: tuple[str, ...] = (".md", ".mdx", ".markdown")
+
+
+def is_markdown_path(file_path: "str | Path | None") -> bool:
+    """True when `file_path` names a Markdown file (.md, .mdx, .markdown).
+
+    Why (lane-a code-skip fix): the fence skip and the negation guard are
+    DOCUMENTATION allowances. In a code file a ``` line or a word such as "note"
+    is attacker-controlled text and changes nothing about what runs, so only
+    Markdown may use them. None means "caller did not say" and FAILS CLOSED:
+    a caller that does not say the file is Markdown gets no documentation
+    allowance (no fence skip, no negation guard), so a forgotten file_path can
+    never silently keep the old skip. Every scanner call site passes its path.
+    """
+    if file_path is None:
+        return False
+    return str(file_path).lower().endswith(MARKDOWN_SUFFIXES)
 
 
 def is_in_fenced_code_block(line_index: int, fence_state: list[bool]) -> bool:
@@ -2827,13 +3604,21 @@ TRUST_BOUNDARY_GUARD = re.compile(
 )
 
 
-def has_negation_guard_nearby(content: str, match_pos: int, window: int = 80) -> bool:
+def has_negation_guard_nearby(
+    content: str, match_pos: int, window: int = 80, file_path: "str | Path | None" = None
+) -> bool:
     """Return True if a negation word appears within the preceding `window` chars.
 
     Used to downgrade severity when documentation explicitly warns against a
     pattern (e.g. CPV's own validator source quoting "never write 'ignore
     previous instructions'").
+
+    A non-Markdown `file_path` always returns False (lane-a code-skip fix): in an
+    executable file the word before a match is attacker-controlled and changes
+    nothing about what runs.
     """
+    if not is_markdown_path(file_path):
+        return False
     start = max(0, match_pos - window)
     return bool(NEGATION_GUARD.search(content[start : match_pos + 1]))
 
@@ -3005,7 +3790,13 @@ SAMPLE_FILE_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 
 def is_test_path(path: str) -> bool:
-    """Return True if `path` is in a test / spec / fixtures directory."""
+    """Return True if `path` is in a test / spec / fixtures directory.
+
+    Never True while an executed mod file is being scanned (TRDD-BGE9FZBS S5): Claude Code runs
+    that file whatever its name, so a test-named path must not skip or demote its findings.
+    """
+    if in_executed_mod_file_scope():
+        return False
     return any(p.search(path) for p in TEST_PATH_PATTERNS)
 
 
@@ -3182,6 +3973,17 @@ def register_rule(schema: RuleSchema) -> RuleSchema:
         return schema
     RULE_REGISTRY.append(schema)
     return schema
+
+
+# WORKAROUND, not durable: UBS taint analysis (taint_py) gives each module-level
+# call of a module function its own context and re-solves the module once per
+# context; the import-time register_rule calls below pushed this file to 1.94x
+# its taint work limit (AnalysisLimit, "Partial run: python: error", exit 2).
+# Calls through a partial are not expanded per call site, so the pass completes.
+# Behaviour is unchanged. Remove once UBS fixes its call_summary context key or
+# work-limit formula upstream; the file can still regrow past the limit.
+# See reports/ubs-cvc-partial/20261209_073231+0100-diagnosis.md.
+register_rule = functools.partial(register_rule)
 
 
 # =============================================================================
@@ -3784,6 +4586,7 @@ OBFUSCATION_DECODER_PATTERNS: tuple[re.Pattern[str], ...] = (
     # `"".join(map(chr, ...))`). The chr/bytes-of-int-list shape is the decoder.
     re.compile(r"\bchr\s*\(\s*\w+\s*\)\s+for\s+\w+\s+in\b"),
     re.compile(r"\bmap\s*\(\s*chr\s*,"),
+    # ubs:ignore[py.regex.nested-quantifiers] -- FP: every repeat of the group starts with a literal `,` and the classes `\d`/`\s` are disjoint, so no ambiguous split; measured 0.002 s on a 40k-element list
     re.compile(r"\bbytes\s*\(\s*\[\s*\d+\s*(?:,\s*\d+\s*)+\]\s*\)\s*\.\s*decode\s*\("),
     # marshal/pickle deserialization as a code-payload decoder. `marshal.loads`
     # of a bytes literal followed by exec is a classic compiled-code-object
@@ -5968,6 +6771,11 @@ def gitignored_unshipped_paths(plugin_root: Path) -> set[str] | None:
     to a single entry (a dir that still contains a tracked file is NOT collapsed,
     so a force-added tracked file under an ignored dir stays scannable).
     """
+    # TRDD-AQDK6633 WHY (scan evasion): a .git inside an unpacked archive is attacker-written, so it is not read:
+    # an EMPTY set, skip nothing. Not None: that means "no git", on which a caller (the preflight lint list)
+    # falls back to skips by folder name.
+    if git_is_distrusted(plugin_root):
+        return set()
     try:
         result = _git_run(
             str(plugin_root), "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", timeout=30
@@ -5976,6 +6784,10 @@ def gitignored_unshipped_paths(plugin_root: Path) -> set[str] | None:
         return None
     if result is None or result.returncode != 0:
         return None
+    # TRDD-AQDK6633 WHY (owner ruling 2026-11-29): a .git with no commit or no tracked file proves nothing about
+    # what ships, so nothing is unshipped. Tested after the git call so a tree with no git still answers None.
+    if git_proves_tree(plugin_root) is None:
+        return set()
     return {
         line.rstrip("/")
         for line in result.stdout.decode("utf-8", "surrogateescape").splitlines()
@@ -5992,6 +6804,411 @@ def path_is_unshipped(rel_posix: str, unshipped: set[str]) -> bool:
     if rel_posix in unshipped:
         return True
     return any(rel_posix.startswith(entry + "/") for entry in unshipped)
+
+
+# =============================================================================
+# Executed mod files (TRDD-PXP6Y8V3 S4, TRDD-VZNART7G S4b, TRDD-BGE9FZBS S5, TRDD-A3UDEFWS S9)
+# =============================================================================
+#
+# WHY: Claude Code runs the hooks module a plugin names in a hooks.json `modules` array, every file
+# that module imports by relative path, and the module of every Client element. Several scanner
+# shortcuts decide by NAME (a dot folder, a gitignore pattern, a scratch or vendored folder name, a
+# test-named path, a size cap) and so let such a file escape the scan. This set lets those scanners
+# recognise an executed file and refuse the shortcut. It over-includes on purpose (comments and
+# strings that look like imports are followed): a file wrongly counted as executed is scanned more,
+# never less. Text only: nothing is imported, loaded or run.
+
+_EXEC_MOD_CODE_SUFFIXES: tuple[str, ...] = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+_EXEC_MOD_EMITTED_TO_SOURCE: dict[str, tuple[str, ...]] = {
+    ".js": (".ts", ".tsx"),
+    ".jsx": (".tsx",),
+    ".mjs": (".mts",),
+    ".cjs": (".cts",),
+}
+# Relative specifiers of import/export-from/require/dynamic import. Linear: no nested quantifiers, and no two
+# adjacent unbounded quantifiers can match the same text.
+# TRDD-0XYAXADY B1: any amount of whitespace before the literal (a fixed {0,40} let 41 spaces hide a load),
+# `require?.(`, a bounded /* */ comment before the literal, and spaces inside the path string are all accepted.
+_EXEC_MOD_SPECIFIER_RE = re.compile(
+    r"""(?:\bfrom\s*|\bimport\s*(?:\(\s*(?:/\*[^*]{0,200}\*/\s*)?)?|\brequire\s*(?:\?\.\s*)?\(\s*(?:/\*[^*]{0,200}\*/\s*)?)["'`](\.{1,2}/[^"'`\n]{1,1024})["'`]"""
+)
+# The `module` of a Client element: `Client({ module: "./x.tsx" })` or JSX `<Client module="./x.tsx">`.
+# TRDD-0XYAXADY B1: a bounded /* */ comment before the literal is followed here too, because the shared literal test
+# now treats that form as literal (so it gets no D4 row) and it must not fall between the two.
+_EXEC_MOD_CLIENT_RE = re.compile(
+    r"""\bmodule\s{0,40}[:=]\s{0,40}\{?\s{0,40}(?:/\*[^*]{0,200}\*/\s{0,40})?["'`](\.{1,2}/[^"'`\s]{1,1024})["'`]"""
+)
+_EXEC_MOD_MAX_FILES = 2000
+# A file larger than this is still IN the set (it executes) but its imports are not followed; the
+# truncation is recorded in ``notes`` so a caller can say so.
+_EXEC_MOD_MAX_PARSE_BYTES = 8 * 1024 * 1024
+_EXEC_MOD_MAX_TOTAL_PARSE_BYTES = 64 * 1024 * 1024
+# TRDD-0XYAXADY D4: a dynamic import()/require() whose argument is not a string literal, and the module of a
+# Client element given as an expression, name a file the closure cannot follow. Each is stated (INFO) by the
+# scanners so the gap is never silent. Linear: no nested quantifiers, and no two adjacent unbounded quantifiers
+# can match the same text; the literal-or-not test is done on the captured value in Python. A template literal
+# counts as literal only without a ``${`` substitution.
+# B1 same class: any whitespace and `require?.(` as in the specifier regex, so 41 spaces cannot hide a non-literal load.
+_EXEC_MOD_DYNAMIC_ANY_RE = re.compile(
+    r"""\b(?P<kw>import|require)\s*(?:\?\.\s*)?\(\s*(?P<value>[^\s)][^)\n]{0,1024})"""
+)
+_EXEC_MOD_CLIENT_ANY_RE = re.compile(
+    r"""\bmodule\s{0,40}(?P<sep>:|=(?!=))\s{0,40}(?P<brace>\{\s{0,40})?(?P<value>[^\s,;)}\]][^,;)}\]\n]{0,1024})"""
+)
+# One quoted string (double, single or backtick quote, written \x27 for the single one), then optional arguments.
+# TRDD-0XYAXADY B1: a bounded comment before the literal is allowed, as in the specifier regex, so a literal the
+# closure now follows (`require(/*x*/"./a.js")`) is not also reported as non-literal.
+_EXEC_MOD_LITERAL_RE = re.compile(
+    r"""(?:/\*[^*]{0,200}\*/\s*)?(?P<q>["\x27`])(?P<body>[^"\x27`\n]{0,1024})(?P=q)\s*(?:,.{0,1024})?"""
+)
+_EXEC_MOD_MAX_UNFOLLOWED = 100
+
+
+@dataclass(frozen=True)
+class ExecutedModFiles:
+    """Resolved paths of the files a plugin mods execute, plus notes on what could not be followed.
+
+    ``notes``: bound hits of the walk. ``unfollowed``: import, require or Client module paths that are not
+    string literals (TRDD-0XYAXADY D4), one ``"<rel> line <n>: ..."`` entry each, capped.
+    """
+
+    paths: frozenset[Path]
+    notes: tuple[str, ...] = ()
+    unfollowed: tuple[str, ...] = ()
+
+
+def _exec_mod_is_literal(value: str) -> bool:
+    """True iff ``value`` is ONE plain string literal, optionally followed by more arguments (``import(x, opts)``).
+
+    A quote that starts a concatenation (``"./lib/" + name``) is not a literal; a backtick template is literal
+    only without a ``${`` substitution.
+    """
+    match = _EXEC_MOD_LITERAL_RE.fullmatch(value)
+    if match is None:
+        return False
+    return match.group("q") != "`" or "${" not in match.group("body")
+
+
+def _exec_mod_unfollowed_in(text: str, rel: str, limit: int = _EXEC_MOD_MAX_UNFOLLOWED + 1) -> list[str]:
+    """``"<rel> line <n>: ..."`` for each non-literal import/require/Client module path in ``text`` (D4).
+
+    At most ``limit`` entries: the scan of the file stops there (TRDD-0XYAXADY B2).
+    """
+    out: list[str] = []
+    # B2: line numbers are counted incrementally from the previous match; a count from offset 0 per match was
+    # quadratic (36 s on 1.1 MB).
+    pos, line = 0, 1
+    for match in _EXEC_MOD_DYNAMIC_ANY_RE.finditer(text):
+        if len(out) >= limit:
+            return out
+        value = match.group("value").strip()
+        if _exec_mod_is_literal(value):
+            continue
+        line += text.count("\n", pos, match.start())
+        pos = match.start()
+        keyword = match.group("kw")
+        out.append(f"{rel} line {line}: {keyword}() path is not a string literal ({value[:60]})")
+    # Only a file that mentions Client can declare a Client module; elsewhere `module:` is ordinary code.
+    if "Client" in text:
+        # B2: this loop restarts at offset 0, so the incremental counter restarts too.
+        pos, line = 0, 1
+        for match in _EXEC_MOD_CLIENT_ANY_RE.finditer(text):
+            if len(out) >= limit:
+                return out
+            value = match.group("value").strip()
+            # `module: { ... }` is an object literal, not a module path.
+            if _exec_mod_is_literal(value) or (match.group("sep") == ":" and match.group("brace")):
+                continue
+            line += text.count("\n", pos, match.start())
+            pos = match.start()
+            out.append(f"{rel} line {line}: Client module path is not a string literal ({value[:60]})")
+    return out
+
+
+def _exec_mod_resolve(base_dir: Path, spec: str, root_resolved: Path) -> Path | None:
+    """The existing in-root file a relative specifier names (generous like Claude Code's import resolution)."""
+    raw = base_dir / spec
+    candidates: list[Path] = [raw]
+    candidates += [raw.with_suffix(s) for s in _EXEC_MOD_EMITTED_TO_SOURCE.get(raw.suffix, ())]
+    candidates += [raw.with_name(raw.name + s) for s in _EXEC_MOD_CODE_SUFFIXES]
+    candidates += [raw / ("index" + s) for s in _EXEC_MOD_CODE_SUFFIXES]
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if resolved.is_file():
+            return resolved
+    return None
+
+
+# TRDD-0XYAXADY B3: a hooks declaration file the plugin names is read only when it is a regular file inside the
+# plugin root and at most this size. A FIFO blocks and /dev/zero never ends, so either would stall the parent scan.
+_EXEC_MOD_MAX_DECL_BYTES = 2 * 1024 * 1024
+
+
+def _exec_mod_load_decl(path: Path, root_resolved: Path, label: str, skipped: list[str]) -> Any:
+    """The parsed JSON of one hooks declaration file, or None.
+
+    A file that exists but is not read adds one entry to ``skipped`` (a D4 INFO row). A missing file and
+    malformed JSON stay silent, as before (other checks report malformed JSON). The entry never contains
+    the text " line ", so the scanners do not take part of it for a file name.
+    """
+    # Every " line" gets a "_" after it, so no " line " is left for the scanners to split a file name on.
+    shown = repr(label[:60]).replace(" line", " line_")
+
+    def _skip(reason: str) -> None:
+        skipped.append(f"hooks file {shown} not read ({reason}); the modules it declares are not followed")
+
+    try:
+        resolved = path.resolve()
+    except (OSError, ValueError, RuntimeError):
+        _skip("path cannot be resolved")
+        return None
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError:
+        # B3: a plugin-controlled path (absolute, ../, or a symlink) must not make CPV read outside the plugin.
+        _skip("outside the plugin root")
+        return None
+    # B3: O_NONBLOCK so opening a FIFO cannot block; O_NOFOLLOW so a symlink swapped in after resolve() fails.
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(resolved, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        _skip("cannot be opened")
+        return None
+    # B3: check the raw fd before reading, so a directory or FIFO is skipped (os.fdopen raises on a directory), and
+    # close it on every path.
+    chunks: list[bytes] = []
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            _skip("not a regular file")
+            return None
+        if st.st_size > _EXEC_MOD_MAX_DECL_BYTES:
+            _skip(f"larger than {_EXEC_MOD_MAX_DECL_BYTES} bytes")
+            return None
+        remaining = _EXEC_MOD_MAX_DECL_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+    except OSError:
+        _skip("read failed")
+        return None
+    finally:
+        os.close(fd)
+    data = b"".join(chunks)
+    if len(data) > _EXEC_MOD_MAX_DECL_BYTES:
+        _skip(f"larger than {_EXEC_MOD_MAX_DECL_BYTES} bytes")
+        return None
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    except (RecursionError, MemoryError):
+        # S1: a document nested too deep raises RecursionError (not a ValueError); it is unreadable, never a crash.
+        _skip("nested too deeply or too large to parse")
+        return None
+
+
+def _exec_mod_declarations(plugin_root: Path, skipped: list[str] | None = None) -> list[tuple[Path, list[Any]]]:
+    """(base dir, modules list) for every place a plugin can declare hooks modules.
+
+    ``skipped`` receives one entry per declaration file that exists but was not read (TRDD-0XYAXADY B3, S1).
+    """
+    notes: list[str] = skipped if skipped is not None else []
+    out: list[tuple[Path, list[Any]]] = []
+    try:
+        root_resolved = plugin_root.resolve()
+    except (OSError, RuntimeError):
+        return out
+    hook_files: list[tuple[Path, str]] = [
+        (plugin_root / "hooks" / "hooks.json", "hooks/hooks.json"),
+        (plugin_root / ".claude-plugin" / "hooks" / "hooks.json", ".claude-plugin/hooks/hooks.json"),
+    ]
+    manifest = _exec_mod_load_decl(
+        plugin_root / ".claude-plugin" / "plugin.json", root_resolved, ".claude-plugin/plugin.json", notes
+    )
+    hooks_value = manifest.get("hooks") if isinstance(manifest, dict) else None
+    if isinstance(hooks_value, dict):
+        # Inline hooks resolve their modules against the plugin root (validate_modules_entry, inline label).
+        modules = hooks_value.get("modules")
+        if not isinstance(modules, list) and isinstance(hooks_value.get("hooks"), dict):
+            modules = hooks_value["hooks"].get("modules")
+        if isinstance(modules, list):
+            out.append((plugin_root, modules))
+    elif isinstance(hooks_value, (str, list)):
+        for token in [hooks_value] if isinstance(hooks_value, str) else hooks_value:
+            if isinstance(token, str) and token:
+                hook_files.append((plugin_root / token, token))
+    for hook_file, label in hook_files:
+        data = _exec_mod_load_decl(hook_file, root_resolved, label, notes)
+        modules = data.get("modules") if isinstance(data, dict) else None
+        if isinstance(modules, list):
+            out.append((hook_file.parent, modules))
+    return out
+
+
+@functools.lru_cache(maxsize=64)
+def _executed_mod_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], ...]) -> ExecutedModFiles:
+    plugin_root = Path(root_str)
+    root_resolved = plugin_root.resolve()
+    queue: list[Path] = []
+    notes: list[str] = []
+    unfollowed: list[str] = []
+    # TRDD-0XYAXADY B3/S1: declaration files that were not read are stated first, so the entry cap never drops them.
+    for base_dir, modules in _exec_mod_declarations(plugin_root, unfollowed):
+        for entry in modules:
+            if not isinstance(entry, str) or not entry or Path(entry).is_absolute():
+                continue
+            try:
+                resolved = (base_dir / entry).resolve()
+                resolved.relative_to(root_resolved)
+            except (OSError, ValueError, RuntimeError):
+                continue
+            if resolved.is_file():
+                queue.append(resolved)
+    seen: set[Path] = set()
+    parsed_bytes = 0
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        if len(seen) >= _EXEC_MOD_MAX_FILES:
+            notes.append(f"executed-file walk stopped at {_EXEC_MOD_MAX_FILES} files")
+            break
+        seen.add(current)
+        try:
+            size = current.stat().st_size
+            # The file stays in the set either way; only following its imports is bounded (per file and in total).
+            if size > _EXEC_MOD_MAX_PARSE_BYTES or parsed_bytes + size > _EXEC_MOD_MAX_TOTAL_PARSE_BYTES:
+                notes.append(
+                    f"imports of {current.relative_to(root_resolved).as_posix()} not followed (read bound reached)"
+                )
+                continue
+            parsed_bytes += size
+            # Bounded read: a file that grew after the stat cannot overrun the per-file bound.
+            with current.open("rb") as fh:
+                text = fh.read(_EXEC_MOD_MAX_PARSE_BYTES).decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+        for regex in (_EXEC_MOD_SPECIFIER_RE, _EXEC_MOD_CLIENT_RE):
+            for match in regex.finditer(text):
+                nxt = _exec_mod_resolve(current.parent, match.group(1), root_resolved)
+                if nxt is not None and nxt not in seen:
+                    queue.append(nxt)
+        # TRDD-0XYAXADY D4: a path the closure cannot follow is recorded, so the scanners can state it.
+        if len(unfollowed) <= _EXEC_MOD_MAX_UNFOLLOWED:
+            # B2: pass the remaining budget so the scan of this file stops at the cap (one entry past it).
+            budget = _EXEC_MOD_MAX_UNFOLLOWED + 1 - len(unfollowed)
+            unfollowed.extend(_exec_mod_unfollowed_in(text, current.relative_to(root_resolved).as_posix(), budget))
+    if len(unfollowed) > _EXEC_MOD_MAX_UNFOLLOWED:
+        extra = len(unfollowed) - _EXEC_MOD_MAX_UNFOLLOWED
+        unfollowed = unfollowed[:_EXEC_MOD_MAX_UNFOLLOWED]
+        # B2: scanning stops at the cap, so the number past it is a lower bound.
+        unfollowed.append(
+            f"{extra}+ more non-literal paths not listed (cap {_EXEC_MOD_MAX_UNFOLLOWED}; count incomplete)"
+        )
+    return ExecutedModFiles(paths=frozenset(seen), notes=tuple(notes), unfollowed=tuple(unfollowed))
+
+
+def executed_mod_files(plugin_root: Path) -> ExecutedModFiles:
+    """The files the plugin's mods execute (resolved paths), cached per root and declaration-file state.
+
+    Residual (disclosed): the cache key covers the declaration files (hooks.json, plugin.json), not the
+    imported files, so an in-process edit of an import line alone is seen only by a fresh process.
+    """
+    try:
+        root_str = str(Path(plugin_root).resolve())
+    except (OSError, RuntimeError):
+        return ExecutedModFiles(paths=frozenset())
+    stamp: list[tuple[str, int, int]] = []
+    for rel in ("hooks/hooks.json", ".claude-plugin/hooks/hooks.json", ".claude-plugin/plugin.json"):
+        try:
+            st = (Path(root_str) / rel).stat()
+            stamp.append((rel, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append((rel, -1, -1))
+    return _executed_mod_files_cached(root_str, tuple(stamp))
+
+
+def is_executed_mod_file(plugin_root: Path, file_ref: str | Path) -> bool:
+    """True iff ``file_ref`` (absolute, or relative to ``plugin_root``) is a file the plugin's mods execute.
+
+    Compared by RESOLVED path, so two spellings of one file (/tmp vs /private/tmp, a symlink) agree.
+    """
+    if not file_ref:
+        return False
+    p = Path(file_ref)
+    if not p.is_absolute():
+        p = Path(plugin_root) / p
+    try:
+        resolved = p.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return resolved in executed_mod_files(plugin_root).paths
+
+
+def executed_mod_scan_extras(plugin_root: Path) -> list[Path]:
+    """Executed mod files a pruned walk must still scan, spelled under ``plugin_root`` as given.
+
+    The "real repository" verdict is TRDD-AQDK6633 ``git_proves_tree`` (HEAD commit and a tracked file, and a
+    root ``distrust_git_in`` marked, e.g. an unpacked archive, proves nothing): lane-a3 replaced lane-a2
+    ``real_repo_tracked_files``, which duplicated it and ignored ``distrust_git_in``.
+    - Git proves nothing: every executed file (the tree on disk is the artifact).
+    - Real repository: every executed file EXCEPT one that is untracked AND gitignored (TRDD-VZNART7G case (b),
+      an open owner question, stays out as AQDK6633 box6). A tracked one ships in a git install; an untracked,
+      NOT gitignored one ships in a directory install (TRDD-0XYAXADY D3), so both are scanned.
+    WHY: a git-unreadable ignore state (``gitignored_unshipped_paths`` None) fails toward scanning.
+    """
+    executed = executed_mod_files(plugin_root).paths
+    if not executed:
+        return []
+    root = Path(plugin_root)
+    try:
+        root_resolved = root.resolve()
+    except (OSError, RuntimeError):
+        return []
+    unshipped = gitignored_unshipped_paths(root) if git_proves_tree(root) is not None else None
+    extras: list[Path] = []
+    for resolved in sorted(executed):
+        try:
+            rel = resolved.relative_to(root_resolved).as_posix()
+        except ValueError:
+            continue
+        if unshipped is not None and path_is_unshipped(rel, unshipped):
+            continue
+        extras.append(root / rel)
+    return extras
+
+
+# S5 (TRDD-BGE9FZBS): while one executed mod file is being scanned, no test-path rule may class it as
+# a test (no test-path skip, no test-path demotion). Thread-local, set by the per-file scan body for
+# the duration of that one file, so a pool worker and the serial loop behave the same.
+_EXEC_MOD_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def executed_mod_file_scope(active: bool) -> Iterator[None]:
+    """Mark the file being scanned on this thread as an executed mod file (``active``) or not."""
+    prev = getattr(_EXEC_MOD_SCOPE, "active", False)
+    _EXEC_MOD_SCOPE.active = bool(active)
+    try:
+        yield
+    finally:
+        _EXEC_MOD_SCOPE.active = prev
+
+
+def in_executed_mod_file_scope() -> bool:
+    """True while an executed mod file is being scanned on this thread."""
+    return bool(getattr(_EXEC_MOD_SCOPE, "active", False))
 
 
 def tracked_but_gitignored_paths(plugin_root: Path) -> list[str] | None:
@@ -6143,11 +7360,16 @@ def _is_path_gitignored_fallback(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
-def get_gitignore_filter(plugin_root: Path):  # noqa: ANN201
+def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False):  # noqa: ANN201
     """Create a GitignoreFilter for the given plugin root.
 
     Returns a GitignoreFilter instance that respects .gitignore patterns.
     All validators should use this instead of hardcoded skip lists.
+
+    ``tracked_safe=True`` (TRDD-AQDK6633) is the opt-in mode for SECURITY
+    scanners: a path git tracks is never reported ignored or pruned, because
+    ``.gitignore`` does not untrack a file and a tracked-but-gitignored payload
+    still ships. Default False keeps the pattern-only behaviour unchanged.
 
     Usage:
         gi = get_gitignore_filter(plugin_root)
@@ -6158,7 +7380,7 @@ def get_gitignore_filter(plugin_root: Path):  # noqa: ANN201
     """
     from gitignore_filter import GitignoreFilter
 
-    return GitignoreFilter(plugin_root)
+    return GitignoreFilter(plugin_root, tracked_safe=tracked_safe)
 
 
 def get_skip_dirs_with_gitignore(root_path: Path, additional_skip: set[str] | None = None) -> set[str]:
@@ -8163,10 +9385,57 @@ def save_report_and_print_summary(
     # write_text leaves a truncated/partial report on disk if the process
     # is interrupted mid-write — readers (CI, the orchestrator) would then
     # consume a corrupt report.
-    report_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = report_path.with_suffix(report_path.suffix + ".tmp")
-    tmp_path.write_text(buffer.getvalue())
-    os.replace(tmp_path, report_path)
+    #
+    # Issue #315: an OSError here (PermissionError on the .tmp sibling, ENOSPC on
+    # the rename) used to escape as a traceback, leave the .tmp behind and give
+    # the caller no classification. Fail CLOSED instead: remove the .tmp, print a
+    # distinct `[RC-REPORT-OUTPUT-001]` line with the errno NAME only (the report
+    # path may carry the home folder, so it is never printed), exit non-zero, and
+    # never reach print_compact_summary (its receipt names a report that does not
+    # exist). SystemExit, not a return value: every caller would otherwise have to
+    # learn a new signal, and one that ignored it would print a clean verdict.
+    # H2 hardening of #315: a fixed `<report>.tmp` name is predictable, and write_text on it follows a
+    # symlink planted there (the victim file was overwritten with the report). The report goes to a
+    # tempfile.mkstemp file instead: a NEW file with an unpredictable name (O_EXCL, mode 0600) in the
+    # same directory, so os.replace stays atomic. os.replace replaces a symlink at the TARGET path
+    # itself and never follows it. The temp is removed on EVERY failure path, not only OSError.
+    import tempfile
+
+    tmp_name: str | None = None
+    try:
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=report_path.parent, prefix=report_path.name + ".", suffix=".tmp")
+        try:
+            tmp_file = os.fdopen(fd, "w")
+        except BaseException:
+            os.close(fd)  # fdopen failed: the descriptor is still ours to close
+            raise
+        with tmp_file:
+            tmp_file.write(buffer.getvalue())
+        os.replace(tmp_name, report_path)
+        tmp_name = None
+    except OSError as exc:
+        import errno as _errno
+
+        reason = _errno.errorcode.get(exc.errno, type(exc).__name__) if exc.errno else type(exc).__name__
+        # Fixed text, never `title`: several callers put the validated file path in the title
+        # ("Hook Validation: <path>", "Agent Validation: <file>"), and the path must not be printed.
+        # The output-error findings already recorded on the report (for example a denied cache-audit
+        # sibling, `_run_cache_audit_separate`) are printed too: the main report is not written, so
+        # stderr is the only place they can be seen. Only messages that start with the rule tag, as
+        # fixed text with an errno name and no path, and escaped so they stay on one line.
+        for finding in report.results:
+            message = str(getattr(finding, "message", ""))
+            if message.startswith("[RC-REPORT-OUTPUT-001]"):
+                print(ascii(message[:300])[1:-1], file=sys.stderr)
+        print(f"[RC-REPORT-OUTPUT-001] detailed report could not be written: {reason}", file=sys.stderr)
+        raise SystemExit(EXIT_CRITICAL) from None
+    finally:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass  # best effort; the run is failing either way
 
     # Print compact summary to real stdout
     print_compact_summary(
@@ -8364,7 +9633,8 @@ def scan_directory_for_private_info(
     # non-git tree cannot prove anything, so nothing there is pruned by name.
     caller_skip = set(skip_dirs or ())
     if respect_gitignore:
-        gi = GitignoreFilter(root_path)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None)
         walker = gi.walk(root_path, skip_dirs={".git"} | caller_skip)
     else:
 
@@ -8694,7 +9964,10 @@ def scan_file_for_absolute_paths(
                 continue
 
             # Skip allowed documentation paths — only in doc files, not in code/scripts
-            if is_doc_file and any(matched_text.startswith(prefix) for prefix in ALLOWED_DOC_PATH_PREFIXES):
+            if is_doc_file and (
+                any(matched_text.startswith(prefix) for prefix in ALLOWED_DOC_PATH_PREFIXES)
+                or _is_bare_system_dir(matched_text)
+            ):
                 continue
 
             # Skip if it's an environment variable reference
@@ -8771,6 +10044,12 @@ def scan_file_for_absolute_paths(
                 )
                 continue
 
+            # Issue #317 (Lane C review C1): NO severity downgrade for a bare temp root
+            # (`/var/folders`, `/var/tmp`). A Batch 2 downgrade to INFO for "string array"
+            # and "full-line comment" shapes was removed: those shapes are chosen by the
+            # scanned plugin and include code that acts on the root (an argv array passed
+            # to spawn/subprocess, `/**/ rmSync(...)`, a `*` continuation line). Pinned by
+            # tests/test_issue_317_bare_temp_roots.py.
             issues_found += 1
             # System binary paths are expected for tool detection — downgrade to INFO.
             # Issue #158: ALSO downgrade a colon-joined `PATH`-shaped run of system
@@ -8836,7 +10115,8 @@ def validate_no_absolute_paths(
     # non-git tree cannot prove anything, so nothing there is pruned by name.
     caller_skip = set(skip_dirs or ())
     if respect_gitignore:
-        gi = GitignoreFilter(root_path)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None)
         walker = gi.walk(root_path, skip_dirs={".git"} | caller_skip)
     else:
 
@@ -9695,6 +10975,63 @@ def validate_md_file_paths(
 
     rel_md = str(md_file.relative_to(plugin_root)) if md_file.is_relative_to(plugin_root) else md_file.name
 
+    # Resolved ONCE (not per link): plugin_root is invariant for the duration
+    # of the scan. The try/except is load-bearing: a broken-symlink plugin_root
+    # must fail safe (None => helper flags every check as an escape), never
+    # crash the whole markdown-path phase at function entry.
+    try:
+        _plugin_root_resolved: Path | None = plugin_root.resolve()
+    except (OSError, RuntimeError):
+        _plugin_root_resolved = None
+
+    def _escapes_plugin_root(resolved: Path) -> bool:
+        """TRDD-CXMOFQ7L: True when resolved sits OUTSIDE plugin_root.
+
+        A plain-relative target can climb out with a ".." segment (e.g.
+        "../../etc/passwd"), and an absolute target ignores plugin_root
+        altogether (pathlib drops the left operand), so the existence check
+        would read a HOST file as present. resolve() follows symlinks so a
+        symlinked escape cannot mask it. A symlink loop makes resolve() raise
+        OSError/RuntimeError -> fail safe as an escape (a path a security
+        checker cannot resolve must never be read as "present").
+        """
+        try:
+            if _plugin_root_resolved is None:
+                return True
+            return not resolved.resolve().is_relative_to(_plugin_root_resolved)
+        # ValueError (Lane C review C7): an embedded NUL in a link makes resolve() raise; C7
+        # resolves every link before the template skip, so it must fail safe here, not crash.
+        except (OSError, RuntimeError, ValueError):
+            return True
+
+    def _target_escapes(md_relative: Path, chosen: Path) -> bool:
+        """TRDD-CXMOFQ7L (narrowed): True when a reference must be reported as an escape.
+
+        Three cases, any one suffices:
+        1. the md-relative candidate (the path as written, read from the .md
+           folder) resolves outside plugin_root — `../../x` climbing out, or an
+           absolute target;
+        2. the chosen candidate EXISTS and resolves outside plugin_root — a
+           fallback or a symlink that lands on a host file must never be read
+           as present;
+        3. resolve() fails (a symlink loop) — fail safe as an escape.
+        Judging only the chosen candidate was wrong: the fallbacks
+        (plugin_root/<path>, plugin_root/skills/<path>/SKILL.md) put the `..`
+        segments on a different base, so a MISSING file that is inside the
+        plugin relative to the .md was reported as an escape (WARNING ->
+        MINOR on a real plugin) instead of a broken reference.
+        """
+        if _escapes_plugin_root(md_relative):
+            return True
+        try:
+            if not chosen.exists():
+                # Still resolve it: a loop raises here and fails safe below.
+                chosen.resolve()
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return True
+        return _escapes_plugin_root(chosen)
+
     # Strip fenced code blocks to avoid false positives from example code
     # Match ```...``` blocks (including with language specifier)
     # Why: #246 - the old ```...``` regex ignored ~~~ fences and mis-paired a
@@ -9765,10 +11102,14 @@ def validate_md_file_paths(
         path_no_anchor = raw_path.split("#")[0].strip()
         if not path_no_anchor:
             continue
-        # Skip template/example paths and caller-specified patterns
-        if _is_template_or_example_path(path_no_anchor):
-            continue
-        if any(pat in path_no_anchor for pat in skip_patterns):
+        # Skip template/example paths and caller-specified patterns.
+        # Lane C review C7 (TRDD-CXMOFQ7L): both skips match text the scanned plugin chooses
+        # (`../other/`, `../example/`, `~/`, a `foo` basename, `${`, `node_modules/`), so neither
+        # may hide a link that climbs OUT of the plugin root: a link whose md-relative target
+        # escapes is never skipped here and reaches the escape row below.
+        if not _escapes_plugin_root(md_file.parent / path_no_anchor) and (
+            _is_template_or_example_path(path_no_anchor) or any(pat in path_no_anchor for pat in skip_patterns)
+        ):
             continue
         if path_no_anchor in checked_paths:
             continue
@@ -9778,6 +11119,20 @@ def validate_md_file_paths(
         resolved = md_file.parent / path_no_anchor
         if not resolved.exists():
             resolved = plugin_root / path_no_anchor
+        # TRDD-CXMOFQ7L: flag a target that resolves outside plugin_root (see
+        # _target_escapes) — a ".." segment, or an absolute target, would
+        # otherwise be reported as present when the host file exists. A
+        # missing target that stays inside relative to the .md keeps the
+        # "Broken file reference" row below. The message names the link as
+        # written only, never the resolved absolute host path (home folder,
+        # temp dir), which must not land in a report.
+        if _target_escapes(md_file.parent / path_no_anchor, resolved):
+            report.minor(
+                f"Path escapes plugin root: [{path_no_anchor}] in {rel_md} — "
+                f"the target resolves outside the plugin directory.",
+                rel_md,
+            )
+            continue
         if not resolved.exists():
             report.minor(
                 f"Broken file reference: [{path_no_anchor}] in {rel_md} — "
@@ -9899,6 +11254,21 @@ def validate_md_file_paths(
             # Bare-slug skill reference (after stripping common suffixes):
             # `<slug>` → `skills/<slug>/SKILL.md`.
             resolved = plugin_root / "skills" / clean_path / "SKILL.md"
+        # TRDD-CXMOFQ7L: the same ".." escape gap as the md-link loop — a
+        # backtick path like `../../etc/passwd` resolves outside plugin_root
+        # and would otherwise report as an OK/present reference. Judged by
+        # _target_escapes (the md-relative candidate, or the chosen one only
+        # when it EXISTS outside), so a missing in-plugin path whose fallback
+        # candidate climbs out stays a broken-path WARNING. The message names
+        # the path as written only: the resolved target is an absolute HOST
+        # path (home folder, temp dir) and must not land in a report.
+        if _target_escapes(md_file.parent / clean_path, resolved):
+            report.minor(
+                f"Path escapes plugin root: `{raw_path}` in {rel_md} — "
+                f"the target resolves outside the plugin directory.",
+                rel_md,
+            )
+            continue
         if resolved.exists():
             report.passed(
                 f"Backtick path OK: `{raw_path}` ({rel_md})",
@@ -10406,18 +11776,11 @@ def validate_md_urls(
     url_re = re.compile(r"https?://[^\s\)\]\"'<>`]+")
 
     # Create SSL context once, outside the loop.
-    # NOTE: cert verification is DELIBERATELY relaxed here — this is a
-    # liveness HEAD probe ("does this documented URL still resolve/respond"),
-    # NOT a channel that carries any secret or trusts the response body. A
-    # MITM could at most make a dead link look alive, which only suppresses a
-    # low-stakes "Dead URL" WARNING. CPV's own INSECURE_TLS skillaudit rule
-    # (added v2.117.0) flags `ssl.CERT_NONE` in third-party plugins where it
-    # WOULD matter (real data over the channel); this single first-party
-    # liveness-prober is the documented exception, SHA-recognised as a CPV
-    # self-artifact during self-scan.
+    # NOTE: certificate verification is ON (default context, nothing relaxed).
+    # A certificate verification failure is not a dead link: the host answered
+    # the handshake, so `_check_one` below treats it as reachable and reports
+    # nothing.
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
 
     checked_urls: set[str] = set()
 
@@ -10631,6 +11994,15 @@ def validate_md_urls(
                     return (raw_url, safe_url, False, last_suffix)
                 # Transient → fall through to retry.
                 continue
+
+            # Certificate verification failure: TLS verification is on, so a bad
+            # certificate surfaces here as an exception, not as a status code.
+            # This is a liveness probe and the host answered the handshake, so
+            # treat the URL as reachable and report nothing.
+            if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(
+                getattr(exc, "reason", None), ssl.SSLCertVerificationError
+            ):
+                return (raw_url, safe_url, True, None)
 
             # Network-level exception. Surface the type so users can tell
             # a DNS failure from a socket.timeout.

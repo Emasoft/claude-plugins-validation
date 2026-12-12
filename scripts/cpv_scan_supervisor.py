@@ -65,6 +65,11 @@ from typing import Any, Callable, Sequence
 
 from cpv_fork_safety import safe_mp_context
 from cpv_parallel_runner import ScanResult
+from cpv_validation_common import (
+    distrusted_git_roots,
+    restore_distrusted_git_roots,
+    safe_which,
+)
 
 __all__ = [
     "EVENT_FINISH",
@@ -108,6 +113,7 @@ def _worker_main(
     heartbeat: Any,
     results: Any,
     scan_func: Callable[[Any], list],
+    distrusted_roots: tuple[str, ...] = (),
 ) -> None:
     """Top-level worker loop (picklable for `spawn`). Pulls `(idx, path)` items,
     publishes a heartbeat before each scan, runs `scan_func` lock-free, then
@@ -115,6 +121,8 @@ def _worker_main(
     is stamped here so the parent can attribute the finish event to the
     worker that produced it (the heartbeat has already advanced by the time
     the parent collects the result). Exits on the `None` sentinel."""
+    # TRDD-AQDK6633: this spawned interpreter starts with an empty distrust set; take the parent's marks first.
+    restore_distrusted_git_roots(distrusted_roots)
     while True:
         try:
             item = task_q.get(timeout=0.5)
@@ -247,17 +255,16 @@ def default_notifier(message: str) -> None:
     """Best-effort desktop notification (issue #56.5). macOS → `osascript`,
     Linux → `notify-send`; on any platform also append to `~/.cpv/notify.fifo`
     if it exists. Never raises — notification is advisory."""
-    import shutil
     import subprocess
 
     try:
-        if sys.platform == "darwin" and shutil.which("osascript"):
+        if sys.platform == "darwin" and safe_which("osascript"):
             subprocess.run(
                 ["osascript", "-e", f'display notification {json.dumps(message)} with title "cpv scan"'],
                 check=False,
                 timeout=5,
             )
-        elif sys.platform.startswith("linux") and shutil.which("notify-send"):
+        elif sys.platform.startswith("linux") and safe_which("notify-send"):
             subprocess.run(["notify-send", "cpv scan", message], check=False, timeout=5)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -538,7 +545,7 @@ def supervised_scan(
         heartbeat[wid] = _IDLE
         proc = ctx.Process(
             target=_worker_main,
-            args=(wid, task_q, heartbeat, results, scan_func),
+            args=(wid, task_q, heartbeat, results, scan_func, distrusted_git_roots()),
             daemon=True,  # die with the parent — no leaked workers on parent crash
         )
         proc.start()

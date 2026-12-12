@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -57,7 +58,7 @@ def _no_real_tirith_install(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_resolver_prefers_path_when_tirith_present(monkeypatch: pytest.MonkeyPatch) -> None:
     """If tirith is already on PATH, no docker/nix probe is needed."""
     monkeypatch.setattr(
-        validate_security.shutil, "which", lambda name: "/usr/local/bin/tirith" if name == "tirith" else None
+        shutil, "which", lambda name: "/usr/local/bin/tirith" if name == "tirith" else None
     )
     runner = validate_security._resolve_tirith_runner()
     assert runner == (["tirith"], "local")
@@ -66,7 +67,7 @@ def test_resolver_prefers_path_when_tirith_present(monkeypatch: pytest.MonkeyPat
 def test_resolver_falls_back_to_docker(monkeypatch: pytest.MonkeyPatch) -> None:
     """Docker is the second-preference runner — no install, no host mutation."""
     available = {"docker": "/usr/local/bin/docker"}
-    monkeypatch.setattr(validate_security.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(shutil, "which", lambda name: available.get(name))
     runner = validate_security._resolve_tirith_runner()
     assert runner is not None
     prefix, mode = runner
@@ -78,7 +79,7 @@ def test_resolver_falls_back_to_docker(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_resolver_falls_back_to_nix(monkeypatch: pytest.MonkeyPatch) -> None:
     """Nix is preferred over auto-install when neither tirith nor docker is on PATH."""
     available = {"nix": "/run/current-system/sw/bin/nix"}
-    monkeypatch.setattr(validate_security.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(shutil, "which", lambda name: available.get(name))
     runner = validate_security._resolve_tirith_runner()
     assert runner is not None
     prefix, mode = runner
@@ -89,14 +90,14 @@ def test_resolver_falls_back_to_nix(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_resolver_returns_none_when_install_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
     """CPV_NO_TIRITH_INSTALL=1 disables the install fallback even when brew/npm/cargo are present."""
     available = {"brew": "/opt/homebrew/bin/brew"}  # would normally trigger install
-    monkeypatch.setattr(validate_security.shutil, "which", lambda name: available.get(name))
+    monkeypatch.setattr(shutil, "which", lambda name: available.get(name))
     monkeypatch.setenv("CPV_NO_TIRITH_INSTALL", "1")
     assert validate_security._resolve_tirith_runner() is None
 
 
 def test_resolver_returns_none_when_nothing_available(monkeypatch: pytest.MonkeyPatch) -> None:
     """No PATH hit, no docker, no nix, no installer probe — give up cleanly."""
-    monkeypatch.setattr(validate_security.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     monkeypatch.setenv("CPV_NO_TIRITH_INSTALL", "1")
     assert validate_security._resolve_tirith_runner() is None
 
@@ -462,17 +463,53 @@ def test_check_tirith_count_mismatch_without_truncation_flags_keeps_canary(
     assert _truncation_results(report) == []
 
 
-def test_check_tirith_priority_findings_go_through_the_gitignore_filter(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """priority_findings items hit the same post-parse gitignore filter as files[].findings[]: gitignored dropped, tracked kept."""
+# TRDD-AQDK6633: git flags that isolate the fixture from the machine git config (no signing, no hooks).
+_GIT_ISOLATED = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+]
+
+
+def _commit_only(root: Path, tracked: list[str]) -> None:
+    """A REAL repository with ONE commit holding exactly ``tracked``; every other file stays untracked."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *_GIT_ISOLATED, "add", "--", *tracked], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *_GIT_ISOLATED, "commit", "-q", "-m", "fixture"], check=True, capture_output=True
+    )
+
+
+def _tirith_gitignore_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, commit: bool) -> list[str]:
+    """Plugin with ignored/a.md (gitignored) and src/b.md; a fake tirith reports both. Returns the result messages."""
     plugin = tmp_path / "plugin"
     (plugin / "ignored").mkdir(parents=True)
     (plugin / "src").mkdir()
     (plugin / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    (plugin / "ignored" / "a.md").write_text("x\n", encoding="utf-8")
+    (plugin / "src" / "b.md").write_text("y\n", encoding="utf-8")
+    if commit:
+        _commit_only(plugin, [".gitignore", "src/b.md"])
     items = [
-        {"path": str(plugin / "ignored" / "a.md"), "rule_id": "rule_ignored", "severity": "HIGH", "title": "t", "description": "d"},
-        {"path": str(plugin / "src" / "b.md"), "rule_id": "rule_tracked", "severity": "HIGH", "title": "t", "description": "d"},
+        {
+            "path": str(plugin / "ignored" / "a.md"),
+            "rule_id": "rule_ignored",
+            "severity": "HIGH",
+            "title": "t",
+            "description": "d",
+        },
+        {
+            "path": str(plugin / "src" / "b.md"),
+            "rule_id": "rule_tracked",
+            "severity": "HIGH",
+            "title": "t",
+            "description": "d",
+        },
     ]
     data = {"schema_version": 5, "total_findings": 2, "priority_findings": items, "priority_findings_omitted": 0}
     bin_dir = tmp_path / "fake-bin"
@@ -481,26 +518,81 @@ def test_check_tirith_priority_findings_go_through_the_gitignore_filter(
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     report = ValidationReport()
     validate_security.check_tirith_scanner(plugin, report)
-    msgs = [r.message for r in report.results]
+    return [r.message for r in report.results]
+
+
+# TRDD-AQDK6633: rewritten from a no-git fixture; owner answers 2026-11-29 (no git, empty .git) now scan everything; committed repo keeps tracked-files scope.
+def test_check_tirith_priority_findings_go_through_the_gitignore_filter(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """priority_findings items hit the same post-parse gitignore filter as files[].findings[]: in a committed repo
+    gitignored untracked dropped, tracked kept."""
+    msgs = _tirith_gitignore_case(monkeypatch, tmp_path, commit=True)
     assert any("tirith rule_tracked" in m for m in msgs), msgs
     assert not any("tirith rule_ignored" in m for m in msgs), msgs
 
 
+def test_check_tirith_priority_findings_kept_without_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """TRDD-AQDK6633 owner answer 2026-11-29: with no git, a gitignored priority finding is kept."""
+    msgs = _tirith_gitignore_case(monkeypatch, tmp_path, commit=False)
+    assert any("tirith rule_tracked" in m for m in msgs), msgs
+    assert any("tirith rule_ignored" in m for m in msgs), msgs
+
+
+# TRDD-AQDK6633: rewritten from a no-git fixture; the name skip is kept on a committed repo (dir untracked, not ignored); its reversal where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
 def test_check_tirith_truncation_blocks_when_every_priority_finding_is_dev_scratch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Every priority finding under a dev-scratch path is filtered out, yet the truncation MAJOR still blocks --strict."""
+    """Committed repo: every priority finding under an untracked dev-scratch path is filtered out, yet the truncation MAJOR still blocks --strict."""
+    plugin = tmp_path / "plugin"
+    (plugin / "reports_dev").mkdir(parents=True)
+    (plugin / "README.md").write_text("# ok\n", encoding="utf-8")
+    (plugin / "reports_dev" / "x.md").write_text("x\n", encoding="utf-8")
+    _commit_only(plugin, ["README.md"])
     data = _schema5("large.json")
     data["priority_findings"] = [
-        {"path": "reports_dev/x.md", "rule_id": "rule_dev_scratch", "severity": "HIGH", "title": "t", "description": "d"}
+        {
+            "path": "reports_dev/x.md",
+            "rule_id": "rule_dev_scratch",
+            "severity": "HIGH",
+            "title": "t",
+            "description": "d",
+        }
     ]
-    report = _run_with_shim(monkeypatch, tmp_path, _compact(data), exit_code=1)
+    # Inline shim: _run_with_shim creates tmp_path/plugin itself and would collide with the committed repo.
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    _write_shim(bin_dir, "tirith", _compact(data), 1)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    report = ValidationReport()
+    validate_security.check_tirith_scanner(plugin, report)
     msgs = [r.message for r in report.results]
     assert not any("tirith rule_dev_scratch" in m for m in msgs), f"dev-scratch finding not filtered: {msgs!r}"
     trunc = _truncation_results(report)
     assert len(trunc) == 1 and trunc[0].level == "MAJOR", msgs
     assert report.exit_code_strict() == EXIT_MAJOR
     assert not any(r.level == "PASSED" and "tirith" in r.message for r in report.results)
+
+
+def test_check_tirith_dev_scratch_priority_finding_kept_without_git(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """TRDD-AQDK6633 (main-agent reading, re-askable): with no git a reports_dev/ finding is kept; the truncation MAJOR still blocks."""
+    data = _schema5("large.json")
+    data["priority_findings"] = [
+        {
+            "path": "reports_dev/x.md",
+            "rule_id": "rule_dev_scratch",
+            "severity": "HIGH",
+            "title": "t",
+            "description": "d",
+        }
+    ]
+    report = _run_with_shim(monkeypatch, tmp_path, _compact(data), exit_code=1)
+    msgs = [r.message for r in report.results]
+    assert any("tirith rule_dev_scratch" in m for m in msgs), f"no-git dev-scratch finding dropped: {msgs!r}"
+    trunc = _truncation_results(report)
+    assert len(trunc) == 1 and trunc[0].level == "MAJOR", msgs
 
 
 def test_check_tirith_both_shapes_count_each_finding_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -521,7 +613,7 @@ def test_check_tirith_both_shapes_count_each_finding_once(monkeypatch: pytest.Mo
 
 def test_check_tirith_unavailable_emits_one_warning(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """When no runner is reachable + install is disabled, one WARNING is added."""
-    monkeypatch.setattr(validate_security.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
     monkeypatch.setenv("CPV_NO_TIRITH_INSTALL", "1")
     plugin = tmp_path / "plugin"
     plugin.mkdir()
@@ -702,7 +794,7 @@ def test_no_real_install_attempted_under_the_autouse_fixture(monkeypatch: pytest
     """
     # Only the three installer probe binaries resolve; tirith/docker/nix don't.
     monkeypatch.setattr(
-        validate_security.shutil,
+        shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"brew", "npm", "cargo"} else None,
     )
@@ -729,7 +821,7 @@ def test_control_without_the_opt_out_the_same_setup_would_install(monkeypatch: p
     (i.e. it is not vacuously true regardless of the guard)."""
     monkeypatch.delenv("CPV_NO_TIRITH_INSTALL", raising=False)
     monkeypatch.setattr(
-        validate_security.shutil,
+        shutil,
         "which",
         lambda name: f"/usr/bin/{name}" if name in {"brew", "npm", "cargo"} else None,
     )

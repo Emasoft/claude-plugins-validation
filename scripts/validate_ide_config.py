@@ -52,6 +52,7 @@ from cpv_validation_common import (
     ValidationReport,
     check_remote_execution_guard,
     get_gitignore_filter,
+    git_proves_tree,
     is_binary_file,
     launcher_epilog,
     print_results_by_level,
@@ -321,7 +322,8 @@ def scan_plugin_for_ide_config_hygiene(plugin_root: Path) -> ValidationReport:
         )
         return report
 
-    gi = get_gitignore_filter(plugin_root)
+    # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+    gi = get_gitignore_filter(plugin_root, tracked_safe=git_proves_tree(plugin_root) is None)
     total_findings = 0
     files_scanned = 0
     files_skipped_gitignored = 0

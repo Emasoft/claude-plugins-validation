@@ -17,7 +17,7 @@ fi
 mkdir -p "$MAIN_ROOT/reports_dev/validate_cache"
 REPORT="$MAIN_ROOT/reports_dev/validate_cache/$(date +%Y%m%d_%H%M%S%z)-<slug>.md"
 
-CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec \
   python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" \
   cache "<plugin_or_project_path>" --report "$REPORT"
 ```
@@ -39,7 +39,7 @@ launcher with `find` — `${CLAUDE_PLUGIN_ROOT}` already resolves it.
 From a CPV development checkout (NOT the plugin cache):
 
 ```bash
-uv run --with pyyaml python scripts/validate_cache.py /path/to/plugin
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" cache /path/to/plugin
 ```
 
 `validate_cache.py` accepts `--verbose`/`-v`, `--json`, and `--report

@@ -278,18 +278,38 @@ def _git(root: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=str(root), check=True, capture_output=True)
 
 
+def _venv_tree(root: Path) -> None:
+    """A git repo with a tracked docs/venv/x.py and an untracked, gitignored .venv/ignored.py (staged, not committed)."""
+    _git(root, "init", "-q")
+    (root / "docs" / "venv").mkdir(parents=True)
+    (root / "docs" / "venv" / "x.py").write_text("x = 1\n", encoding="utf-8")
+    (root / ".venv").mkdir()
+    (root / ".venv" / "ignored.py").write_text("x = 1\n", encoding="utf-8")
+    (root / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    _git(root, "add", "docs/venv/x.py", ".gitignore")
+
+
 def test_tracked_file_under_a_venv_named_dir_is_linted_in_a_git_repo(tmp_path: Path) -> None:
     """In a git repo `git ls-files` is the authority: a TRACKED docs/venv/x.py must not escape."""
-    _git(tmp_path, "init", "-q")
-    (tmp_path / "docs" / "venv").mkdir(parents=True)
-    (tmp_path / "docs" / "venv" / "x.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv" / "ignored.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / ".gitignore").write_text(".venv/\n", encoding="utf-8")
-    _git(tmp_path, "add", "docs/venv/x.py", ".gitignore")
+    _venv_tree(tmp_path)
+    # TRDD-AQDK6633: git proves what ships only with a commit; a staged-only index proves nothing.
+    _git(
+        tmp_path,
+        "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+        "-c", "user.email=t@t.t", "-c", "user.name=t",
+        "commit", "-qm", "x",
+    )
     found = cpv_ci_preflight._python_file_paths(tmp_path)
     assert "docs/venv/x.py" in found
     assert ".venv/ignored.py" not in found  # untracked AND gitignored: not shipped
+
+
+def test_no_commit_repo_lints_the_gitignored_venv_file_too(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 twin: files staged but no commit, so git proves nothing and nothing is skipped as unshipped."""
+    _venv_tree(tmp_path)
+    found = cpv_ci_preflight._python_file_paths(tmp_path)
+    assert "docs/venv/x.py" in found
+    assert ".venv/ignored.py" in found  # unproven tree: the gitignored file may ship, so it is linted
 
 
 def test_missing_canon_bandit_config_is_reported_as_drift(tmp_path: Path) -> None:

@@ -237,7 +237,7 @@ Prior editions of this document INCORRECTLY claimed hooks used milliseconds — 
 **Root cause**: An event name in the `"hooks"` object is not recognized by Claude Code.
 **Fix**:
 1. Check the event name for typos (names are case-sensitive)
-2. Valid event names are (all 31 — 30 official + Setup legacy WARNING-only; this list is the documentation mirror of `VALID_HOOK_EVENTS` in `scripts/cpv_validation_common.py`, the single source of truth):
+2. Valid event names are (all 31 — 30 official + Setup legacy WARNING-only; this list is the documentation mirror of `VALID_HOOK_EVENTS` in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py`, the single source of truth):
    - `PreToolUse`
    - `PostToolUse`
    - `PostToolUseFailure`
@@ -761,7 +761,7 @@ Prior editions of this document INCORRECTLY claimed hooks used milliseconds — 
 2. Check the file extension and path are correct
 3. If using `${CLAUDE_PLUGIN_ROOT}`, pass `--plugin-root` when validating:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook hooks.json --plugin-root /path/to/plugin
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook hooks.json --plugin-root /path/to/plugin
    ```
 4. Ensure the script has been committed and is part of the plugin/project
 
@@ -1168,7 +1168,7 @@ The validator warns when a value looks accidentally milliseconds-scaled (> 10000
 1. Verify the script file exists: `ls -la path/to/script.sh`
 2. If using environment variables, pass `--plugin-root` during validation:
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook hooks.json --plugin-root ./my-plugin
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook hooks.json --plugin-root ./my-plugin
    ```
 3. Ensure the script is included in your plugin or project
 4. Check for typos in the filename and extension

@@ -37,11 +37,12 @@ staging tree and handles cross-fs fallbacks) and `cpv_install_scanners.py`
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
+
+from cpv_validation_common import safe_which
 
 __all__ = [
     "DedupResult",
@@ -97,7 +98,7 @@ class DedupResult:
 
 def is_fclones_available() -> bool:
     """True iff the ``fclones`` binary is on PATH for the current process."""
-    return shutil.which("fclones") is not None
+    return safe_which("fclones") is not None
 
 
 # ── fclones invocation ─────────────────────────────────────────────
@@ -464,6 +465,13 @@ def _cli_main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":  # pragma: no cover
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     import sys
 
     sys.exit(_cli_main(sys.argv[1:]))

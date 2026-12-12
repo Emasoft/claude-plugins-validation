@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -126,9 +127,10 @@ class TestPreInstallScanParseHardening:
         )
 
     def _invoke(self, fake_stdout: str, fake_stderr: str = "") -> tuple[int, dict[str, Any]]:
+        # Issue #276: the validator starts through _run_in_own_process_group, so that is the seam.
         with mock.patch.object(
-            cpv_pre_install_scan.subprocess,
-            "run",
+            cpv_pre_install_scan,
+            "_run_in_own_process_group",
             return_value=self._fake_completed(fake_stdout, fake_stderr),
         ):
             return cpv_pre_install_scan._run_validate_plugin(Path("/tmp/fake-plugin"))
@@ -173,6 +175,96 @@ class TestPreInstallScanParseHardening:
         exit_code, summary = self._invoke(polluted)
         assert exit_code == 2
         assert "unparseable JSON" in summary["error"]
+
+    def test_capability_renderer_shows_inventory_and_warning_on_exit_zero(self, capsys):
+        raw = json.dumps(
+            {
+                "counts": {"critical": 0, "major": 0, "warning": 1, "info": 1},
+                "results": [
+                    {"level": "INFO", "message": "[MOD-CAP-INVENTORY] reads config", "file": "plugin.json", "line": 2},
+                    {
+                        "level": "WARNING",
+                        "message": "[MOD-CAP-NETWORK] sends requests",
+                        "file": "hooks/main.js",
+                        "line": 8,
+                    },
+                ],
+            }
+        )
+        exit_code, summary = self._invoke(raw)
+        original_summary = deepcopy(summary)
+
+        cpv_pre_install_scan._print_report("plugin", "plugin", summary)
+        lines = capsys.readouterr().out.splitlines()
+
+        assert exit_code == 0
+        assert summary == original_summary
+        assert "  VERDICT:          NO BLOCKING FINDINGS" in lines
+        assert "  Mod capabilities:" in lines
+        assert "    [INFO] [MOD-CAP-INVENTORY] reads config — plugin.json:2" in lines
+        assert "    [WARNING] [MOD-CAP-NETWORK] sends requests — hooks/main.js:8" in lines
+        assert "  Review the capabilities before installing." in lines
+
+    def test_capability_renderer_sanitizes_block_and_top_five_location(self, capsys):
+        carriage_return = chr(13)
+        zero_width_space = chr(0x200B)
+        raw_file = f"hooks/bad{carriage_return}{zero_width_space}.js"
+        raw_line = f"7{carriage_return}{zero_width_space}"
+        raw_message = f"[MOD-CAP-EXEC] risky{carriage_return}{zero_width_space} message"
+        escaped_control = chr(92) + "r" + chr(92) + "u200b"
+        expected_location = f"hooks/bad{escaped_control}.js:7{escaped_control}"
+        expected_message = f"[MAJOR] [MOD-CAP-EXEC] risky{escaped_control} message"
+        top_five_row = f"    [MAJOR] [major validate_plugin] {expected_location}"
+        raw = json.dumps(
+            {
+                "counts": {"critical": 0, "major": 1},
+                "results": [
+                    {
+                        "level": "MAJOR",
+                        "message": raw_message,
+                        "file": raw_file,
+                        "line": raw_line,
+                    }
+                ],
+            }
+        )
+        exit_code, summary = self._invoke(raw)
+        original_summary = deepcopy(summary)
+        label = f"plugin{carriage_return}{zero_width_space}"
+        cpv_pre_install_scan._print_report(label, "plugin", summary)
+        output = capsys.readouterr().out
+        lines = output.split("\n")
+
+        assert exit_code == 1
+        assert summary == original_summary
+        assert f"  Pre-install scan: plugin{escaped_control}" in lines
+        assert "  Mod capabilities:" in lines
+        assert f"    {expected_message} — {expected_location}" in lines
+        assert lines.count(top_five_row) == 1
+        assert all(not line or line.isprintable() for line in lines)
+        assert lines.count("  VERDICT:          BLOCKED") == 1
+        assert "  DO NOT INSTALL — review the findings above first." in lines
+
+    def test_capability_renderer_ignores_tag_inside_ordinary_prose(self, capsys):
+        raw = json.dumps(
+            {
+                "counts": {"critical": 0, "major": 0, "info": 1},
+                "results": [
+                    {
+                        "level": "INFO",
+                        "message": "This text mentions [MOD-CAP-INVENTORY] but has no leading tag.",
+                        "file": "plugin.json",
+                    }
+                ],
+            }
+        )
+        exit_code, summary = self._invoke(raw)
+        cpv_pre_install_scan._print_report("plugin", "plugin", summary)
+        output = capsys.readouterr().out
+
+        assert exit_code == 0
+        assert "  Mod capabilities:\n    No mod capabilities reported.\n" in output
+        assert "[MOD-CAP-INVENTORY]" not in output
 
 
 class TestExtractJsonObjectHelper:

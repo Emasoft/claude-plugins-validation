@@ -582,8 +582,10 @@ CANON_FETCH_TIMEOUT_S = 6
 # subtree each round. Size it to the gate's own work plus 30 min of slack, and
 # drop the attempt budget to 3: enough to absorb a real transfer hiccup AFTER a
 # green gate, which is the only failure a retry can still fix at that point.
-_CPV_TIMEOUT_SEC = 600.0
-_TEST_SUITE_TIMEOUT_SEC = 1800.0
+# Budgets raised 2026-12-12 (TRDD-JXAW21GA): measured Gate 2 suite 1666.76s and standalone validation 656s
+# on a loaded host sat at or over the old 1800s / 600s limits. Patience only: the gates still run in full.
+_CPV_TIMEOUT_SEC = 1800.0
+_TEST_SUITE_TIMEOUT_SEC = 3600.0
 # The suite is budgeted TWICE: the branch-aware pre-push hook runs the full test
 # suite at G4 and again at G4b (the fork-parity probe re-runs it under a forced
 # `fork` start method), both inside the push's own clock. Budgeting one suite run

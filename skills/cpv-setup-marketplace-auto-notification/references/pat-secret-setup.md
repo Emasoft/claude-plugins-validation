@@ -14,7 +14,7 @@
 ## Checklist
 
 - [ ] Create a PAT with `repo` scope (classic) or fine-grained equivalent
-- [ ] Store via `scripts/set_marketplace_pat.py` (never pipe to `gh secret set`)
+- [ ] Store via `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py` (never pipe to `gh secret set`)
 - [ ] Verify secret is set with `gh secret list` (value never printed)
 - [ ] Add rotation reminder to calendar before expiry
 - [ ] Document the rotation procedure for renewal
@@ -48,7 +48,7 @@ for "debugging" — use `printf '%s\n' "${#MARKETPLACE_PAT}"` instead.
 
 ### Step 2: If the token IS set — push it to both repos non-interactively
 
-**Preferred: use the dedicated helper script.** `scripts/set_marketplace_pat.py`
+**Preferred: use the dedicated helper script.** `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py`
 feeds the PAT to `gh secret set NAME --repo OWNER/REPO` on **stdin** (no `--body`
 flag) — the most secure form, because the value never appears on the process
 command line where `ps -ef` or `/proc/<pid>/cmdline` could leak it, and `gh`
@@ -59,12 +59,12 @@ newlines from copy-paste), and runs verification automatically.
 
 ```bash
 # One call, both repos, atomic — this is the canonical form
-uv run python scripts/set_marketplace_pat.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" \
   "<PLUGIN_OWNER>/<PLUGIN_REPO>" \
   "<MARKETPLACE_OWNER>/<MARKETPLACE_REPO>"
 
 # Verification without exposing the value
-uv run python scripts/set_marketplace_pat.py --verify-only \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" --verify-only \
   "<PLUGIN_OWNER>/<PLUGIN_REPO>" \
   "<MARKETPLACE_OWNER>/<MARKETPLACE_REPO>"
 ```

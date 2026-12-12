@@ -727,7 +727,7 @@ Timeout is in **seconds**. A value over 1000 is almost certainly a mistake (woul
 ### Validation Command
 
 ```bash
-uv run python scripts/validate_hook.py /path/to/hooks.json
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" hook /path/to/hooks.json
 ```
 
 ---

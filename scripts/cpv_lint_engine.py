@@ -62,6 +62,7 @@ from cpv_scanner_cache import (
 from cpv_validation_common import (
     ValidationReport,
     ValidationResult,
+    git_proves_tree,
     normalize_level,
     resolve_tool_command,
 )
@@ -860,7 +861,8 @@ def detect_languages(
     each nested .git/ as a separate root and ignore the parent .gitignore.
     """
     if gi is None:
-        gi = GitignoreFilter(plugin_root)
+        # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
+        gi = GitignoreFilter(plugin_root, tracked_safe=git_proves_tree(plugin_root) is None)
 
     languages: dict[str, list[Path]] = {}
 
@@ -1228,6 +1230,7 @@ def lint_javascript(
                 ts_files,
                 report,
                 timeout=_LINTER_TIMEOUT_DEFAULT,
+                extra_args=("--format=json",),
                 own_repo=own_repo,
             )
             if not ran:
@@ -1235,9 +1238,7 @@ def lint_javascript(
             if result is not None and result.returncode == 0:
                 report.passed(f"oxlint passed for {len(ts_files)} TS file(s)")
             elif result is not None and result.returncode is not None:
-                for line in (result.stdout or "").splitlines()[:20]:
-                    if line.strip():
-                        report.minor(f"oxlint: {line.strip()}")
+                ok = _parse_oxlint_json(repo_root, result, report) and ok
         else:
             msg = f"TypeScript not linted: oxlint is not on PATH ({len(ts_files)} file(s)) - CPV ships no TypeScript parser (TRDD-Y633WUHQ R5)"
             if strict_missing_tools:
@@ -1296,6 +1297,435 @@ def _parse_eslint_json(repo_root: Path, result: subprocess.CompletedProcess[str]
             else:
                 report.minor(f"{label}: {text}", rel, line)
     return ok
+
+
+# Issue #322: oxlint `eslint(no-control-regex)` flags every regex that matches a control character, including
+# the deliberate checks a plugin uses to reject or strip control, zero-width or bidi characters. The default stays
+# MINOR (owner order: never soften a finding; make the detector precise). A diagnostic becomes INFO only when BOTH
+# hold for every labelled span:
+#   1. the span is explicit escape text (`\x1f`, `\u001f`, `\u{1F}`, `\cA`, `\0`, or the doubled backslash of a
+#      RegExp string), never an invisible raw control byte, AND
+#   2. the regex is verifiably a deliberate control-character check (see _regex_use_is_deliberate): it is the
+#      pattern of a `.replace()`/`.replaceAll()` whose replacement is a safe string literal (empty, or printable
+#      with no "$" backreference and no control escape; a function or variable never counts), or of a positive
+#      `.test()`/`.exec()`/`.match()`/`.search()` that is the WHOLE condition of an `if` whose body rejects
+#      (throw/return/continue/break/reject/process.exit; a negation, comparison or `&&`/`||` never counts); or every use of its
+#      binding is one of those deliberate uses. Proof is by USE only: no binding-name or function-name route
+#      (a name is chosen by the plugin and proves nothing). The context scans run on a copy with string and
+#      comment contents blanked (_mask_js).
+# A control-character regex anywhere else (a delimiter in `.split()`, a bare `.test()` whose result is only
+# stored, a binding with one unrelated use) stays MINOR, and so does anything that cannot be checked (no label,
+# a span outside the file, an unreadable file, a path outside the plugin root, a regex the scanner cannot bound).
+# Byte offsets: oxlint reports UTF-8 byte offsets (measured on oxlint 1.51.0 with a two-byte character before
+# the span); the source is read as latin-1, one character per byte, so offsets index it directly and every
+# ASCII syntax character keeps its meaning.
+_OXLINT_CONTROL_REGEX_CODE = "eslint(no-control-regex)"
+_CONTROL_ESCAPE_SPAN_RE = re.compile(
+    rb"(?:\\{1,2}(?:x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|u\{[0-9A-Fa-f]{1,6}\}|c[A-Za-z]|0))+"
+)
+
+
+def _oxlint_control_regex_is_deliberate(
+    repo_root: Path, rel: str | None, labels: object, cache: dict[str, tuple[bytes, str, str] | None]
+) -> bool:
+    """True only when every labelled span is escape text inside a verifiably deliberate check (issue #322)."""
+    if not rel or not isinstance(labels, list) or not labels:
+        return False
+    if rel not in cache:
+        entry: tuple[bytes, str, str] | None = None
+        try:
+            root = repo_root.resolve()
+            target = (root / rel).resolve()
+            if target.is_relative_to(root) and target.is_file():
+                raw = target.read_bytes()
+                text = raw.decode("latin-1")
+                entry = (raw, text, _mask_js(text))
+        except (OSError, ValueError):
+            entry = None
+        cache[rel] = entry
+    entry = cache[rel]
+    if entry is None:
+        return False
+    data, text, masked = entry
+    for lab in labels:
+        span = lab.get("span") if isinstance(lab, dict) else None
+        if not isinstance(span, dict):
+            return False
+        offset, length = span.get("offset"), span.get("length")
+        if not isinstance(offset, int) or not isinstance(length, int) or isinstance(offset, bool) or isinstance(length, bool):
+            return False
+        if offset < 0 or length <= 0 or offset + length > len(data):
+            return False
+        if _CONTROL_ESCAPE_SPAN_RE.fullmatch(data[offset : offset + length]) is None:
+            return False
+        bounds = _regex_expr_bounds(text, offset, offset + length, masked)
+        if bounds is None or not _regex_use_is_deliberate(text, masked, *bounds):
+            return False
+    return True
+
+
+_JS_IDENT = r"[A-Za-z_$][\w$]*"
+_REJECTING_BODY_RE = re.compile(r"\b(?:throw|return|continue|break)\b|\breject\s*\(|\bprocess\.exit\s*\(")
+# Characters after which a "/" starts a regex literal, not a division. ">" covers the arrow `=>`: after any
+# binary operator or arrow a "/" begins an operand, so it cannot be a division in valid JS/TS.
+_REGEX_PRECEDER = frozenset("(,=:[!&|?{};+>")
+
+
+def _js_escaped(text: str, i: int) -> bool:
+    """True when text[i] is preceded by an odd number of backslashes."""
+    n = 0
+    while i - n - 1 >= 0 and text[i - n - 1] == "\\":
+        n += 1
+    return n % 2 == 1
+
+
+# `Foo<T> / 2`: a ">" that closes a generic type argument list ends an operand, so a "/" after it is a division,
+# never a regex start. Recognised as an identifier, "<", type-like text and ">" ending at ``j`` on the same line;
+# an arrow (`=>`) is not a generic close. Over-matching (for example `n<3 && a > /x/`) only refuses to bound a
+# regex, which keeps the MINOR.
+_GENERIC_CLOSE_RE = re.compile(r"[A-Za-z_$][\w$]*\s*<[\w$\s.,\[\]|&<>]*>$")
+
+
+def _gt_closes_generic(src: str, j: int) -> bool:
+    """True when src[j] is a ">" that closes a generic type argument list (see _GENERIC_CLOSE_RE)."""
+    if j < 0 or j >= len(src) or src[j] != ">" or (j > 0 and src[j - 1] == "="):
+        return False
+    line_start = src.rfind("\n", 0, j) + 1
+    return _GENERIC_CLOSE_RE.search(src[line_start : j + 1]) is not None
+
+
+def _mask_js(text: str) -> str:
+    """``text`` with the CONTENTS of strings, template literals and comments replaced by spaces (same length).
+
+    WHY: the context scans below count parentheses and braces and look for `if`/`return`; a "(" or a "return"
+    inside a string or comment must not steer them toward INFO. Regex literals are skipped unmasked (their
+    content holds no statement) so a quote inside one does not open a string. Newlines are kept.
+    """
+    out = list(text)
+    n, i = len(text), 0
+    prev, prev_idx = "", -1
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+            continue
+        if c == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = j
+            continue
+        if c in "\"\x27`":
+            j = i + 1
+            while j < n and text[j] != c and not (c != "`" and text[j] == "\n"):
+                j += 2 if text[j] == "\\" else 1
+            for k in range(i + 1, min(j, n)):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = j + 1
+            prev, prev_idx = c, j
+            continue
+        if c == "/" and (prev == "" or (prev in _REGEX_PRECEDER and not _gt_closes_generic(text, prev_idx))):
+            j, in_class = i + 1, False
+            while j < n and text[j] != "\n":
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "[":
+                    in_class = True
+                elif text[j] == "]":
+                    in_class = False
+                elif text[j] == "/" and not in_class:
+                    break
+                j += 1
+            i = j + 1
+            prev, prev_idx = "/", j
+            continue
+        if not c.isspace():
+            prev, prev_idx = c, i
+        i += 1
+    return "".join(out)
+
+
+def _regex_expr_bounds(text: str, start: int, end: int, masked: str | None = None) -> tuple[int, int] | None:
+    """(start, end) of the regex EXPRESSION holding text[start:end]: a `/.../flags` literal or a `RegExp(...)` call.
+
+    None when it cannot be bounded on the span line (the caller then keeps the MINOR).
+    """
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end
+    # Literal form: the nearest unescaped "/" before the span that a regex may start after.
+    i = start - 1
+    while i >= line_start and not (text[i] == "/" and not _js_escaped(text, i)):
+        i -= 1
+    if i >= line_start:
+        # The character before the "/" is read from the masked copy when given, so a comment between an
+        # operator and the regex (`log(/* note */ /\x1f/)`) is whitespace there.
+        ctx = masked if masked is not None and len(masked) == len(text) else text
+        j = i - 1
+        while j >= line_start and ctx[j] in " \t":
+            j -= 1
+        prev_ok = j < line_start or (ctx[j] in _REGEX_PRECEDER and not _gt_closes_generic(ctx, j)) or re.search(
+            r"\b(?:return|typeof|case)$", ctx[line_start : j + 1]
+        )
+        if prev_ok:
+            k, in_class = i + 1, False
+            while k < line_end:
+                c = text[k]
+                if c == "\\":
+                    k += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    break
+                k += 1
+            if k < line_end and k >= end:
+                k += 1
+                while k < line_end and text[k].isalpha():
+                    k += 1
+                return i, k
+    # String form: RegExp("...") / new RegExp(`...`).
+    q = start - 1
+    while q >= line_start and not (text[q] in "\"\x27`" and not _js_escaped(text, q)):
+        q -= 1
+    if q < line_start:
+        return None
+    head = re.search(r"(?:\bnew\s+)?\bRegExp\s*\(\s*$", text[line_start:q])
+    if head is None:
+        return None
+    k, quote = q + 1, text[q]
+    while k < line_end and not (text[k] == quote and not _js_escaped(text, k)):
+        k += 1
+    if k >= line_end or k < end:
+        return None
+    close = text.find(")", k + 1, line_end)
+    if close < 0:
+        return None
+    return line_start + head.start(), close + 1
+
+
+def _matching_close(masked: str, open_idx: int, limit: int = 2000) -> int | None:
+    """Index just past the ")" matching masked[open_idx] == "(", or None within ``limit`` characters."""
+    k, depth = open_idx + 1, 1
+    while k < len(masked) and depth and k - open_idx < limit:
+        if masked[k] == "(":
+            depth += 1
+        elif masked[k] == ")":
+            depth -= 1
+        k += 1
+    return k if not depth else None
+
+
+def _in_rejecting_if(masked: str, call_start: int, call_end: int) -> bool:
+    """True when masked[call_start:call_end] is the WHOLE condition of an `if (...)` whose body rejects.
+
+    Red-team #322 (section 4): the condition must be exactly the positive call. A negation (`!/re/.test(s)`), a
+    comparison (`=== false`), `&&`/`||` or any other operand around the call makes this False, so a check that
+    rejects CLEAN input (or proves nothing) never earns INFO. Runs on the MASKED text, so parentheses, braces and
+    keywords inside strings and comments are invisible.
+    """
+    p = call_start - 1
+    while p >= 0 and masked[p] in " \t\r\n":
+        p -= 1
+    if p < 0 or masked[p] != "(" or not re.search(r"\bif\s*$", masked[max(0, p - 10) : p]):
+        return False
+    q = call_end
+    while q < len(masked) and masked[q] in " \t\r\n":
+        q += 1
+    if q >= len(masked) or masked[q] != ")" or _matching_close(masked, p) != q + 1:
+        return False
+    rest = masked[q + 1 : q + 2001].lstrip()
+    if rest.startswith("{"):
+        m, depth = 1, 1
+        while m < len(rest) and depth:
+            if rest[m] == "{":
+                depth += 1
+            elif rest[m] == "}":
+                depth -= 1
+            m += 1
+        body = rest[:m] if not depth else ""
+    else:
+        stop = [i for i in (rest.find(";"), rest.find("\n")) if i >= 0]
+        body = rest[: min(stop)] if stop else rest
+    return _REJECTING_BODY_RE.search(body) is not None
+
+
+# A replacement literal that cannot re-insert a control character: no "$" (backreferences `$&`, `$1`, `$<n>` and
+# template `${`), no raw control or DEL character, and the only escapes `\uXXXX` / `\xHH` of a printable code point.
+_SAFE_REPLACEMENT_ESCAPE_RE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2}))")
+
+
+def _replacement_literal_is_safe(body: str) -> bool:
+    if "$" in body:
+        return False
+    rest = _SAFE_REPLACEMENT_ESCAPE_RE.sub(
+        lambda m: "" if 0x20 <= int(m.group(1) or m.group(2), 16) and not 0x7F <= int(m.group(1) or m.group(2), 16) <= 0x9F else "\\BAD",
+        body,
+    )
+    if "\\" in rest:
+        return False
+    return not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in rest)
+
+
+def _strips_with_safe_replacement(text: str, masked: str, e: int) -> bool:
+    """True when the replace argument right after the pattern (ending at ``e``) is a safe string literal, then ")".
+
+    Red-team #322 (section 4): `.replace(/ctl/g, m => m)` keeps or injects the characters, so a function, a variable
+    or a literal with a backreference never counts as stripping. The empty literal is the common case.
+    """
+    m = re.match(r"\s*,\s*", masked[e : e + 50])
+    if m is None:
+        return False
+    q = e + m.end()
+    if q >= len(text) or text[q] not in "\"\x27`":
+        return False
+    quote, k = text[q], q + 1
+    while k < len(text) and text[k] != quote and text[k] != "\n":
+        k += 2 if text[k] == "\\" else 1
+    if k >= len(text) or text[k] != quote:
+        return False
+    if not _replacement_literal_is_safe(text[q + 1 : k]):
+        return False
+    return re.match(r"\s*\)", masked[k + 1 : k + 50]) is not None
+
+
+def _deliberate_use_at(text: str, masked: str, s: int, e: int) -> bool:
+    """True when the expression at [s:e] is a stripping replace (safe literal replacement) or a rejecting test/match."""
+    before = masked[max(0, s - 200) : s]
+    after = masked[e : e + 200]
+    if re.search(r"\.replace(?:All)?\s*\(\s*$", before):
+        # Review #322: a replace whose result is discarded (`s.replace(re, "");` as a whole statement) strips
+        # nothing, because strings are immutable. The receiver must be a plain identifier chain (optionally with
+        # empty calls such as `.trim()`) and the call must not start a statement; anything else keeps the MINOR.
+        recv = re.search(
+            rf"({_JS_IDENT}(?:\s*\.\s*{_JS_IDENT}(?:\s*\(\s*\))?)*)\s*\.\s*replace(?:All)?\s*\(\s*$", before
+        )
+        if recv is None:
+            return False
+        p = max(0, s - 200) + recv.start(1) - 1
+        while p >= 0 and masked[p] in " \t\r\n":
+            p -= 1
+        if p < 0 or masked[p] in ";{}":
+            return False
+        return _strips_with_safe_replacement(text, masked, e)
+    call = re.match(r"\s*\.\s*(?:test|exec)\s*\(", after)
+    if call:
+        close = _matching_close(masked, e + call.end() - 1)
+        return close is not None and _in_rejecting_if(masked, s, close)
+    recv = re.search(rf"({_JS_IDENT}(?:\s*\.\s*{_JS_IDENT})*)\s*\.\s*(?:match|search)\s*\(\s*$", before)
+    if recv:
+        tail = re.match(r"\s*\)", after)
+        return tail is not None and _in_rejecting_if(masked, max(0, s - 200) + recv.start(1), e + tail.end())
+    return False
+
+
+def _regex_use_is_deliberate(text: str, masked: str, s: int, e: int) -> bool:
+    """True when the regex expression text[s:e] is verifiably a deliberate control-character check (issue #322).
+
+    Use-based proof only: a stripping replace, a rejecting test/match, or every use of its binding being one.
+    No name-based route (orchestrator decision: a binding or function name is chosen by the plugin and proves
+    nothing) and no enclosing-function scan.
+    """
+    if _deliberate_use_at(text, masked, s, e):
+        return True
+    before = masked[max(0, s - 200) : s]
+    bound = re.search(rf"({_JS_IDENT})\s*(?::\s*RegExp\s*)?(?<![=!<>])[=:]\s*$", before)
+    if bound and bound.group(1) not in {"const", "let", "var", "return", "case", "default"}:
+        name = bound.group(1)
+        def_pos = max(0, s - 200) + bound.start(1)
+        # Raw text on purpose: an occurrence inside a string or comment must ALSO qualify, which it cannot, so
+        # doubt keeps the MINOR.
+        uses = [
+            m
+            for m in re.finditer(rf"(?<![\w$.])({re.escape(name)})(?![\w$])", text)
+            if m.start() != def_pos  # only the defining occurrence is skipped; every other use must qualify
+        ]
+        if uses and all(_deliberate_use_at(text, masked, m.start(), m.end()) for m in uses):
+            return True
+    return False
+
+
+def _parse_oxlint_json(repo_root: Path, result: subprocess.CompletedProcess[str] | lint_sandbox.ToolResult, report: ValidationReport) -> bool:
+    """Turn oxlint --format=json output into ONE row per diagnostic; False on a MAJOR (a broken run).
+
+    Issue #317: the old path turned every printed line of the pretty output into a MINOR row and kept only the
+    first 20 lines, so 3 findings became 17 rows (code frames, help, summary) and findings past line 20 were
+    silently dropped. Each diagnostic is now one MINOR row (the severity the old rows had) with its file and line,
+    with no cap. oxlint only reaches here on a non-zero exit, so output that is not the documented
+    ``{"diagnostics": [...]}`` object, or that holds no diagnostic at all, is a MAJOR: a failed run must never read
+    as a pass.
+    """
+    stdout = (result.stdout or "").strip()
+    if not stdout:
+        err = (result.stderr or "").strip()
+        report.major(
+            f"oxlint exited non-zero (rc={result.returncode}) with no JSON output - "
+            f"likely a config/runtime error: {err[:200] or 'see logs'}"
+        )
+        return False
+    # run_tool splits a long file list into argv batches and joins each batch's stdout, so the text can hold
+    # SEVERAL JSON documents back to back. Decode them all; every one must be a {"diagnostics": [...]} object.
+    decoder = json.JSONDecoder()
+    diagnostics: list[object] = []
+    pos = 0
+    while pos < len(stdout):
+        try:
+            data, end = decoder.raw_decode(stdout, pos)
+        except json.JSONDecodeError:
+            report.major(f"oxlint: output unparseable (rc={result.returncode}, expected --format=json) - see logs")
+            return False
+        batch_diags = data.get("diagnostics") if isinstance(data, dict) else None
+        if not isinstance(batch_diags, list):
+            report.major(f"oxlint: output unparseable (rc={result.returncode}, no diagnostics list) - see logs")
+            return False
+        diagnostics.extend(batch_diags)
+        pos = end
+        while pos < len(stdout) and stdout[pos].isspace():
+            pos += 1
+    rows = 0
+    control_cache: dict[str, tuple[bytes, str, str] | None] = {}
+    for diag in diagnostics:
+        if not isinstance(diag, dict):
+            continue
+        filename = str(diag.get("filename") or "")
+        # The cwd of the spawn is the mirror root, so a relative filename is already plugin-relative; an absolute
+        # one was rewritten to the target path by the sandbox map_back and is made relative here.
+        rel = _relpath(repo_root, filename) if filename and Path(filename).is_absolute() else (filename or None)
+        line = None
+        labels = diag.get("labels")
+        if isinstance(labels, list) and labels and isinstance(labels[0], dict):
+            span = labels[0].get("span")
+            if isinstance(span, dict) and isinstance(span.get("line"), int) and span["line"] > 0:
+                line = span["line"]
+        code = str(diag.get("code") or "")
+        text = str(diag.get("message") or "Unknown issue")
+        label = f"oxlint {code}" if code else "oxlint"
+        if code == _OXLINT_CONTROL_REGEX_CODE and _oxlint_control_regex_is_deliberate(repo_root, rel, labels, control_cache):
+            # Issue #322: escape-spelled AND verifiably a deliberate control-character check (see the note on
+            # _CONTROL_ESCAPE_SPAN_RE). Every other no-control-regex hit stays MINOR. Still one row, still counted.
+            report.info(
+                f"{label}: {text} - deliberate control-character check (escape-spelled, used to reject or strip)",
+                rel,
+                line,
+            )
+        else:
+            report.minor(f"{label}: {text}", rel, line)
+        rows += 1
+    if rows == 0:
+        report.major(f"oxlint exited non-zero (rc={result.returncode}) but reported no diagnostic - see logs")
+        return False
+    return True
 
 
 def lint_shell(

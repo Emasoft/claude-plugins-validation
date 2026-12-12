@@ -21,7 +21,7 @@ Security Checks Implemented:
 13. Hook Abuse Detection (PreToolUse denying all, PostToolUse sending externally)
 14. MCP Server Abuse Detection (non-localhost servers flagged as warning)
 15. Sandbox Escape Detection (--no-verify, git config modification, hook bypass)
-16. cc-audit External Scanner (100+ rules via npx, optional)
+16. cc-audit External Scanner (100+ rules via the installed cc-audit binary — never npx, optional)
 17. Tirith External Scanner (terminal-security rules: homograph URLs, ANSI/bidi/zero-width
     injection, pipe-to-shell, hidden Unicode, config poisoning — runs scan-only, no hooks)
 """
@@ -35,7 +35,6 @@ import json
 import os
 import posixpath
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -111,11 +110,15 @@ from cpv_validation_common import (
     USER_PATH_PATTERNS,
     ValidationReport,
     _classify_security_buckets,
+    _git_run,
     _print_security_gate_banners,
     build_fence_state,
     detect_multilayer_encoded_payload,
     disposition,
     effective_severity,
+    executed_mod_file_scope,
+    executed_mod_files,
+    executed_mod_scan_extras,
     find_obfuscated_exec,
     find_stemmed_injection_signal,
     find_tag_block_chars,
@@ -124,9 +127,11 @@ from cpv_validation_common import (
     has_mixed_script,
     has_negation_guard_nearby,
     has_trust_boundary_context,
+    in_executed_mod_file_scope,
     is_binary_file,
     is_compromised_package,
     is_doc_path,
+    is_executed_mod_file,
     is_in_fenced_code_block,
     is_pth_with_exec,
     is_sample_file,
@@ -135,6 +140,7 @@ from cpv_validation_common import (
     is_test_path,
     is_typosquat,
     print_report_summary,
+    safe_which,
     save_report_and_print_summary,
 )
 
@@ -340,29 +346,20 @@ def _git_tracked_relpaths(root: Path) -> frozenset[str]:
     if cached is not None:
         return cached
     tracked: frozenset[str] = frozenset()
-    try:
-        proc = subprocess.run(
-            # WHY -c core.fsmonitor=false: the target .git/config may point fsmonitor at a hook, and git would
-            # run it (TRDD-Y633WUHQ G1: git against the target must never execute target code). Same guard as
-            # cpv_validation_common._git_run.
-            ["git", "-c", "core.fsmonitor=false", "ls-files", "-z"],
-            cwd=key,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        if proc.returncode == 0:
-            tracked = frozenset(p for p in (proc.stdout or "").split("\0") if p)
-    except (OSError, subprocess.SubprocessError):
-        tracked = frozenset()
+    # WHY _git_run (TRDD-HD4ANIV5, TRDD-Y633WUHQ G1): the target .git/config may point fsmonitor at a hook,
+    # and git would run it; git against the target must never execute target code. `_git_run` is the one
+    # hardened route (inherited GIT_* dropped, fsmonitor and pager off); never call git here any other way.
+    proc = _git_run(key, "ls-files", "-z", timeout=30)
+    if proc is not None and proc.returncode == 0:
+        tracked = frozenset(p for p in proc.stdout.decode("utf-8", "surrogateescape").split("\0") if p)
     _GIT_TRACKED_CACHE[key] = tracked
     return tracked
 
 
 def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
-    """Return True iff an external scanner's finding path is excluded by the
-    plugin's own ``.gitignore`` (issue #67).
+    """Return True iff an external scanner's finding path is provably NOT shipped
+    (issue #67): git proves the tree, the path is untracked, and it either matches
+    the plugin's own ``.gitignore`` or sits under a vendored folder name.
 
     External scanners (trufflehog / cc-audit / tirith / semgrep / Cisco) run as
     subprocesses over the WHOLE plugin tree and cannot use CPV's
@@ -388,9 +385,11 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     ``validate_plugin.check_tracked_gitignored_files`` (which independently fails
     any plugin that tracks a gitignored file) as the only line of defence.
 
-    The tracked lookup FAILS OPEN toward today's behaviour: outside a git repo,
-    or on any git error, the tracked set is empty and the pattern verdict stands
-    unchanged — so a non-git tree keeps the issue-#67 noise suppression.
+    Outside a git repository, in a repository with no commit or no tracked file,
+    or under a .git that arrived inside an unpacked pre-install archive (a
+    distrusted root), git cannot prove a path untracked, so the finding is KEPT
+    whatever ``.gitignore`` or a vendored folder name says (owner answers on
+    TRDD-AQDK6633, 2026-11-29). The same holds when the git state cannot be read.
 
     ``file_ref`` may be absolute (cc-audit / tirith / Cisco hand them back) or
     plugin-root-relative; it is normalised against ``gi.root`` (the resolved
@@ -402,9 +401,27 @@ def _external_finding_is_gitignored(file_ref: str, gi: Any) -> bool:
     rel = _normalize_to_relpath(str(file_ref), gi.root)
     if rel is None:
         return False
-    if rel in _git_tracked_relpaths(gi.root):
+    # TRDD-AQDK6633 WHY (scan evasion): a finding may be dropped only when git PROVES the path is untracked
+    # (a real repository: commit + tracked file). With no git, a repo with no commit or nothing tracked, the
+    # present tree is the artifact, so the finding is kept even if .gitignore matches the path.
+    from cpv_validation_common import (  # noqa: PLC0415
+        VENDORED_DIR_NAMES,
+        git_proves_tree,
+    )
+
+    try:
+        proven = git_proves_tree(gi.root)
+    except Exception:  # noqa: BLE001 - an unreadable git state proves nothing: keep the finding
+        return False
+    if proven is None:
+        return False
+    if rel in proven[0] or rel in proven[1] or rel in _git_tracked_relpaths(gi.root):
         # Tracked ⇒ ships ⇒ never suppressed, whatever .gitignore says.
         return False
+    # WHY: an UNTRACKED path under a vendored name (node_modules/, vendor/, .git ...) is not shipped either;
+    # the tracked case returned above, so the name skip never hides a tracked payload.
+    if any(part in VENDORED_DIR_NAMES for part in PurePath(rel).parts):
+        return True
     try:
         return bool(gi.is_ignored(gi.root / rel))
     except Exception:  # noqa: BLE001 — the gitignore filter must never crash a scan
@@ -580,20 +597,22 @@ EVAL_PATTERNS = [
         "execvp-style replacement is genuinely needed, validate the command "
         "name against an allowlist first",
     ),
-    # Python-specific. The leading `(?<![.\w])` lookbehind prevents matching
+    # Python-specific. The leading `(?<![.\w$])` lookbehind prevents matching
     # method calls like `regex.exec(content)` (a JavaScript regex method —
     # NOT the dangerous Python `exec()`) and identifier-suffixed names like
     # `headerRe.exec(`. Only the bare top-level `eval(`/`exec(` builtin call
-    # is the RCE risk; method dispatch via `obj.exec()` is unrelated.
+    # is the RCE risk; method dispatch via `obj.exec()` is unrelated. `$` is a
+    # JS identifier character, so `document.$eval(` / `$$eval(` / `$exec(` are
+    # different identifiers, not the builtins (lane-534 node_modules scan).
     (
-        re.compile(r"(?<![.\w])eval\s*\("),
+        re.compile(r"(?<![.\w$])eval\s*\("),
         "[RC-122] Python `eval(…)` — evaluates an arbitrary Python expression; "
         "trivial RCE if any operand crosses an attacker boundary. Fix: use "
         "`ast.literal_eval` for data-only parsing, or write an explicit parser "
         "for the format you actually need",
     ),
     (
-        re.compile(r"(?<![.\w])exec\s*\("),
+        re.compile(r"(?<![.\w$])exec\s*\("),
         "[RC-123] Python `exec(…)` — runs an arbitrary statement block; "
         "trivial RCE if any operand crosses an attacker boundary. Fix: refactor "
         "to call a real function. Common-OK: a documentation file explaining "
@@ -608,8 +627,13 @@ EVAL_PATTERNS = [
         "Fix: same as RC-123",
     ),
     # JavaScript-specific
+    # RC-125 skips a `Function(` directly preceded by word-bounded `new ` (one
+    # whitespace char): that is the RC-126 shape, and matching it here reported
+    # every `new Function(` line twice (lane-534 node_modules scan; counts in
+    # reports/lane-534-nm1/). The `\b` keeps `renew Function(` firing RC-125.
+    # `new  Function(` (2+ spaces) still double-counts: the safe direction.
     (
-        re.compile(r"\bFunction\s*\("),
+        re.compile(r"(?<!\bnew\s)\bFunction\s*\("),
         "[RC-125] JavaScript `Function(…)` constructor — eval-equivalent in "
         "JS; the string body is parsed as code. Fix: never construct Function "
         "from user input. Common-OK: ESLint rule documentation matching this "
@@ -628,7 +652,10 @@ EVAL_PATTERNS = [
 PATH_TRAVERSAL_PATTERNS = [
     # Directory traversal
     (
-        re.compile(r"\.\./"),
+        # Skip only the ellipsis `.../` (a single dot before `../`, as in
+        # `~/.claude/projects/.../x`, `github.com/.../issues/42`). Still fires on
+        # `....//`, `..././` (bypass payloads), `$d../`, `-C../`, `\n../`.
+        re.compile(r"(?:(?<![^.]\.)(?<!^\.)|(?=\.\./\./))\.\./"),
         "[RC-110] Directory traversal sequence `../` — appears in a path that "
         "may be passed to file operations; if any segment is attacker-influenced "
         "the result can read or write outside the intended directory tree. "
@@ -649,9 +676,17 @@ PATH_TRAVERSAL_PATTERNS = [
     # under the other; both are routinely used by legitimate plugin
     # scripts. Writes to system-log directories under "var" are caught by
     # the more targeted RC-87 / RC-90 hardening rules.
+    # The dot alternation rejects a `/` that follows a RELATIVE dot prefix
+    # (`./lib/`, `../lib/`, `../../lib/`): package.json `"main": "./lib/x.js"`
+    # and source-map `"sources":["../lib/x.ts"]` are relative paths, not system
+    # roots (lane-534 node_modules scan; counts in reports/lane-534-nm1/).
+    # It still fires when the dot segment follows a root or named slash
+    # (`/./etc/`, `/../etc/`, `/tmp/../etc/`), which resolve (or may resolve)
+    # to the system root, so `.` is NOT simply added to the class below.
     (
         re.compile(
-            r"(?<!\$\{CLAUDE_PLUGIN_ROOT\})(?<!\$\{CLAUDE_PLUGIN_DATA\})(?<!\$\{CLAUDE_PROJECT_DIR\})(?<![\w$\{])/(?:usr|etc|opt|bin|sbin|lib|root)/"
+            r"(?<!\$\{CLAUDE_PLUGIN_ROOT\})(?<!\$\{CLAUDE_PLUGIN_DATA\})(?<!\$\{CLAUDE_PROJECT_DIR\})(?<![\w$\{])"
+            r"(?:(?<!\.)|(?<=(?<!\.)/\.)|(?<=(?<!\.)/\.\.))/(?:usr|etc|opt|bin|sbin|lib|root)/"
         ),
         "[RC-112] Absolute Unix system path (`/usr|/etc|/opt|/bin|/sbin|/lib|/root`) "
         "— hardcoding a host-specific system path makes the plugin non-portable "
@@ -1320,7 +1355,8 @@ def _file_role_from_path(rel_path: str) -> str:
     rest of CPV uses for severity demotion.
     """
     rel = rel_path.replace("\\", "/").lower()
-    if "/tests/fixtures/" in rel or rel.startswith("tests/fixtures/"):
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a fixture or a test, whatever its path.
+    if not in_executed_mod_file_scope() and ("/tests/fixtures/" in rel or rel.startswith("tests/fixtures/")):
         return "fixture"
     if is_test_path(rel_path):
         return "test"
@@ -2295,6 +2331,23 @@ def is_js_ts_file(file_path: str, content: str | None = None) -> bool:
     return False
 
 
+# lane-534 node_modules scan — `.d.ts` declaration shapes of `eval(` / `exec(`.
+# A declaration names the identifier after `function` (`declare function eval(`,
+# `function exec(` opening a multi-line overload) or carries a typed first parameter
+# / an empty list with a return type (`exec(string: string): T;`, `eval(): T`). A call
+# such as `eval(payload)` or `eval(a ? b : c)` matches neither shape.
+_DTS_DECL_FUNCTION_KEYWORD_RE = re.compile(r"\bfunction\s+$")
+_DTS_DECL_TYPED_PARAMS_RE = re.compile(r"\s*(?:(?:\.\.\.)?[A-Za-z_$][\w$]*\??\s*:|\)\s*:)")
+
+
+def _dts_eval_exec_is_declaration(line: str, match_start: int, match_end: int) -> bool:
+    """True when the `eval(`/`exec(` match at [match_start, match_end) on a `.d.ts`
+    line is a type declaration, not a call. `match_end` is just past the `(`."""
+    if _DTS_DECL_FUNCTION_KEYWORD_RE.search(line, 0, match_start):
+        return True
+    return _DTS_DECL_TYPED_PARAMS_RE.match(line, match_end) is not None
+
+
 def is_shell_like_file(file_path: str, content: str | None = None) -> bool:
     """Recognize files where shell syntax (command substitution, pipes) is expected.
 
@@ -2509,7 +2562,7 @@ _JS_REGEX_LITERAL_RE = re.compile(r"/[^/\n]+/[gimsuy]+")  # JS regex literal w/ 
 # discriminator regardless of raw-string shape (FN-unsafe to suppress).
 # Includes the always-shell sinks (run their arg through /bin/sh) plus
 # the generic exec/eval/spawn family. A bare raw-string prefix on one of
-# these lines (e.g. `os.system(r"curl … | sh")`) is real shell-exec, not
+# these lines (e.g. an `os.system` call on `r"curl … | sh"`) is real shell-exec, not
 # a regex body — the old `r"`/`r'` hint silenced exactly this class.
 _EXEC_SINK_MARKERS = (
     # Python always-shell sinks (no shell= kwarg; arg → /bin/sh -c).
@@ -3010,6 +3063,9 @@ def _is_test_file_path(rel_path: str) -> bool:
     """
     if not rel_path:
         return False
+    # TRDD-BGE9FZBS (S5): while an executed mod file is scanned, nothing classes it as a test.
+    if in_executed_mod_file_scope():
+        return False
     p = rel_path.replace("\\", "/")
     return bool(_TEST_PATH_RE.search(p))
 
@@ -3119,8 +3175,7 @@ def _is_bash_boolean_chain(line: str, match_start: int) -> bool:
     Detection: the `$VAR` match is followed (after at most one
     whitespace token) by `&&`, `||`, `;`, `then`, end-of-line, or
     `$VAR` (start of next chain link). The line's overall shape is a
-    boolean chain (contains `&&`, `||`, starts with `if `, or matches
-    `^$VAR(?:\\s+&&\\s+\\$VAR)+`).
+    boolean chain (starts with `if `/`while `/`elif `, or contains `&&`, `||` or `; then`).
 
     A real attacker pattern `$USER_INPUT --do-stuff` has ARGUMENTS
     after `$USER_INPUT` — not an `&&`/`||`/`;`/`then` token.
@@ -3227,7 +3282,10 @@ _SHELL_PATTERN_HINTS_RE = re.compile(
     # is NOT in the flag set because it disables regex; same for plain
     # `grep <pattern> <file>` which uses BRE but doesn't carry the
     # explicit regex-flag signal we want to anchor on.
-    r"(?:^|[\s|;&\$\(])(?:e?grep)\s+(?:-[A-Za-z]*[EePG][A-Za-z]*\s+)+"
+    # The flag run is `-` + a letters-only token holding an E/e/P/G: a lookahead plus
+    # `[A-Za-z]+`, NOT `[A-Za-z]*[EePG][A-Za-z]*`, whose two adjacent open-ended
+    # classes backtracked quadratically on a long `-EEEE...` token (5.9 s at 20k chars).
+    r"(?:^|[\s|;&\$\(])(?:e?grep)\s+(?:-(?=[A-Za-z]*[EePG])[A-Za-z]+\s+)+"
     # Bare `egrep` is regex by definition.
     r"|(?:^|[\s|;&\$\(])egrep\s+['\"]"
     # `grep <flags> '<quoted-pattern-with-regex-metachar>'` — when the
@@ -3394,8 +3452,16 @@ def _rc93_is_markdown_table_row(line: str) -> bool:
     inner = inner.strip("\"'`").strip()
     if inner.startswith("|") and inner.endswith("|") and inner.count("|") >= 2:
         return True
-    if re.match(r"^\s*\|\s*[-:]+\s*(?:\|\s*[-:]+\s*)+\|?\s*$", line):
-        return True
+    # Markdown separator row (`| --- | :-: |`): >= 2 cells made only of `-`/`:`,
+    # split on `|` — the former one-regex form backtracked quadratically on a long
+    # whitespace tail (about 1 s at 20k spaces, measured).
+    sep_cells = line.strip()
+    if sep_cells.startswith("|"):
+        cells = sep_cells[1:].split("|")
+        if cells[-1] == "":  # optional trailing pipe
+            cells.pop()
+        if len(cells) >= 2 and all(c.strip() and not c.strip().strip("-:") for c in cells):
+            return True
     return False
 
 
@@ -4186,7 +4252,8 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
     # Determine if file is a test file - test files often have mock/example content
     # Handle both absolute (/tests/) and relative (tests/) paths, plus conftest.py
     file_normalized = file_lower.replace("\\", "/")
-    is_test_file = (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    is_test_file = not in_executed_mod_file_scope() and (
         "test_" in file_lower
         or "_test.py" in file_lower
         or "/tests/" in file_normalized
@@ -4253,7 +4320,7 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
     # legitimately quote shell snippets (e.g., `BACKUP="/tmp/foo.$(basename
     # "$X")"`) inside ```bash blocks — those are documentation, not live
     # code paths. Only injection text OUTSIDE fences carries real risk.
-    fence_state = build_fence_state(content) if is_markdown else None
+    fence_state = build_fence_state(content, file_path) if is_markdown else None
 
     for line_num, line in enumerate(lines, start=1):
         # Skip comment-only lines in shell scripts
@@ -4436,7 +4503,7 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     # (`is_python_file and ('"' in stripped or "'" in stripped)`)
                     # skipped the ENTIRE pipe-to-shell check for any Python
                     # line that merely CONTAINED a quote anywhere — so a bare
-                    # `… | bash` on a line like `os.system("ok") ; foo URL | bash`
+                    # `… | bash` on a line like an `os.system` call on "ok" followed by `; foo URL | bash`
                     # (where the `| bash` is NOT inside any string) was silently
                     # suppressed. The span-precise helper below correctly only
                     # suppresses when the match itself lies inside a quoted span,
@@ -4512,6 +4579,22 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     # FN-safe — a real RCE lives in `.py/.js/.sh`, untouched.
                     if is_json_data_file and _match_inside_quoted_span(
                         line, eval_match.start(), eval_match.end()
+                    ):
+                        continue
+                    # lane-534 node_modules scan — in a `.d.ts` file,
+                    # `declare function eval(x: string): any;`, `function exec(`
+                    # (a multi-line overload) and method signatures such as
+                    # `exec(string: string): RegExpExecArray | null;` declare a type
+                    # and never run. Only the declaration shape is skipped (see
+                    # `_dts_eval_exec_is_declaration`); a call such as
+                    # `eval(payload)` or `exec(payload)` in a `.d.ts` still fires.
+                    # RC-123 is NOT skipped for JS/TS in general: a JS
+                    # `child_process` `exec(userInput)` call raises no other finding
+                    # in this scanner, so that scope call is left to the owner.
+                    if (
+                        ("RC-122" in msg or "RC-123" in msg)
+                        and file_lower.endswith((".d.ts", ".d.mts", ".d.cts"))
+                        and _dts_eval_exec_is_declaration(line, eval_match.start(), eval_match.end())
                     ):
                         continue
                     # In Python files, skip shell-style eval/exec patterns (e.g. "exec " without parens)
@@ -4673,7 +4756,8 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
 
     # Skip path checks for test files - they contain example data
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "test_" in file_lower
         or "_test.py" in file_lower
         or "/tests/" in file_normalized
@@ -4781,7 +4865,7 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
             is_in_fenced_code_block,
         )
 
-        fence_state = build_fence_state(content)
+        fence_state = build_fence_state(content, file_path)
         for i in range(len(lines)):
             if is_in_fenced_code_block(i, fence_state):
                 md_fence_lines.add(i + 1)  # convert to 1-based
@@ -5064,12 +5148,24 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
                 #      OR the file is a JSON document, and
                 #   2. the matched line carries a quote (`'`, `"`, `` ` ``)
                 #      indicating a string-literal context, and
-                #   3. the byte after the colon-backslash is in the
+                #   3. the byte after EVERY `X:\` on the line is in the
                 #      escape-only character class.
                 #
                 # Real Windows-path findings (`C:\Users\…`, `D:\Program
-                # Files\…`) keep firing because the next byte is alpha or
-                # backslash — not in the escape-only class.
+                # Files\…`) keep firing because the next byte is alpha —
+                # not in the escape-only class. In shell-like files a
+                # backslash after `X:\` is a path too (see below).
+                #
+                # TRDD-K414V8AZ: the skip used to test only the FIRST `X:\`
+                # of the line (`re.search`), so an escape-shaped hit hid a
+                # later real drive path on the same line:
+                #     printf "plan:\n"; type C:\Windows\win.ini   (.sh)
+                # was cleared — an evasion. Now every `X:\` occurrence on the
+                # line must be escape-shaped for the line to clear; one
+                # path-shaped occurrence keeps the finding. A `X:\` at end of
+                # line has no next byte and is never escape-shaped (it fired
+                # before too). Side effect: a C-family/JSON line that carries
+                # an escape AND a real drive path now fires as well.
                 #
                 # Also covers JSON (`.json`) — JSON strings are a strict
                 # subset of C/C++/JS escape syntax, so the same predicate
@@ -5086,15 +5182,21 @@ def scan_for_path_traversal(content: str, file_path: str, report: ValidationRepo
                 )
                 _line_has_quote = "`" in stripped or "'" in stripped or '"' in stripped
                 if "Windows" in msg and _is_cstyle_escape_lang and _line_has_quote:
-                    m = re.search(r"([A-Za-z]):\\(.)", line)
                     # `nrtbfv0` are escape-only — no Windows folder name
                     # starts with these letters at the segment boundary
-                    # without surrounding alphas (the regex group catches
-                    # the FIRST char). `\\` is double-backslash (escape for
-                    # one literal backslash). `'`, `"`, `` ` `` close the
+                    # without surrounding alphas. `'`, `"`, `` ` `` close the
                     # string literal — the colon-backslash is escaping a
-                    # quote, not introducing a path.
-                    if m and m.group(2) in "nrtbfv0\\'\"`":
+                    # quote, not introducing a path. `\\` (double backslash,
+                    # the escape for one literal backslash) counts as an
+                    # escape only in C-family/JSON files: TRDD-K414V8AZ, in a
+                    # shell script a quoted `"C:\\project\\src"` is a Windows
+                    # path (it fires in SKILL.md) and was wrongly cleared.
+                    _escape_only = "nrtbfv0'\"`" if is_shell_script else "nrtbfv0\\'\"`"
+                    # Drive-letter occurrences only (not `pattern`): the
+                    # RC-111 `..\` message also contains "Windows" and has
+                    # always been tested against the drive-letter shape here.
+                    _next_bytes = [line[h.end() : h.end() + 1] for h in re.finditer(r"[A-Za-z]:\\", line)]
+                    if _next_bytes and all(c and c in _escape_only for c in _next_bytes):
                         continue
                 if is_js_ts and is_js_ts_string_line:
                     if "Absolute Unix" in msg:
@@ -5374,7 +5476,8 @@ def scan_for_user_paths(content: str, file_path: str, report: ValidationReport) 
 
     # Skip test files
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "test_" in file_lower
         or "_test.py" in file_lower
         or "/tests/" in file_normalized
@@ -5478,7 +5581,8 @@ def scan_for_prompt_injection(content: str, file_path: str, report: ValidationRe
     if is_validator_script(file_path):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -5493,7 +5597,7 @@ def scan_for_prompt_injection(content: str, file_path: str, report: ValidationRe
     # that: if the matched span is INSIDE inline backticks or a fence,
     # the author has already followed the recommendation.
     is_md = file_lower.endswith((".md", ".mdx", ".markdown"))
-    fence_state = build_fence_state(content) if is_md else None
+    fence_state = build_fence_state(content, file_path) if is_md else None
 
     def _is_in_inline_backticks(line: str, m_start: int, m_end: int) -> bool:
         """True if [m_start, m_end) lies between an unmatched-then-matched
@@ -5597,7 +5701,8 @@ def scan_for_data_exfiltration(content: str, file_path: str, report: ValidationR
     ):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -5877,7 +5982,8 @@ def scan_for_supply_chain(content: str, file_path: str, report: ValidationReport
     ):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -6098,7 +6204,8 @@ def scan_for_sandbox_escape(content: str, file_path: str, report: ValidationRepo
     ):
         return 0
     file_normalized = file_lower.replace("\\", "/")
-    if (
+    # TRDD-BGE9FZBS (S5): an executed mod file is never a test, whatever its path.
+    if not in_executed_mod_file_scope() and (
         "/tests/" in file_normalized
         or file_normalized.startswith("tests/")
         or re.search(r"\.(?:test|spec)\.[mc]?[jt]sx?$", file_normalized)
@@ -6422,7 +6529,8 @@ def check_permission_escalation(plugin_path: Path, report: ValidationReport) -> 
 def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
     """Check for presence of dangerous files in the plugin. Returns count found."""
     issues_found = 0
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6438,7 +6546,8 @@ def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
 def check_script_permissions(plugin_path: Path, report: ValidationReport) -> int:
     """Check script files for proper permissions. Returns count of issues found."""
     issues_found = 0
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6650,15 +6759,19 @@ def _scan_one_file_collect(file_path: Path, plugin_path: Path) -> tuple[list[Any
     # CRITICAL: Injection detection runs FIRST, before any allowlisting.
     # Order matches the legacy serial loop so findings are emitted in the
     # same per-file order — important for tests that assert finding order.
-    stats["injection_issues"] += scan_for_injection(content, rel_path, local_report)
-    stats["path_traversal_issues"] += scan_for_path_traversal(content, rel_path, local_report)
-    stats["secret_issues"] += scan_for_secrets(content, rel_path, local_report)
-    stats["user_path_issues"] += scan_for_user_paths(content, rel_path, local_report)
-    stats["prompt_injection_issues"] += scan_for_prompt_injection(content, rel_path, local_report)
-    stats["exfiltration_issues"] += scan_for_data_exfiltration(content, rel_path, local_report)
-    stats["supply_chain_issues"] += scan_for_supply_chain(content, rel_path, local_report)
-    stats["credential_harvest_issues"] += scan_for_credential_harvest(content, rel_path, local_report)
-    stats["sandbox_escape_issues"] += scan_for_sandbox_escape(content, rel_path, local_report)
+    # TRDD-BGE9FZBS (S5): an executed mod file (hooks module, its import closure, its Client
+    # modules) is scanned with every test-path skip and demotion off; Claude Code runs it whatever
+    # its name. The scope covers this one file and is restored after it.
+    with executed_mod_file_scope(is_executed_mod_file(plugin_path, file_path)):
+        stats["injection_issues"] += scan_for_injection(content, rel_path, local_report)
+        stats["path_traversal_issues"] += scan_for_path_traversal(content, rel_path, local_report)
+        stats["secret_issues"] += scan_for_secrets(content, rel_path, local_report)
+        stats["user_path_issues"] += scan_for_user_paths(content, rel_path, local_report)
+        stats["prompt_injection_issues"] += scan_for_prompt_injection(content, rel_path, local_report)
+        stats["exfiltration_issues"] += scan_for_data_exfiltration(content, rel_path, local_report)
+        stats["supply_chain_issues"] += scan_for_supply_chain(content, rel_path, local_report)
+        stats["credential_harvest_issues"] += scan_for_credential_harvest(content, rel_path, local_report)
+        stats["sandbox_escape_issues"] += scan_for_sandbox_escape(content, rel_path, local_report)
 
     return (local_report.results, stats)
 
@@ -6733,12 +6846,37 @@ def _collect_files_for_scan(plugin_path: Path) -> list[Path]:
     oversize) are applied here because the per-file worker re-applies
     them. Centralising the walk lets us pre-count the file set for the
     parallel-vs-serial threshold decision.
+
+    TRDD-PXP6Y8V3 (S4) / TRDD-VZNART7G (S4b): the gitignore walk skips dot folders and
+    gitignore-matched paths, but Claude Code runs a hooks module wherever its hooks.json names it
+    (./.mod/index.ts, a force-added dist/index.js). The executed mod files are added after the walk
+    (``executed_mod_scan_extras``: every one, except an untracked gitignored one in a real repository).
     """
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     files: list[Path] = []
     for root, _dirs, filenames in gi.walk(plugin_path):
         for filename in filenames:
             files.append(Path(root) / filename)
+    return _add_executed_mod_files(plugin_path, files)
+
+
+def _add_executed_mod_files(plugin_path: Path, files: list[Path]) -> list[Path]:
+    """Append the executed mod files the walk pruned (compared by resolved path, never twice)."""
+    seen: set[Path] = set()
+    for f in files:
+        try:
+            seen.add(f.resolve())
+        except (OSError, RuntimeError):
+            continue
+    for extra in executed_mod_scan_extras(plugin_path):
+        try:
+            resolved = extra.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            files.append(extra)
     return files
 
 
@@ -6862,6 +7000,17 @@ def scan_all_files(
         on_event = stderr_progress_printer()
 
     files = _collect_files_for_scan(plugin_path)
+    # TRDD-PXP6Y8V3: a bound hit in the executed-mod-file walk is stated, never silent (files past
+    # it are scanned only if the ordinary walk reaches them).
+    executed = executed_mod_files(plugin_path)
+    for note in executed.notes:
+        report.info(f"executed mod files: {note}; files past this point get no executed-file treatment")
+    # TRDD-0XYAXADY D4: an import, require or Client module path that is not a string literal cannot be
+    # followed; the file it loads is scanned only if the ordinary walk reaches it, so the gap is stated.
+    for item in executed.unfollowed:
+        report.info(
+            f"executed mod files: {item}; the file it loads cannot be followed and gets no executed-file treatment"
+        )
     if not files:
         return stats
 
@@ -7101,7 +7250,8 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
     """
     stats = {"files_scanned": 0, "files_skipped": 0, "secret_issues": 0}
 
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     # Deduplicate — glob patterns can overlap with literal filenames
     # (e.g. ".idea/*.xml" matches ".idea/workspace.xml").
     seen: set[Path] = set()
@@ -7157,34 +7307,34 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
 
 
 def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
-    """Run cc-audit external scanner if available (optional, non-blocking).
+    """Run the installed cc-audit external scanner if available (optional, non-blocking).
 
-    v2.48 — prefer the persistent ``cc-audit`` binary on PATH (installed via
-    ``npm install -g @cc-audit/cc-audit`` by ``cpv-doctor --install-scanners``)
-    so we skip the ~5-15s ``npx --yes`` resolve cost on every scan. Fall back
-    to ``npx --yes @cc-audit/cc-audit`` when no persistent binary is present.
+    Only the persistent ``cc-audit`` binary on PATH is used (installed via
+    ``npm install -g @cc-audit/cc-audit`` by ``cpv-doctor --install-scanners``).
+    Without it the scan is reported as not found (a visible WARNING), never run
+    some other way.
 
     Output is saved to a temp JSON file to avoid context bloat, then parsed.
-    Returns the number of issues found. Returns 0 if neither path is available.
+    Returns the number of issues found. Returns 0 if cc-audit is not installed.
     """
-    # Resolve the launch prefix: persistent binary (faster) > npx (slower).
-    persistent = shutil.which("cc-audit")
+    # lane-534: no `npx --yes @cc-audit/cc-audit` fallback. cc-audit must run with cwd = the plugin root
+    # (issue #67: it finds nothing when given an absolute target), and npx run from a folder resolves the
+    # package from that folder's node_modules first and reads its .npmrc, so a plugin shipping
+    # node_modules/@cc-audit/cc-audit had its own program run by the scan. A launch from a cwd outside the
+    # plugin would lose the relative target, so the fallback is removed, not moved.
+    persistent = safe_which("cc-audit")
     # TRDD-N4GLZXZ6 (#270): the segment filters below route through the judge,
     # the same predicate PathJudge.exempt/is_fp_corpus give the other scanner
     # chains, so a later change to that ladder cannot miss this chain.
     judge = make_path_judge(plugin_path)
-    npx_path = shutil.which("npx")
-    if persistent:
-        launcher: list[str] = ["cc-audit"]
-    elif npx_path:
-        launcher = ["npx", "--yes", "@cc-audit/cc-audit"]
-    else:
+    if not persistent:
         report.warning(
             "cc-audit: not found — 100+ additional security rules skipped. "
             "Run `cpv-doctor --install-scanners` (preferred) or "
             "`npm install -g @cc-audit/cc-audit`."
         )
         return 0
+    launcher: list[str] = ["cc-audit"]
 
     issues_found = 0
     # Write output to temp file — never floods context
@@ -7195,8 +7345,8 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     # `finally` (which references both) can never hit a NameError. The
     # `init` subprocess that may CREATE the temp/config files lives INSIDE
     # the try — if it raises (e.g. a transient OSError; FileNotFoundError
-    # can't occur, `shutil.which`/npx-launch already resolved the
-    # launcher), the `finally` still unlinks the temp file. (audit w4)
+    # can't occur, `safe_which` already resolved the cc-audit binary), the
+    # `finally` still unlinks the temp file. (audit w4)
     config_file = plugin_path / ".cc-audit.yaml"
     created_config = False
 
@@ -7216,6 +7366,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     try:
         # Auto-generate .cc-audit.yaml if not present (cc-audit requires it)
         if not config_file.exists():
+            # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is the fixed `launcher` ("cc-audit" or "npx --yes @cc-audit/cc-audit"), args are literals ["init", "."], plugin_path only reaches cwd=
             subprocess.run(
                 launcher + ["init", "."],
                 cwd=cc_cwd,
@@ -7225,6 +7376,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             )
             created_config = config_file.exists()
 
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is the fixed `launcher` ("cc-audit" or "npx --yes @cc-audit/cc-audit"), plugin_path only reaches cwd=
         result = subprocess.run(
             launcher
             + [
@@ -7432,7 +7584,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
             # fired on is a detector body, not real-world payload. Same logic
             # as our internal gitleaks/trufflehog/credential-harvest skip.
             # FN-safe (RT1/G4): the predicate hard-refuses to suppress a line
-            # that ALSO carries an execution sink (`os.system(r"…")`,
+            # that ALSO carries an execution sink (an `os.system` call on `r"…"`,
             # `subprocess.run(r"…", shell=True)`, `eval`, bare `compile()`,
             # `child_process.exec`), so a raw-string prefix can no longer
             # silence an attacker-controllable shell/code-exec line.
@@ -7459,7 +7611,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     except subprocess.TimeoutExpired:
         report.warning("cc-audit timed out after 120s — scan aborted")
     except FileNotFoundError:
-        report.warning("cc-audit: npx command failed — external audit skipped")
+        report.warning("cc-audit: the installed cc-audit could not be started — external audit skipped")
     finally:
         # Clean up temp file and auto-generated config
         try:
@@ -7530,16 +7682,16 @@ def _resolve_tirith_runner() -> tuple[list[str], str] | None:
     tirith subcommand and arguments to ``prefix_args``. Returns ``None`` when
     no path is reachable (caller emits a single advisory WARNING and skips).
     """
-    if shutil.which("tirith"):
+    if safe_which("tirith"):
         return (["tirith"], "local")
 
-    if shutil.which("docker"):
+    if safe_which("docker"):
         # The plugin path is mounted read-only inside the container at /scan.
         # The mount path is appended by the caller because it depends on the
         # specific plugin_path being scanned.
         return (["docker", "run", "--rm", "-i", TIRITH_IMAGE], "docker")
 
-    if shutil.which("nix"):
+    if safe_which("nix"):
         return (["nix", "run", "github:sheeki03/tirith", "--"], "nix")
 
     # No remote path — fall through to install attempt.
@@ -7547,15 +7699,17 @@ def _resolve_tirith_runner() -> tuple[list[str], str] | None:
         return None
 
     for probe, install_cmd in _TIRITH_INSTALLERS:
-        if not shutil.which(probe):
+        if not safe_which(probe):
             continue
         try:
-            subprocess.run(install_cmd, capture_output=True, text=True, timeout=300, check=False)
+            # lane-534: an installer (brew/npm/cargo) never inherits a working folder inside the scanned tree
+            # (CPV may be started from inside the plugin); it runs from the home folder.
+            subprocess.run(install_cmd, capture_output=True, text=True, timeout=300, check=False, cwd=str(Path.home()))
         except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
             continue
         # After install, re-probe PATH (npm/cargo write to ~/.npm/bin or
         # ~/.cargo/bin which may not be on PATH for the current process).
-        if shutil.which("tirith"):
+        if safe_which("tirith"):
             return (["tirith"], f"installed-{probe}")
 
     return None
@@ -7599,13 +7753,19 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
     # unverifiable, so we do not run the scan at all. Fail-safe: a probe that
     # cannot run is a WARNING ("cannot check is never clean"), never a pass and
     # never a suppression of the scanner-unavailable advisory above.
+    # lane-534: `nix run` (probe and scan) must not inherit a working folder inside the scanned tree (CPV may be
+    # started from inside the plugin), so it runs from the home folder.
+    run_cwd = str(Path.home()) if mode == "nix" else None
     if mode == "docker":
         # Drop -i: a version probe needs no stdin (a tty-less one-shot run).
         probe_cmd = ["docker", "run", "--rm", TIRITH_IMAGE, "--version"]
     else:
         probe_cmd = prefix + ["--version"]
     try:
-        probe = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=_TIRITH_PROBE_TIMEOUT, check=False)
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; probe_cmd is fixed literals (`docker run ... --version`) or prefix + ["--version"] from _resolve_tirith_runner()
+        probe = subprocess.run(
+            probe_cmd, capture_output=True, text=True, timeout=_TIRITH_PROBE_TIMEOUT, check=False, cwd=run_cwd
+        )
         probe_output = (probe.stdout or "") + "\n" + (probe.stderr or "")
         if _TIRITH_VERSION_RE.search(probe_output):
             # Identity plausible — proceed to the scan exactly as before.
@@ -7633,8 +7793,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
         return 0
 
     # Build the scan command. Docker mode bind-mounts the plugin path to /scan
-    # inside the container — same convention as the cc-audit integration uses
-    # for npx temp paths.
+    # inside the container.
     if mode == "docker":
         # Insert the bind-mount BEFORE the image name (-v image is wrong).
         # prefix is ["docker", "run", "--rm", "-i", TIRITH_IMAGE]
@@ -7646,10 +7805,14 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
             "--ci",
         ]
     else:
-        cmd = prefix + ["scan", str(plugin_path), "--format", "json", "--ci"]
+        # lane-534: nix mode runs from the home folder (run_cwd, set before the identity probe), so its
+        # target must be absolute.
+        target = os.path.abspath(plugin_path) if mode == "nix" else str(plugin_path)
+        cmd = prefix + ["scan", target, "--format", "json", "--ci"]
 
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        # ubs:ignore[py.security.command-injection] -- FP: argv list, shell=False; executable is `docker` or the `prefix` literal from _resolve_tirith_runner(), plugin_path is a data argument only
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False, cwd=run_cwd)
     except subprocess.TimeoutExpired:
         report.warning(f"tirith ({mode}) timed out after 180s — scan aborted")
         return 0
@@ -7989,33 +8152,35 @@ def _iter_scannable_files(plugin_path: Path):
     already validates these files; the security scanner re-emitting on
     them is duplicate noise.
     """
-    gi = get_gitignore_filter(plugin_path)
-    for root, _dirs, files in gi.walk(plugin_path):
-        for filename in files:
-            file_path = Path(root) / filename
-            if is_binary_file(file_path):
-                continue
-            # Per-file size cap (issue #15) — applies to every phase scanner
-            # too, not just scan_all_files. Pathological files would otherwise
-            # hang the phase scanners' inner loops the same way.
-            try:
-                fsize = file_path.stat().st_size
-            except OSError:
-                fsize = 0
-            if fsize > MAX_SCAN_BYTES:
-                continue
-            try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
-            except (OSError, UnicodeDecodeError):
-                continue
-            rel_path = str(file_path.relative_to(plugin_path))
-            if cpv_self_scan_skip(rel_path):
-                continue
-            if is_lockfile(rel_path):
-                continue
-            # v2.48 P-3 — rule-corpus markdown is benchmark fixture.
-            if is_fp_corpus_markdown(rel_path, content):
-                continue
+    # TRDD-PXP6Y8V3 / TRDD-VZNART7G: the same file set as scan_all_files (TRDD-AQDK6633 tracked_safe walk),
+    # executed mod files included (a dot-folder or gitignore-matched hooks module the walk alone would prune).
+    for file_path in _collect_files_for_scan(plugin_path):
+        if is_binary_file(file_path):
+            continue
+        # Per-file size cap (issue #15) — applies to every phase scanner
+        # too, not just scan_all_files. Pathological files would otherwise
+        # hang the phase scanners' inner loops the same way.
+        try:
+            fsize = file_path.stat().st_size
+        except OSError:
+            fsize = 0
+        if fsize > MAX_SCAN_BYTES:
+            continue
+        try:
+            content = file_path.read_text(encoding="utf-8", errors="ignore")
+        except (OSError, UnicodeDecodeError):
+            continue
+        rel_path = str(file_path.relative_to(plugin_path))
+        if cpv_self_scan_skip(rel_path):
+            continue
+        if is_lockfile(rel_path):
+            continue
+        # v2.48 P-3 — rule-corpus markdown is benchmark fixture.
+        if is_fp_corpus_markdown(rel_path, content):
+            continue
+        # TRDD-BGE9FZBS (S5): the phase scanner's loop body runs while this file is yielded, so an
+        # executed mod file is scanned with every test-path skip and demotion off.
+        with executed_mod_file_scope(is_executed_mod_file(plugin_path, file_path)):
             yield file_path, rel_path, content
 
 
@@ -8102,7 +8267,10 @@ def check_phase1_credential_rules(plugin_path: Path, report: ValidationReport) -
     """RC-21 — process.env / os.environ bulk harvest."""
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
         for line_no, line in enumerate(content_lines, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -8320,7 +8488,10 @@ def check_phase1_supply_chain_rules(plugin_path: Path, report: ValidationReport)
             )
             issues += 1
 
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines_phase2c = _split_lines(content)
         for line_no, line in enumerate(content_lines_phase2c, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -8332,8 +8503,10 @@ def check_phase1_supply_chain_rules(plugin_path: Path, report: ValidationReport)
             # RC-37 — GTFOBins / LOLBins
             for pattern in GTFOBIN_LOLBIN_PATTERNS:
                 m = pattern.search(line)
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
                 if m and not has_negation_guard_nearby(
-                    content, _line_abs_offset(content_lines_phase2c, line_no) + m.start()
+                    content, _line_abs_offset(content_lines_phase2c, line_no) + m.start(), file_path=rel_path
                 ):
                     level = effective_severity("critical", rel_path, rule_id="RC-37")
                     getattr(report, level)(
@@ -8373,7 +8546,10 @@ def check_phase1_evasion_rules(plugin_path: Path, report: ValidationReport) -> i
     """RC-43 — time-bomb / conditional activation."""
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines_phase1e = _split_lines(content)
         for line_no, line in enumerate(content_lines_phase1e, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -8419,10 +8595,12 @@ def check_phase1_mcp_rules(plugin_path: Path, report: ValidationReport) -> int:
     # `/private` symlink prefix). Compute the relative path against
     # `gi.root`, NOT `plugin_path` — using `plugin_path` here would raise
     # ValueError on every file and silently skip the whole scan.
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for mcp_path in gi.rglob(".mcp.json"):
         rel_path = str(mcp_path.relative_to(gi.root))
-        if _is_vendored_dep_path(rel_path):
+        # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
+        if _vendored_name_skip(rel_path, gi.root):
             continue
         try:
             data = json.loads(mcp_path.read_text(encoding="utf-8"))
@@ -8694,19 +8872,28 @@ _VENDORED_DEP_DIR_PARTS = frozenset(
 )
 
 
-def _is_vendored_dep_path(file_path: str) -> bool:
+# TRDD-AQDK6633 WHY (scan evasion): when git proves nothing (no git, no commit, nothing tracked) the present tree is the
+# artifact, so these build-output names and `.git` are scanned instead of exempted; package caches stay exempt.
+_UNPROVEN_SCANNED_DIR_PARTS = frozenset({"dist", "build", ".git"})
+
+
+def _is_vendored_dep_path(file_path: str, skip_parts: frozenset[str] = frozenset()) -> bool:
     """True if any directory segment matches a vendored / cache / build dir.
 
     Used by the external-scanner post-filters (trufflehog, gitleaks,
     semgrep, cc-audit) so a transitive dep's bundled README that
     matches a credential-detector pattern doesn't surface as a
     plugin-author finding. Only top-level segment match — substring
-    matches like `node_modules-helper.py` stay scanned.
+    matches like `node_modules-helper.py` stay scanned. ``skip_parts`` names are not tested.
     """
     if not file_path:
         return False
     normalized = file_path.replace("\\", "/").lower()
-    return any(f"/{part}/" in normalized or normalized.startswith(f"{part}/") for part in _VENDORED_DEP_DIR_PARTS)
+    return any(
+        f"/{part}/" in normalized or normalized.startswith(f"{part}/")
+        for part in _VENDORED_DEP_DIR_PARTS
+        if part not in skip_parts
+    )
 
 
 def _plugin_relpath(file_ref: str, roots: tuple[Path, ...]) -> str | None:
@@ -8766,6 +8953,23 @@ class PathJudge:
         """Plugin-relative POSIX form of ``file_ref``, or None when it cannot be placed inside the plugin."""
         return _plugin_relpath(file_ref, self.roots)
 
+    def tracked_state(self, rel: str) -> bool | None:
+        """True/False = git PROVES the plugin-relative ``rel`` is tracked/untracked; None = nothing proven.
+
+        TRDD-AQDK6633: proof needs a real repository (commit + tracked file, ``git_proves_tree``). No git, no
+        commit, nothing tracked, an unplaceable root or any error proves nothing, so the answer is None.
+        """
+        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+        for root in self.roots:
+            try:
+                proven = git_proves_tree(root)
+            except Exception:  # noqa: BLE001 - an unreadable git state proves nothing
+                return None
+            if proven is not None:
+                return rel in proven[0] or rel in proven[1]
+        return None
+
     def exempt(self, file_ref: str, *, include_tests: bool = True) -> bool:
         """True iff the plugin-relative path is vendored or dev-scratch — or, by default, a test file.
 
@@ -8781,8 +8985,21 @@ class PathJudge:
         rel = self.rel(file_ref)
         if rel is None:
             return False
+        # TRDD-PXP6Y8V3 / TRDD-VZNART7G / TRDD-BGE9FZBS: Claude Code runs an executed mod file (hooks
+        # module, its import closure, its Client modules) whatever folder it sits in, so no vendored,
+        # scratch or test-path name may exempt its findings. (The roots are one plugin in two spellings.)
+        if any(is_executed_mod_file(root, rel) for root in self.roots):
+            return False
         if _is_vendored_dep_path(rel) or _is_dev_scratch_path(rel):
-            return True
+            # TRDD-AQDK6633 WHY (scan evasion): a NAME exemption (node_modules/, vendor/, docs_dev/ ...) never drops a
+            # file git tracks: a tracked file ships whatever its folder is called, so it stays in the findings.
+            # This also closes TRDD-YXQGLDVG in a real repository (a tracked top-level docs_dev/ file is reported).
+            state = self.tracked_state(rel)
+            if state is not None:
+                return not state
+            # WHY: with nothing proven (no git, no commit, nothing tracked) the present tree is the artifact, so the
+            # build-output, dev-scratch and `.git` names are scanned; only the package-cache names stay exempt.
+            return _is_vendored_dep_path(rel, _UNPROVEN_SCANNED_DIR_PARTS)
         return include_tests and _is_test_file_path(rel)
 
     def is_fp_corpus(self, file_ref: str, content: str) -> bool:
@@ -8804,6 +9021,20 @@ def make_path_judge(plugin_root: Path | None) -> PathJudge:
     return PathJudge(roots=roots)
 
 
+def _vendored_name_skip(rel: str, plugin_root: Path) -> bool:
+    """True iff a vendored-dir NAME skip applies to the plugin-relative ``rel`` (TRDD-AQDK6633).
+
+    WHY (scan evasion): a tracked file ships whatever its folder is called, so a name skip never drops it
+    (git PROVES tracked => False). Proven untracked => the lexical name verdict. Nothing proven (no git, no commit,
+    nothing tracked) => the present tree is the artifact: build-output names and `.git` are scanned, only the
+    package-cache names stay skipped.
+    """
+    if not _is_vendored_dep_path(rel):
+        return False
+    state = make_path_judge(plugin_root).tracked_state(rel)
+    if state is not None:
+        return not state
+    return _is_vendored_dep_path(rel, _UNPROVEN_SCANNED_DIR_PARTS)
 
 
 def _rc76_is_source_code_file(rel_path: str) -> bool:
@@ -9095,7 +9326,10 @@ def check_phase4_all(plugin_path: Path, report: ValidationReport) -> int:
     """
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
         for line_no, line in enumerate(content_lines, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
@@ -9109,7 +9343,11 @@ def check_phase4_all(plugin_path: Path, report: ValidationReport) -> int:
                 m = pattern.search(line)
                 if not m:
                     continue
-                if has_negation_guard_nearby(content, _line_abs_offset(content_lines, line_no) + m.start()):
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
+                if has_negation_guard_nearby(
+                    content, _line_abs_offset(content_lines, line_no) + m.start(), file_path=rel_path
+                ):
                     continue
                 # Issue #67 — RC-87 RFC-1918 IP matching the CONTENT of a raw-string
                 # regex signature is the detector's needle, not a live hardcoded IP.
@@ -9182,7 +9420,10 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     # reading the clipboard. See `_plugin_claims_clipboard_domain`.
     plugin_is_clipboard_domain = _plugin_claims_clipboard_domain(plugin_path)
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
         # Pre-compute Python docstring line numbers (1-based) for
         # this file. Lines INSIDE a `"""…"""` / `'''…'''` block are
@@ -9208,7 +9449,11 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
                 m = pattern.search(line)
                 if not m:
                     continue
-                if has_negation_guard_nearby(content, _line_abs_offset(content_lines, line_no) + m.start()):
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
+                if has_negation_guard_nearby(
+                    content, _line_abs_offset(content_lines, line_no) + m.start(), file_path=rel_path
+                ):
                     continue
                 # Issue #67 — RC-46 (and RC-87, in the phase-4 loop) matching the
                 # CONTENT of a raw-string regex signature is the detector's needle,
@@ -9457,10 +9702,12 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     # unresolved `plugin_path`). Compute relatives against `gi.root`, NOT
     # `plugin_path`, or every `relative_to` raises ValueError and the
     # whole RC-30/RC-33 scan silently skips.
-    gi = get_gitignore_filter(plugin_path)
+    # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
     for manifest_path in list(gi.rglob("package.json")) + list(gi.rglob("requirements*.txt")):
         rel_parts = manifest_path.relative_to(gi.root).parts
-        if any(part in _VENDORED_DEP_DIR_PARTS for part in rel_parts):
+        # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
+        if _vendored_name_skip("/".join(rel_parts), gi.root):
             continue
         try:
             text = manifest_path.read_text(encoding="utf-8", errors="ignore")
@@ -9894,7 +10141,10 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
     RC-164 (copy-only in-plugin script-write guard, issue #152)."""
     issues = 0
     for _file_path, rel_path, content in _iter_scannable_files(plugin_path):
-        fence_state = build_fence_state(content)
+        # WHY: the fence skip is a Markdown-only documentation allowance; in an executable file a
+        # fence line is attacker-controlled and changes nothing about what runs (file_path gate;
+        # an unclosed fence also marks nothing).
+        fence_state = build_fence_state(content, rel_path)
         content_lines = _split_lines(content)
 
         # RC-65 — Cloud IMDS endpoints (with encoding variants)
@@ -9906,7 +10156,11 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
                 continue
             for pattern in CLOUD_IMDS_PATTERNS:
                 m = pattern.search(line)
-                if m and not has_negation_guard_nearby(content, _line_abs_offset(content_lines, line_no) + m.start()):
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
+                if m and not has_negation_guard_nearby(
+                    content, _line_abs_offset(content_lines, line_no) + m.start(), file_path=rel_path
+                ):
                     surrounding = _surrounding_lines(content_lines, line_no - 1, window=4)
                     # v2.42 — opt-in classifier path. The classifier
                     # re-uses `_rc65_is_pattern_source` semantics under
@@ -9953,8 +10207,10 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
                 continue
             for pattern in PERSISTENCE_PATTERNS:
                 m = pattern.search(line)
+                # WHY: the negation skip is a Markdown-only documentation allowance; in an
+                # executable file the preceding word is attacker-controlled (file_path gate).
                 if m and not has_negation_guard_nearby(
-                    content, _line_abs_offset(content_lines_persistence, line_no) + m.start()
+                    content, _line_abs_offset(content_lines_persistence, line_no) + m.start(), file_path=rel_path
                 ):
                     # Issue #63 — a persistence INSTALL whose launched daemon is
                     # RESOLVABLE-in-tree, CLEAN, and NON-EXPLOITABLE is a
@@ -10145,13 +10401,38 @@ def _trufflehog_exclude_args(plugin_path: Path, gi: object) -> list[str]:
     config is not — the failure must never remove coverage.
     """
     try:
-        from cpv_validation_common import gitignored_unshipped_paths  # noqa: PLC0415
+        from cpv_validation_common import (  # noqa: PLC0415
+            git_proves_tree,
+            gitignored_unshipped_paths,
+        )
 
+        # TRDD-AQDK6633 WHY (scan evasion): excludes come only from a REAL repository (commit + tracked file). With no
+        # git, a repo with no commit or nothing tracked, nothing is proven untracked and the present tree is the
+        # artifact, so trufflehog walks everything (a `.git` folder included).
+        if git_proves_tree(plugin_path) is None:
+            return []
         unshipped = gitignored_unshipped_paths(plugin_path)
     except Exception:  # noqa: BLE001 - any failure falls back to a full scan
         return []
-    if not unshipped:
+    # TRDD-AQDK6633 WHY: an EMPTY unshipped set must not skip the always-excluded `.git` and cache entries below,
+    # which are never shipped content of a real repository (None = git cannot enumerate: full scan).
+    if unshipped is None:
         return []
+    # TRDD-AQDK6633 WHY: an UNTRACKED, not-ignored path under a vendored name (node_modules/, vendor/ ...) is not
+    # shipped either, so it is excluded like the gitignored set; a TRACKED vendored file is never in this list.
+    try:
+        from cpv_validation_common import VENDORED_DIR_NAMES, _git_run  # noqa: PLC0415
+
+        others = _git_run(str(plugin_path), "ls-files", "--others", "--exclude-standard", "--directory", timeout=30)
+        if others is not None and others.returncode == 0:
+            extra = {
+                line.rstrip("/")
+                for line in others.stdout.decode("utf-8", "surrogateescape").splitlines()
+                if line.strip() and any(part in VENDORED_DIR_NAMES for part in line.rstrip("/").split("/"))
+            }
+            unshipped = set(unshipped) | extra
+    except Exception:  # noqa: BLE001 - a failure here only means fewer excludes (a full scan), never fewer findings
+        pass
     try:
         import re as _re  # noqa: PLC0415
         import tempfile as _tf  # noqa: PLC0415
@@ -10195,7 +10476,7 @@ def check_trufflehog(plugin_path: Path, report: ValidationReport) -> int:
     trufflehog ships ~700 verified-secret detectors. CPV's SECRET_PATTERNS
     has ~30. Delegating gives massive coverage without maintenance burden.
     """
-    if not shutil.which("trufflehog"):
+    if not safe_which("trufflehog"):
         report.warning(
             "trufflehog: binary not found — ~700 verified credential detectors skipped. "
             "Install via 'brew install trufflehog' or 'go install github.com/trufflesecurity/trufflehog/v3@latest'."
@@ -10403,7 +10684,7 @@ def check_semgrep(plugin_path: Path, report: ValidationReport) -> int:
 
     Returns the number of findings reported across both packs.
     """
-    if not shutil.which("semgrep"):
+    if not safe_which("semgrep"):
         report.warning(
             "semgrep: binary not found — thousands of static-analysis rules skipped. "
             "Install via 'brew install semgrep' or 'pipx install semgrep'."
@@ -10581,7 +10862,7 @@ def cisco_launcher_available() -> bool:
     resolution; ``cpv_skill_scanner.build_scan_command`` picks between them.
     Here we only need to know whether EITHER exists before spawning a run.
     """
-    return bool(shutil.which("skill-scanner") or shutil.which("uvx"))
+    return bool(safe_which("skill-scanner") or safe_which("uvx"))
 
 
 def check_cisco_scanner(plugin_path: Path, report: ValidationReport, *, step_num: int = 26) -> int:
@@ -10908,7 +11189,7 @@ def validate_security(
     AI-specific: prompt injection, data exfiltration, supply chain, credential harvest,
     sandbox escape, hook abuse, MCP abuse, agent impersonation, permission escalation
     Phase 1-4 net-new: ~75 RC-NN rules (unicode, MCP, persistence, exfil, evasion, etc.)
-    External: cc-audit (npx), tirith (PATH/docker/nix), trufflehog, semgrep, Cisco
+    External: cc-audit (installed binary, never npx), tirith (PATH/docker/nix), trufflehog, semgrep, Cisco
 
     Args:
         plugin_path: Path to the plugin directory
@@ -11238,8 +11519,8 @@ def validate_security(
     # knobs for hermetic unit tests — production callers pass True.
 
     # Phase B (v2.76.0) — run cc-audit, tirith, trufflehog, semgrep in
-    # parallel. Each scanner is a long subprocess (npx download +
-    # network-bound npm pull, docker pull, full-tree filesystem scan,
+    # parallel. Each scanner is a long subprocess (cc-audit scan,
+    # docker pull, full-tree filesystem scan,
     # registry config download); even on a 4-core machine running them
     # concurrently shaves ~50–70% off the wall clock when more than
     # one scanner is installed. Each scanner self-times-out (180s for
@@ -11295,7 +11576,11 @@ def validate_security(
         """
         if "merkle" in _tree_merkle_cache:
             return _tree_merkle_cache["merkle"]
-        gi = get_gitignore_filter(plugin_path)
+        # TRDD-AQDK6633: when git proves nothing the scanners read the gitignored files too, so the key must cover
+        # them, or a changed file would replay a stale cached result.
+        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
+
+        gi = get_gitignore_filter(plugin_path, tracked_safe=git_proves_tree(plugin_path) is None)
         files: list[Path] = []
         for dirpath_s, _dirs, filenames in gi.walk():
             dp = Path(dirpath_s) if isinstance(dirpath_s, str) else dirpath_s
@@ -11427,32 +11712,24 @@ def validate_security(
         """Run cc-audit into a private report; record one step entry.
 
         Phase D — wraps the actual scanner call with a content-hash
-        cache lookup so a warm run skips the ~5-15s `npx` resolve +
-        ~30s scan against an unchanged tree.
+        cache lookup so a warm run skips the ~30s scan against an
+        unchanged tree.
         """
         local = ValidationReport()
         steps: list[dict[str, Any]] = []
-        # cc-audit can launch via EITHER the persistent `cc-audit` binary
-        # (preferred — installed by `cpv-doctor --install-scanners`) OR an
-        # `npx --yes @cc-audit/cc-audit` fallback — see check_cc_audit's
-        # launcher resolution. The previous gate keyed on `npx` ALONE, so on
-        # a host with the persistent binary but no `npx` the step log
-        # recorded "SKIPPED / 0 findings / npx not on PATH" while
-        # check_cc_audit actually RAN cc-audit via the binary and merged its
-        # findings into the report — a lying step row. Gate on either
-        # launcher and derive RAN vs SKIPPED from what actually happened.
-        # (audit row 135)
-        cc_persistent = shutil.which("cc-audit")
-        cc_npx = shutil.which("npx")
-        if cc_persistent or cc_npx:
+        # cc-audit runs ONLY through the installed `cc-audit` binary — see
+        # check_cc_audit (lane-534: the `npx --yes @cc-audit/cc-audit`
+        # fallback ran from the plugin root, so npx picked the plugin's own
+        # node_modules/@cc-audit/cc-audit). The step row therefore keys on
+        # the binary alone: an npx-only host is SKIPPED, never RAN.
+        # (audit row 135: the row must say what actually happened.)
+        cc_persistent = safe_which("cc-audit")
+        if cc_persistent:
             cc_count = _run_scanner_with_cache(
                 "cc-audit",
                 check_cc_audit,
                 ["check", "-t", "plugin", "--format", "json", "--ci"],
                 local,
-            )
-            launcher_label = (
-                "cc-audit (persistent binary)" if cc_persistent else "npx @cc-audit/cc-audit (auto-fetched)"
             )
             steps.append(
                 {
@@ -11460,7 +11737,7 @@ def validate_security(
                     "name": "External: cc-audit (100+ AI rules)",
                     "status": "RAN",
                     "findings": cc_count,
-                    "files": launcher_label,
+                    "files": "cc-audit (persistent binary)",
                     "details": "",
                 }
             )
@@ -11473,7 +11750,7 @@ def validate_security(
                     "status": "SKIPPED",
                     "findings": 0,
                     "files": "",
-                    "details": "neither `cc-audit` binary nor `npx` on PATH — run `cpv-doctor --install-scanners`",
+                    "details": "`cc-audit` binary not on PATH — run `cpv-doctor --install-scanners` (npx is not used)",
                 }
             )
         return local, steps
@@ -11555,7 +11832,7 @@ def validate_security(
                     "details": f"enable_{binary_hint}=False (test isolation knob)",
                 }
             )
-        elif not shutil.which(binary_hint):
+        elif not safe_which(binary_hint):
             scanner_fn(plugin_path, local)  # emits WARNING into local
             steps.append(
                 {
@@ -11772,18 +12049,16 @@ def _resolve_report_root() -> Path:
     (``cpv-plugin-validator-agent``, ``cpv-semantic-validator-agent``,
     ``cpv-marketplace-fixer-agent``, ``cpv-skill-validation-agent``).
     """
+    # WHY _git_run (lane-534): a bare ["git", "worktree", "list"] ran a git looked up on the caller PATH, in the
+    # caller cwd, which may be the plugin under scan (its bin/ on PATH, or a relative PATH entry); it also read that
+    # repository's own config with no hardening. _git_run starts only a git outside the cwd's tree.
     try:
-        completed = subprocess.run(
-            ["git", "worktree", "list"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        completed = None
-    if completed and completed.returncode == 0 and completed.stdout.strip():
-        first_line = completed.stdout.strip().splitlines()[0]
+        proc = _git_run(os.getcwd(), "worktree", "list", timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        proc = None
+    stdout = proc.stdout.decode("utf-8", "surrogateescape") if proc is not None and proc.returncode == 0 else ""
+    if stdout.strip():
+        first_line = stdout.strip().splitlines()[0]
         candidate = first_line.split()[0] if first_line else ""
         if candidate:
             try:
@@ -11882,21 +12157,39 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
             raise ValueError(f"Bad GitHub marketplace spec: {spec!r}")
         owner, repo = parts[0], parts[1]
         # Fetch marketplace.json via gh api
-        completed = subprocess.run(
-            ["gh", "api", f"repos/{owner}/{repo}/contents/.claude-plugin/marketplace.json"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        # lane-534 / TRDD-HD4ANIV5: gh is looked up with safe_which (never a copy in the cwd, an inspected tree or a
+        # Claude Code plugin folder) and the checked path is what runs. No usable gh, or a spawn failure, is a clear
+        # RuntimeError, which _run_marketplace_scan reports; a bare "gh" raised an uncaught FileNotFoundError.
+        gh_bin = safe_which("gh")
+        if gh_bin is None:
+            raise RuntimeError(
+                "gh CLI not found on PATH outside the inspected trees and Claude Code plugin folders; it is needed "
+                "to read a GitHub marketplace. Install: https://cli.github.com/"
+            )
+        try:
+            completed = subprocess.run(
+                [gh_bin, "api", f"repos/{owner}/{repo}/contents/.claude-plugin/marketplace.json"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"gh api could not run for {owner}/{repo}: {exc}") from exc
         if completed.returncode != 0:
             raise RuntimeError(f"gh api failed for {owner}/{repo}: {completed.stderr.strip()[:200]}")
         # Response is a JSON object with base64-encoded content
-        meta = json.loads(completed.stdout)
+        try:
+            meta = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"gh api answer for {owner}/{repo} is not valid JSON: {exc}") from exc
         import base64 as _b64  # noqa: PLC0415
 
         manifest_text = _b64.b64decode(meta["content"]).decode("utf-8")
-        manifest = json.loads(manifest_text)
+        try:
+            manifest = json.loads(manifest_text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"marketplace.json of {owner}/{repo} is not valid JSON: {exc}") from exc
         cache_root = Path.home() / ".claude" / "plugins" / "cache" / repo
         for entry in manifest.get("plugins", []):
             name = entry.get("name") or entry.get("plugin") or "<unnamed>"
@@ -11923,7 +12216,10 @@ def _resolve_marketplace_plugins(spec: str) -> tuple[str, list[Path], list[str]]
 
     manifest_path = root / ".claude-plugin" / "marketplace.json"
     if manifest_path.is_file():
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Marketplace manifest is not valid JSON: {manifest_path}: {exc}") from exc
         for entry in manifest.get("plugins", []):
             name = entry.get("name") or "<unnamed>"
             source = entry.get("source")
@@ -12163,11 +12459,20 @@ def _run_marketplace_scan(args: argparse.Namespace) -> int:
         stage_marketplace,
     )
 
+    # lane-534 / TRDD-HD4ANIV5: a local marketplace folder leaves CPV own PATH before it is read; its plugins
+    # are added once they are known (below).
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path([args.marketplace] if os.path.isdir(str(args.marketplace)) else [])
     try:
         label, plugin_dirs, skipped = _resolve_marketplace_plugins(args.marketplace)
     except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
         print(f"Error resolving marketplace {args.marketplace!r}: {exc}", file=sys.stderr)
         return 1
+
+    # lane-534 / TRDD-HD4ANIV5: every plugin of the marketplace leaves CPV own PATH before the staging, fclones and
+    # the scanners start.
+    harden_process_path(plugin_dirs)
 
     # Build report path (timestamped, anchored to main checkout root).
     ts = datetime.now(timezone.utc).astimezone().strftime("%Y%m%d_%H%M%S%z")
@@ -12416,8 +12721,8 @@ Security Checks Performed:
   5. Dangerous file detection (.env, credentials.json)
   6. Script permission check (executable, shebang, world-writable)
   7. Plugin-wide recursive scan of all text files
-  16. cc-audit external scanner (npx remote fetch — always runs unless
-      the package can't be resolved at its source URL)
+  16. cc-audit external scanner (the installed `cc-audit` binary only —
+      never npx, lane-534; reported not found when it is not installed)
   17. tirith external scanner (PATH/docker/nix/auto-install — always runs
       unless every resolution path fails;
       CPV_NO_TIRITH_INSTALL=1 to disable the install fallback)
@@ -12583,6 +12888,15 @@ Exit Codes:
         else:
             # Plain local path — use the argparse-normalized Path.
             plugin_path = args.plugin_path.resolve()
+
+        # WHY here (lane-534 / TRDD-HD4ANIV5): every scanner below starts by bare name, so CPV own PATH must lose
+        # the target tree (and its marked ancestors) before the first spawn; the import of cpv_validation_common
+        # already dropped relative entries and Claude Code plugin folders.
+        from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+        # The raw argument is added for a local path only (its spelling keeps a symlinked target root); for a URL
+        # or archive it is not a path at all, and its marked "ancestors" would be those of the cwd.
+        harden_process_path([plugin_path] if ingest_result is not None else [plugin_path, args.plugin_path])
 
         # Verify this is a plugin directory
         if not plugin_path.is_dir():

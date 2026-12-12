@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import atexit
 import os
+import signal
 import sys
 import tempfile
 from pathlib import Path
@@ -71,6 +72,28 @@ _tmpfile.close()
 # long-running session, sandbox cleanup), os.unlink would raise and Python's
 # atexit machinery prints an ugly traceback to stderr on interpreter exit.
 atexit.register(lambda: Path(_tmpfile.name).unlink(missing_ok=True))
+
+
+# WHY (#319): SIGTERM ends the process without running atexit, so the mypy config above was
+# left in the temp folder on every killed run. Unlink it from a SIGTERM handler, then re-raise
+# SIGTERM with the default disposition so the exit status stays the same. Install it only when no
+# handler exists yet: a handler set by the host is never replaced.
+def _unlink_mypy_config_on_sigterm(signum: int, frame: object) -> None:
+    # An unlink error (a read-only temp folder, say) must not swallow SIGTERM: the reset and the re-kill
+    # below are always reached, so the process still ends by SIGTERM.
+    try:
+        Path(_tmpfile.name).unlink(missing_ok=True)
+    except OSError:
+        pass
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+    try:
+        signal.signal(signal.SIGTERM, _unlink_mypy_config_on_sigterm)
+    except ValueError:  # not the main thread: signal handlers cannot be installed here
+        pass
 
 os.environ["MYPY_CONFIG_FILE"] = _tmpfile.name
 
@@ -237,7 +260,13 @@ def main() -> int:
     # is the launcher, so the budget has to start here and not only in the
     # validator it dispatches to.
     from cpv_watchdog import arm as _arm_watchdog  # noqa: PLC0415
+    from cpv_watchdog import (  # noqa: PLC0415
+        register_cleanup_path as _register_cleanup_path,
+    )
 
+    # The watchdog abort ends the process with os._exit, which skips the atexit unlink of the mypy
+    # config above (#319): hand it the path so it removes the file before it exits.
+    _register_cleanup_path(_tmpfile.name)
     _arm_watchdog()
 
     # Build help text with command table

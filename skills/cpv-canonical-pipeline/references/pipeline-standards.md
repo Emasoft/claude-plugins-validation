@@ -52,7 +52,7 @@ that no longer exist:
 
 - `.github/workflows/*.{yml,yaml}` — CI / release / notify-marketplace workflows
 - `.git/hooks/*` — locally-installed pre-push / pre-commit / post-merge hooks
-- `scripts/setup_plugin_pipeline.py` — the PRE_PUSH_HOOK template literal
+- `${CLAUDE_PLUGIN_ROOT}/scripts/setup_plugin_pipeline.py` — the PRE_PUSH_HOOK template literal
 - `skills/cpv-plugin-validation-skill/references/*` — reference hooks copied into new plugins
 
 Any reference to a non-existent `scripts/<name>.py` emits MAJOR with

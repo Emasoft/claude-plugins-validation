@@ -35,6 +35,7 @@ direction fails a test.
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -129,24 +130,47 @@ def test_139_default_cpv_ref_returns_version_string() -> None:
     assert ref != "main"
 
 
-def test_139_default_cpv_ref_prefers_package_metadata(monkeypatch) -> None:
-    """When the package version resolves, _default_cpv_ref() uses it (v-prefixed)."""
+def _no_manifest(monkeypatch) -> None:
+    """Simulate the pip/uvx layout: no readable .claude-plugin/plugin.json next to the scripts."""
+
+    def raise_oserror(*_a, **_k):
+        raise OSError("plugin.json unavailable in this layout")
+
+    monkeypatch.setattr(g.Path, "read_text", raise_oserror)
+
+
+def test_139_default_cpv_ref_uses_package_metadata_when_no_manifest(monkeypatch) -> None:
+    """No manifest in the tree (installed layout): the package version is used (v-prefixed)."""
 
     def fake_version(_dist: str) -> str:
         return "2.222.0"
 
     monkeypatch.setattr(g.importlib.metadata, "version", fake_version)
+    _no_manifest(monkeypatch)
     assert g._default_cpv_ref() == "v2.222.0"
 
 
-def test_139_default_cpv_ref_handles_already_v_prefixed_metadata(monkeypatch) -> None:
+def test_139_default_cpv_ref_handles_already_v_prefixed_metadata_when_no_manifest(monkeypatch) -> None:
     """A package version already carrying a leading 'v' is not double-prefixed."""
 
     def fake_version(_dist: str) -> str:
         return "v2.222.0"
 
     monkeypatch.setattr(g.importlib.metadata, "version", fake_version)
+    _no_manifest(monkeypatch)
     assert g._default_cpv_ref() == "v2.222.0"
+
+
+def test_own_manifest_wins_over_stale_package_metadata(monkeypatch) -> None:
+    """A stale install (another checkout's editable 5.31.0) must not override this tree's plugin.json."""
+    manifest = Path(g.__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+    version = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+
+    def stale_version(_dist: str) -> str:
+        return "0.0.1"
+
+    monkeypatch.setattr(g.importlib.metadata, "version", stale_version)
+    assert g._default_cpv_ref() == f"v{version}"
 
 
 def test_139_default_cpv_ref_falls_back_to_master_when_uninspectable(monkeypatch) -> None:

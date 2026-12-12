@@ -253,6 +253,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     target = args.target.resolve()
+    # lane-534 / TRDD-HD4ANIV5: the target tree leaves CPV own PATH before the clone (git) and the validator run.
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path([target, args.target])
     try:
         manifest = _read_plugin_json(target)
     except (FileNotFoundError, ValueError) as exc:
@@ -382,4 +386,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # lane-534 / TRDD-HD4ANIV5: this entry point does not import cpv_validation_common before it starts programs,
+    # so CPV own PATH is narrowed first (no empty/relative entries, no Claude Code plugin folders); every child
+    # inherits the narrowed PATH.
+    from cpv_validation_common import harden_process_path
+
+    harden_process_path()
+
     sys.exit(main())

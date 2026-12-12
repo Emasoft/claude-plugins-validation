@@ -94,6 +94,11 @@ def _trdd_fa70f9b8_reset_global_state():
         import cpv_validation_common as _cvc
 
         _cvc._git_tracked_sets.cache_clear()
+        _cvc._resolve_git_outside_tree.cache_clear()  # lane-534: memoised git resolution
+        _cvc._git_tree_bound.cache_clear()
+        _cvc._git_child_path.cache_clear()  # keyed on PATH
+        _cvc._GIT_MISSING_WARNED = False  # the once-per-process "no git" warning
+        _cvc._HARDENED_ROOTS.clear()  # roots of harden_process_path calls (lane-534): they only ever grow
         _cvc._GIT_INDEX_PATHS.clear()
         _cvc._GIT_INDEX_NEGATIVE.clear()
         _load_cpv_config_cached.cache_clear()
@@ -137,6 +142,11 @@ def _trdd_fa70f9b8_reset_global_state():
         import cpv_validation_common as _cvc
 
         _cvc._git_tracked_sets.cache_clear()
+        _cvc._resolve_git_outside_tree.cache_clear()  # lane-534: memoised git resolution
+        _cvc._git_tree_bound.cache_clear()
+        _cvc._git_child_path.cache_clear()  # keyed on PATH
+        _cvc._GIT_MISSING_WARNED = False  # the once-per-process "no git" warning
+        _cvc._HARDENED_ROOTS.clear()  # roots of harden_process_path calls (lane-534): they only ever grow
         _cvc._GIT_INDEX_PATHS.clear()
         _cvc._GIT_INDEX_NEGATIVE.clear()
         _load_cpv_config_cached.cache_clear()
@@ -272,6 +282,22 @@ def _restore_no_bytecode_preamble_state():
             os.environ.pop(key, None)
         else:
             os.environ[key] = value
+
+
+# A test that reaches remote_validation.main() arms a timer that os._exit()s the whole worker later.
+@pytest.fixture(autouse=True)
+def _cancel_leaked_watchdog():
+    """Cancel a wall-clock watchdog that a test left armed.
+
+    remote_validation.main() arms a 30-minute timer that ends the process with
+    os._exit. Called in-process by a test, the timer outlived it and killed the
+    xdist worker half an hour later, in whatever test was running then
+    ("node down: Not properly terminated", no traceback).
+    """
+    yield
+    watchdog = sys.modules.get("cpv_watchdog")
+    if watchdog is not None:
+        watchdog._reset()
 
 
 @pytest.fixture

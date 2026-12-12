@@ -49,6 +49,7 @@ from cpv_management_common import (
     save_json_safe,
     warn,
 )
+from cpv_validation_common import _git_run
 
 __all__ = [
     "find_plugin_root",
@@ -168,16 +169,17 @@ def _build_gitignore_matcher(plugin_dir: Path) -> Callable[[Path], bool]:
     gitignore_path = plugin_dir / ".gitignore"
     has_git = (plugin_dir / ".git").exists()
     if has_git:
-        try:
-            subprocess.run(["git", "--version"], capture_output=True, check=True)
-            use_git = True
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            use_git = False
+        # WHY _git_run and not a bare ["git", "--version"] (lane-534): a bare name is looked up on the caller
+        # PATH, which can hold the plugin's own bin/ (or a relative entry with the cwd inside it), so the probe
+        # itself could run a git the plugin planted. _git_run only starts a git that lives outside the tree.
+        probe = _git_run(str(plugin_dir), "--version", timeout=10)
+        use_git = probe is not None and probe.returncode == 0
     else:
         use_git = False
 
     if use_git:
         ignored_paths: set = set()
+        git_answered = True
         try:
             all_paths = []
             for item in plugin_dir.rglob("*"):
@@ -185,18 +187,24 @@ def _build_gitignore_matcher(plugin_dir: Path) -> Callable[[Path], bool]:
                 if not _is_git_metadata(rel):
                     all_paths.append(rel)
             if all_paths:
-                result = subprocess.run(
-                    ["git", "check-ignore", "--stdin"],
-                    cwd=str(plugin_dir),
-                    input="\n".join(all_paths),
-                    capture_output=True,
-                    text=True,
+                # TRDD-HD4ANIV5 WHY: this reads the .git of the plugin being installed, whose config can name
+                # commands a plain git call runs; the hardened helper is the one route. It answers None when it
+                # does not start git (a distrusted archive .git, which is treated as absent, or git missing):
+                # then the manual .gitignore parser below decides, as for a tree with no .git.
+                result = _git_run(
+                    str(plugin_dir),
+                    "check-ignore",
+                    "--stdin",
                     timeout=30,
+                    input="\n".join(all_paths).encode("utf-8", "surrogateescape"),
                 )
-                for line in result.stdout.splitlines():
-                    stripped = line.strip()
-                    if stripped:
-                        ignored_paths.add(stripped)
+                if result is None:
+                    git_answered = False
+                else:
+                    for line in result.stdout.decode("utf-8", "surrogateescape").splitlines():
+                        stripped = line.strip()
+                        if stripped:
+                            ignored_paths.add(stripped)
         except (subprocess.TimeoutExpired, OSError):
             pass
 
@@ -208,7 +216,8 @@ def _build_gitignore_matcher(plugin_dir: Path) -> Callable[[Path], bool]:
                 return True
             return rel_str in ignored_paths
 
-        return _is_ignored_git
+        if git_answered:
+            return _is_ignored_git
 
     if not gitignore_path.exists() and not has_git:
 

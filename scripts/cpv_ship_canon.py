@@ -60,7 +60,6 @@ from __future__ import annotations
 import json
 import posixpath
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -73,6 +72,7 @@ from cpv_pipeline_profile import (
     _gitmodules_submodule_paths,
     _load_manifest,
 )
+from cpv_validation_common import _git_run, git_proves_tree
 
 __all__ = [
     "EXTRACT_REQUIRED_FIELDS",
@@ -426,19 +426,18 @@ _SCRIPT_PATH_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_@./-]+\.
 
 
 def _run_git(plugin_root: Path, *args: str) -> str | None:
-    """git stdout, or None when git could not answer. Never raises."""
-    try:
-        result = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            ["git", *args],
-            cwd=plugin_root,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    """git stdout, or None when git could not answer. Never raises.
+
+    TRDD-HD4ANIV5 WHY: the plugin under validation can carry its own .git (an unpacked archive, a local
+    folder), and a plain `git ls-files -z` here ran the command that repository names in core.fsmonitor
+    (measured, git 2.56.1) during a pre-install scan. `_git_run` drops every inherited GIT_* variable and
+    turns fsmonitor and the pager off, so git on the target goes through it and never through a bare
+    subprocess call. Output is decoded with surrogateescape so a non-UTF-8 path name survives the round trip.
+    """
+    proc = _git_run(str(plugin_root), *args, timeout=30)
+    if proc is None or proc.returncode != 0:
         return None
-    return result.stdout if result.returncode == 0 else None
+    return proc.stdout.decode("utf-8", "surrogateescape")
 
 
 def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:
@@ -450,20 +449,21 @@ def _shipped_files(plugin_root: Path, *, skip_dirs: frozenset[str] = _WALK_SKIP_
     and `git ls-files` still lists it — matching CPV's standing anti-evasion
     invariant (a .gitignore entry does not untrack an already-tracked file).
 
-    With no usable git answer (not a repo, git absent, nothing staged yet) the
-    filesystem walk is the fallback, which is the right behaviour for the
-    downloaded-tarball / pre-install-scan case. `skip_dirs` only prunes that walk:
-    the default drops dependency/cache dirs (right for build-role inference), but
-    `verify_tracked_regenerable` must SEE those dirs in an installed copy, so it
-    passes a VCS-only set.
+    When git does not prove what ships (not a repo, git absent, no commit, nothing
+    tracked, a distrusted archive `.git`) the filesystem walk is united with any
+    tracked list, and only the VCS folders of `skip_dirs` are pruned from it.
     """
+    # TRDD-AQDK6633 / TRDD-HD4ANIV5 WHY (scan evasion): the tracked list is the shipped surface only when git proves
+    # it. With no git, a repository with no commit or nothing tracked, or the attacker-written `.git` of an unpacked
+    # archive, nothing names the files under node_modules/ or vendor/ that the default walk skips, so the walk keeps
+    # every folder except the VCS ones and the result is united with whatever git did list.
+    unproven = git_proves_tree(plugin_root) is None
     out = _run_git(plugin_root, "ls-files", "-z")
-    if out:
-        tracked = [name for name in out.split("\0") if name]
-        files = [name for name in tracked if (plugin_root / name).is_file()]
-        if files:
-            return sorted(files)
-    return sorted(_walk_files(plugin_root, skip_dirs))
+    files = [name for name in (out or "").split("\0") if name and (plugin_root / name).is_file()]
+    if files and not unproven:
+        return sorted(files)
+    walk_skip = skip_dirs & _VCS_ONLY_SKIP if unproven else skip_dirs
+    return sorted(set(files) | set(_walk_files(plugin_root, walk_skip)))
 
 
 def _walk_files(plugin_root: Path, skip_dirs: frozenset[str] = _WALK_SKIP_DIRS) -> list[str]:

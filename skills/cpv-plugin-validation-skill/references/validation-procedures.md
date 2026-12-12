@@ -105,7 +105,7 @@ Please confirm your choice.
 
 1. **VALIDATE** - Run the appropriate validation script for the target:
    ```bash
-   uv run python scripts/validate_plugin.py /path/to/plugin --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin /path/to/plugin --verbose
    ```
 
 2. **REPORT** - Present findings in a structured format:

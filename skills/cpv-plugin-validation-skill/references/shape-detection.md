@@ -80,7 +80,7 @@ produce an empty install (no plugin components would actually load).
 
 Pick one:
   1. Wrap this <skill / agent / commands> into a NEW plugin — I will
-     run the multi-select packer (scripts/cpv_pack_components.py) so
+     run the multi-select packer (${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py) so
      you can choose which detected components to include and where to
      write the new plugin (see menu §3.4.8).
   2. ADD this <skill / agent / commands> into an existing plugin's
@@ -95,7 +95,7 @@ AskUserQuestion. NEVER auto-pick option 1.
 
 When the user picks option 1, the agent invokes:
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_pack_components.py" \
     "<source>" --list-only
 ```
 to enumerate detected components, presents the per-type list, asks the

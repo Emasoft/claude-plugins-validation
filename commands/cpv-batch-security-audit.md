@@ -214,6 +214,6 @@ full pipeline. For a 17-plugin marketplace it's typically 2-3× faster.
 ## See also
 
 - TRDD-3dcbb37c §1-5 — full design
-- `scripts/validate_security.py` — security validator (5 external scanners)
+- `${CLAUDE_PLUGIN_ROOT}/scripts/validate_security.py` — security validator (5 external scanners)
 - `agents/cpv-plugin-validator-agent.md` — `batch_security_audit` mode contract
 - `commands/cpv-batch-validate.md`, `commands/cpv-batch-caching-audit.md`, `commands/cpv-batch-caching-optimize.md` — sibling batch skills

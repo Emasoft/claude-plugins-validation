@@ -185,6 +185,12 @@ def _shallow_clone(owner: str, repo: str, dest: Path, branch: str | None = None)
     Returns the path of the cloned repo (``dest / repo``). Raises
     ``InputResolutionError`` if the clone fails.
     """
+    # lane-534 / TRDD-HD4ANIV5: this module is imported by cpv_batch_orchestrator and cpv_scope_doctor_input, which
+    # never load cpv_validation_common, so the clone narrows CPV own PATH itself before "git" is looked up (no
+    # empty/relative entries, no Claude Code plugin folders, no folder linking into one, no earlier target).
+    from cpv_validation_common import harden_process_path  # noqa: PLC0415
+
+    harden_process_path()
     target = dest / repo
     url = f"https://github.com/{owner}/{repo}.git"
     cmd: list[str] = ["git", "clone", "--depth", "1"]
@@ -291,86 +297,98 @@ def _expand_marketplace(
                 parent_cleanup()
 
     resolved: list[ResolvedInput] = []
-    for entry in plugins_raw:
-        if not isinstance(entry, dict):
-            continue
-        name = str(entry.get("name", "")).strip()
-        if not name:
-            continue
-        version = entry.get("version")
-        source = entry.get("source") or {}
-        if not isinstance(source, dict):
-            continue
-
-        src_kind = str(source.get("source", "")).strip()
-        if src_kind == "github":
-            repo_spec = str(source.get("repo", "")).strip()
-            if "/" not in repo_spec:
+    # Issue #319: an exception in this loop (a crash in a clone, a classifier error, Ctrl-C) used to
+    # leave the cpv-plugin-clones-* folder behind: the partial list never reaches a consumer, so no
+    # cleanup_callback would ever fire. Clean the clones (and the parent) on that path only, then
+    # re-raise. Not a plain finally: on success live consumers still need the clones.
+    loop_completed = False
+    try:
+        for entry in plugins_raw:
+            if not isinstance(entry, dict):
                 continue
-            owner, repo = repo_spec.split("/", 1)
-            try:
-                plugin_path = _shallow_clone(owner, repo, clones_dir, branch=None)
-            except InputResolutionError:
-                # Skip individual plugin failures but warn.
+            name = str(entry.get("name", "")).strip()
+            if not name:
                 continue
-            plugin_url = f"https://github.com/{owner}/{repo}"
-        elif src_kind in ("local", "path") or not src_kind:
-            # Local: the `path` field (or the plugin name) is relative to
-            # the marketplace root.
-            path_str = str(source.get("path", "") or name).strip()
-            plugin_path = (market_root / path_str).resolve()
-            # Phase 5.5: marketplace entries may point at PLUGINS, SKILLS,
-            # or SKILL-PACKS. Try each shape; fall through to a sibling
-            # path (Layout A) if the entry isn't directly under the
-            # marketplace root.
-            if not _is_resolvable_local_target(plugin_path):
-                plugin_path = (market_root.parent / path_str).resolve()
-            if not _is_resolvable_local_target(plugin_path):
+            version = entry.get("version")
+            source = entry.get("source") or {}
+            if not isinstance(source, dict):
                 continue
-            plugin_url = None
-        else:
-            # Unknown source kind — skip.
-            continue
 
-        # Phase 5.5: mixed kinds — a marketplace entry can point at
-        # a plugin, a skill, or a skill-pack. The kind is detected
-        # per entry. A plugin.json wins over everything else: when an
-        # entry is a Layout C self-referential marketplace it still
-        # has plugin.json at the same path, so we classify it as a
-        # plugin (its own marketplace.json is irrelevant once we're
-        # already enumerating the outer marketplace's entries).
-        if (plugin_path / ".claude-plugin" / "plugin.json").is_file():
-            entry_kind: InputKind = "plugin"
-        elif (plugin_path / "SKILL.md").is_file():
-            entry_kind = "skill"
-        elif _looks_like_skill_pack(plugin_path):
-            # A marketplace entry that points at a skill-pack folder
-            # expands inline; every emitted skill shares the parent
-            # cleanup callback (reference-counted with the rest of
-            # the marketplace's entries).
-            pack_skills = _expand_skill_pack(plugin_path, source_url=plugin_url, parent_cleanup=None)
-            for ps in pack_skills:
-                counter["remaining"] += 1
-                ps.cleanup_callback = _decrement_and_maybe_cleanup
-                ps.metadata["marketplace_root"] = str(market_root)
-                ps.metadata["plugin_version"] = version
-                resolved.append(ps)
-            continue
-        else:
-            # Unrecognised entry shape — skip.
-            continue
+            src_kind = str(source.get("source", "")).strip()
+            if src_kind == "github":
+                repo_spec = str(source.get("repo", "")).strip()
+                if "/" not in repo_spec:
+                    continue
+                owner, repo = repo_spec.split("/", 1)
+                try:
+                    plugin_path = _shallow_clone(owner, repo, clones_dir, branch=None)
+                except InputResolutionError:
+                    # Skip individual plugin failures but warn.
+                    continue
+                plugin_url = f"https://github.com/{owner}/{repo}"
+            elif src_kind in ("local", "path") or not src_kind:
+                # Local: the `path` field (or the plugin name) is relative to
+                # the marketplace root.
+                path_str = str(source.get("path", "") or name).strip()
+                plugin_path = (market_root / path_str).resolve()
+                # Phase 5.5: marketplace entries may point at PLUGINS, SKILLS,
+                # or SKILL-PACKS. Try each shape; fall through to a sibling
+                # path (Layout A) if the entry isn't directly under the
+                # marketplace root.
+                if not _is_resolvable_local_target(plugin_path):
+                    plugin_path = (market_root.parent / path_str).resolve()
+                if not _is_resolvable_local_target(plugin_path):
+                    continue
+                plugin_url = None
+            else:
+                # Unknown source kind — skip.
+                continue
 
-        counter["remaining"] += 1
-        resolved.append(
-            ResolvedInput(
-                kind=entry_kind,
-                abs_path=plugin_path,
-                source_url=plugin_url,
-                display_name=name,
-                cleanup_callback=_decrement_and_maybe_cleanup,
-                metadata={"marketplace_root": str(market_root), "plugin_version": version},
+            # Phase 5.5: mixed kinds — a marketplace entry can point at
+            # a plugin, a skill, or a skill-pack. The kind is detected
+            # per entry. A plugin.json wins over everything else: when an
+            # entry is a Layout C self-referential marketplace it still
+            # has plugin.json at the same path, so we classify it as a
+            # plugin (its own marketplace.json is irrelevant once we're
+            # already enumerating the outer marketplace's entries).
+            if (plugin_path / ".claude-plugin" / "plugin.json").is_file():
+                entry_kind: InputKind = "plugin"
+            elif (plugin_path / "SKILL.md").is_file():
+                entry_kind = "skill"
+            elif _looks_like_skill_pack(plugin_path):
+                # A marketplace entry that points at a skill-pack folder
+                # expands inline; every emitted skill shares the parent
+                # cleanup callback (reference-counted with the rest of
+                # the marketplace's entries).
+                pack_skills = _expand_skill_pack(plugin_path, source_url=plugin_url, parent_cleanup=None)
+                for ps in pack_skills:
+                    counter["remaining"] += 1
+                    ps.cleanup_callback = _decrement_and_maybe_cleanup
+                    ps.metadata["marketplace_root"] = str(market_root)
+                    ps.metadata["plugin_version"] = version
+                    resolved.append(ps)
+                continue
+            else:
+                # Unrecognised entry shape — skip.
+                continue
+
+            counter["remaining"] += 1
+            resolved.append(
+                ResolvedInput(
+                    kind=entry_kind,
+                    abs_path=plugin_path,
+                    source_url=plugin_url,
+                    display_name=name,
+                    cleanup_callback=_decrement_and_maybe_cleanup,
+                    metadata={"marketplace_root": str(market_root), "plugin_version": version},
+                )
             )
-        )
+        loop_completed = True
+    finally:
+        if not loop_completed:
+            _cleanup_clones()
+            if parent_cleanup is not None:
+                parent_cleanup()
     # No consumers registered (empty / all-unresolvable marketplace) → no
     # cleanup_callback will ever fire, so clean the temp clones dir (and the
     # parent) now rather than leak it. (audit MAJOR mgmt #2)
@@ -610,14 +628,11 @@ def _resolve_single_url(spec: str) -> list[ResolvedInput]:
     cleanup = _mk_cleanup_callback(tmp)
     try:
         clone_path = _shallow_clone(owner, repo, tmp, branch=None)
-    except InputResolutionError:
-        cleanup()
-        raise
-
-    # After clone, classify the resulting directory.
-    try:
+        # After clone, classify the resulting directory.
         kind = _detect_local_kind(clone_path)
-    except InputResolutionError:
+    except BaseException:
+        # WHY (#319): a crash in the clone or the classifier, not only an InputResolutionError,
+        # must also remove the clone folder, because no consumer is ever returned to run cleanup.
         cleanup()
         raise
 

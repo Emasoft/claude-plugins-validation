@@ -329,7 +329,10 @@ def test_template_preflight_never_hard_requires_a_tool() -> None:
     # requires it two stages earlier (so this can never be the first blocker).
     # no-uvx, the timeout (audit row 3 — an unfinished preflight is not a passed
     # one), and a real preflight failure. None of them is a missing-tool exit.
-    assert stage.count("sys.exit(1)") == 3
+    # Issue #300 moved the body into `_ci_preflight` (shared with gate G3p), so the
+    # three blocking paths are `return 1` there and the stage turns them into one exit.
+    assert stage.count("return 1") == 3
+    assert stage.count("sys.exit(1)") == 1
     assert "TimeoutExpired" in stage
     # Scoped to the ARGV LIST, not the whole stage: the docstring legitimately
     # mentions `validate_plugin --strict` when explaining what this gate adds.

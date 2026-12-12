@@ -88,7 +88,7 @@ jq '.plugins += [{
 
 ```bash
 # Run marketplace validation to catch any configuration errors
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace-repo --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace-repo --verbose
 ```
 
 ### Step 6: Regenerate the README
@@ -134,7 +134,7 @@ In the plugin repository, remove `.github/workflows/notify-marketplace.yml` and 
 ### Step 4: Validate and Commit
 
 ```bash
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace-repo --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace-repo --verbose
 git add .claude-plugin/marketplace.json README.md
 git commit -m "chore: remove PLUGIN-NAME from marketplace"
 git push
@@ -456,8 +456,8 @@ The version field should match the version you set in Step 1.
 6. **Validate both marketplaces:**
 
    ```bash
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /tmp/source-marketplace --verbose
-   uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /tmp/target-marketplace --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /tmp/source-marketplace --verbose
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /tmp/target-marketplace --verbose
    ```
 
 7. **Test notification chain** -- push a test commit to a migrated plugin and verify the TARGET marketplace updates:
@@ -561,7 +561,7 @@ for PLUGIN in "${PLUGINS[@]}"; do
 done
 
 # Validate the marketplace after all plugins are added
-uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace-repo --verbose
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace /path/to/marketplace-repo --verbose
 
 # Regenerate README
 uv run python scripts/render_readme_table.py

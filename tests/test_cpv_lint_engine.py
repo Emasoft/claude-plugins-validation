@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -52,6 +53,18 @@ from cpv_validation_common import ValidationReport  # noqa: E402
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _commit_repo(root: Path, *names: str) -> None:
+    """Make ``root`` a real repository tracking ``names`` (TRDD-AQDK6633).
+
+    WHY: git proves what ships only with a commit and a tracked file; with no git every file is scanned and
+    .gitignore is not read. Global excludes and hooks off and a fixed identity, as in _aqdk6633_fixtures.git.
+    """
+    base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    base += ["-c", "user.email=t@t.t", "-c", "user.name=t"]
+    for args in (["init", "-q"], ["add", "--", *names], ["commit", "-qm", "x"]):
+        subprocess.run([*base, *args], cwd=root, check=True, capture_output=True, text=True)
 
 
 class FakeResult:
@@ -174,11 +187,24 @@ class TestDetectLanguages:
         (tmp_path / "INPUT_DEV").mkdir()
         (tmp_path / "INPUT_DEV" / "foreign.py").write_text("noise = 1\n")
         (tmp_path / ".gitignore").write_text("INPUT_DEV/\n")
+        # TRDD-AQDK6633: .gitignore is honoured only in a real repository (a commit and a tracked file).
+        _commit_repo(tmp_path, "main.py", ".gitignore")
 
         detected = detect_languages(tmp_path)
         py_files = detected.get("python", [])
         assert any(p.name == "main.py" for p in py_files)
         assert not any("INPUT_DEV" in str(p) for p in py_files), "INPUT_DEV/ files leaked through the gitignore filter"
+
+    def test_gitignore_not_read_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 owner ruling: with no git nothing is proven, so .gitignore is not read and every file is checked."""
+        (tmp_path / "main.py").write_text("x = 1\n")
+        (tmp_path / "INPUT_DEV").mkdir()
+        (tmp_path / "INPUT_DEV" / "foreign.py").write_text("noise = 1\n")
+        (tmp_path / ".gitignore").write_text("INPUT_DEV/\n")
+
+        py_files = detect_languages(tmp_path).get("python", [])
+        assert any(p.name == "main.py" for p in py_files)
+        assert any(p.name == "foreign.py" and "INPUT_DEV" in str(p) for p in py_files)
 
     @pytest.mark.skipif(os.name == "nt", reason="symlinks need admin on Windows")
     def test_symlinks_rejected(self, tmp_path: Path) -> None:
@@ -1037,6 +1063,8 @@ class TestLintRepoOrchestration:
         (tmp_path / "INPUT_DEV").mkdir()
         (tmp_path / "INPUT_DEV" / "foreign.py").write_text("noise = 1\n")
         (tmp_path / ".gitignore").write_text("INPUT_DEV/\n")
+        # TRDD-AQDK6633: .gitignore is honoured only in a real repository (a commit and a tracked file).
+        _commit_repo(tmp_path, "main.py", ".gitignore")
 
         captured_lists: list[list[Path]] = []
 
@@ -1063,6 +1091,31 @@ class TestLintRepoOrchestration:
         py_files = captured_lists[0]
         assert any(p.name == "main.py" for p in py_files)
         assert not any("INPUT_DEV" in str(p) for p in py_files)
+
+    def test_gitignore_not_read_at_orchestration_layer_without_git(self, tmp_path: Path) -> None:
+        """TRDD-AQDK6633 owner ruling: with no git nothing is proven, so .gitignore is not read and every file is linted."""
+        (tmp_path / "main.py").write_text("x = 1\n")
+        (tmp_path / "INPUT_DEV").mkdir()
+        (tmp_path / "INPUT_DEV" / "foreign.py").write_text("noise = 1\n")
+        (tmp_path / ".gitignore").write_text("INPUT_DEV/\n")
+
+        captured_lists: list[list[Path]] = []
+
+        def capture_lint(repo, files, report, **kwargs):  # noqa: ARG001
+            captured_lists.append(list(files))
+            return True
+
+        import cpv_lint_engine as _cle
+        from cpv_scanner_cache import ScannerCache
+
+        fake_dispatch = dict(_DISPATCH)
+        fake_dispatch["python"] = capture_lint
+        with patch.object(_cle, "_DISPATCH", fake_dispatch):
+            lint_repo(tmp_path, ValidationReport(), cache=ScannerCache(cache_dir=tmp_path / "cache"))
+        assert captured_lists, "lint_python was never called"
+        py_files = captured_lists[0]
+        assert any(p.name == "main.py" for p in py_files)
+        assert any(p.name == "foreign.py" and "INPUT_DEV" in str(p) for p in py_files)
 
 
 # ---------------------------------------------------------------------------

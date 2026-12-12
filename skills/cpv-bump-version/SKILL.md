@@ -9,7 +9,7 @@ user-invocable: false
 
 ## Overview
 
-Bumps the plugin version AND runs the full publish pipeline (TRDD-bbff5bc5 — single entry point). `publish.py` is the canonical entry point — it bumps the version in `plugin.json` + `pyproject.toml` + `__version__` vars, refreshes the README badge, regenerates the CHANGELOG, refreshes `.plugin-self-hashes.json` (if present), commits + tags + pushes, then creates the GitHub release. Every gate must pass before any push — no CLI skip flags exist; the few sanctioned env toggles (e.g. `PLUGIN_SKIP_GITHUB_INTEGRITY`) are listed in `publish.py --help` and are test-pinned. Loaded dynamically via cpv-the-skills-menu, reached via the Manage → Bump version menu branch.
+Bumps the plugin version AND runs the full publish pipeline (TRDD-bbff5bc5 — single entry point). `publish.py` is the canonical entry point — it bumps the version in `plugin.json` + `pyproject.toml` + `__version__` vars, refreshes the README badge, regenerates the CHANGELOG, refreshes `.plugin-self-hashes.json` (if present), commits + tags + pushes, then creates the GitHub release. Every gate must pass before any push — no CLI skip flags exist; the few sanctioned env toggles are listed in `publish.py --help` and are test-pinned. Loaded dynamically via cpv-the-skills-menu, reached via the Manage → Bump version menu branch.
 
 ## Prerequisites
 
@@ -17,7 +17,7 @@ Bumps the plugin version AND runs the full publish pipeline (TRDD-bbff5bc5 — s
 - Clean git working tree (no uncommitted changes)
 - `gh` CLI authenticated for GitHub release creation
 - Network access for git push / GitHub API
-- `PLUGIN_SKIP_GITHUB_INTEGRITY=1` NOT set unless intentionally skipping integrity gate
+- `PLUGIN_SKIP_GITHUB_INTEGRITY` is not set: never skip the integrity check when publishing
 
 ## Instructions
 
@@ -59,16 +59,16 @@ Copy this checklist and track your progress:
 
 ```bash
 # Patch bump (1.2.0 -> 1.2.1)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --patch
+uv run python scripts/publish.py --patch
 
 # Minor bump (1.2.0 -> 1.3.0)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --minor
+uv run python scripts/publish.py --minor
 
 # Major bump (1.2.0 -> 2.0.0)
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --major
+uv run python scripts/publish.py --major
 
 # Preview only
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --dry-run --patch
+uv run python scripts/publish.py --dry-run --patch
 ```
 
 ### Local-only bump (no push)
@@ -76,7 +76,7 @@ uv run "${CLAUDE_PLUGIN_ROOT}/scripts/publish.py" --dry-run --patch
 For version-only bumps without push (rare — e.g. CI smoke tests):
 
 ```bash
-uv run "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --patch
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/bump_version.py" --patch
 ```
 
 `bump_version.py` is a thin wrapper around `publish.bump_semver` and exists only for callers that need the version number without triggering the full pipeline. New code should call `publish.py` directly.

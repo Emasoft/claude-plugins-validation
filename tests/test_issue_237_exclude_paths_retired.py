@@ -41,7 +41,16 @@ def _leak(root: Path) -> None:
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    # Global excludes and hooks off on every call, as in _aqdk6633_fixtures.git: the machine config must not decide
+    # what a fixture stages or commits.
+    base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run([*base, *args], cwd=root, check=True, capture_output=True, text=True)
+
+
+def _commit(root: Path) -> None:
+    """TRDD-AQDK6633 WHY: git proves what ships only with a commit; with none every file is scanned, nothing is
+    vendored, so a fixture meant as a real repository commits."""
+    _git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "x")
 
 
 def _is_warning(r) -> bool:
@@ -54,6 +63,7 @@ def test_declared_exclude_paths_does_not_skip_tracked_file(tmp_path: Path) -> No
     _leak(tmp_path)
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "hidden/run.sh")
+    _commit(tmp_path)
     assert not cvc.is_vendored_path(Path("hidden/run.sh"), tmp_path)
 
 
@@ -82,6 +92,8 @@ def test_cpv_internal_vendored_names_untracked_only(tmp_path: Path) -> None:
     """CPV vendored names skip UNTRACKED content only; the same path once tracked is scanned."""
     _plugin(tmp_path, None)
     _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".claude-plugin/plugin.json")
+    _commit(tmp_path)
     target = tmp_path / "node_modules" / "x" / "y.md"
     target.parent.mkdir(parents=True)
     target.write_text("y\n", encoding="utf-8")

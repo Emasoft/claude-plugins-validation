@@ -486,11 +486,11 @@ agent: Explore   # built-in type; a custom .claude/agents/ name is also allowed 
 
 ```bash
 # Validate single skill
-uv run python scripts/validate_skill.py /path/to/my-skill
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_skill.py" /path/to/my-skill
 
 # Validate all skills in plugin
 for skill in /path/to/plugin/skills/*/; do
-  uv run python scripts/validate_skill.py "$skill"
+  uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/validate_skill.py" "$skill"
 done
 ```
 

@@ -24,18 +24,19 @@ Reference scan command (assembled by `build_scan_command()`):
 
         Process cleanup (issue #276): the scanner runs in its own process group, which is
         killed on timeout, by the validate watchdog, at interpreter exit and by SIGTERM/SIGINT
-        handlers (installed lazily from the main thread at the first scanner start). Known
-        limits: if the CPV process itself is SIGKILLed no handler runs and the scanner group
-        survives; a signal landing between Popen and registration of the child can also miss it.
+        handlers (installed lazily from the main thread at the first scanner start). On POSIX
+        the scanner is started through scripts/cpv_orphan_guard.py, which kills the group when
+        the CPV process dies for any reason, SIGKILL included (pipe EOF, no handler needed).
+        Known limit: on Windows a hard kill of the CPV process still orphans the scanner.
 
 """
 
 from __future__ import annotations
 
 import atexit
+import errno
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -45,6 +46,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from cpv_validation_common import safe_which
 
 # Severity mapping from Cisco (lowercase) to CPV ValidationReport levels.
 # Cisco uses: critical / high / medium / low / info.
@@ -89,7 +92,7 @@ class CiscoScanResult:
     skipped_reason: str  # Empty when invoked; explains why otherwise
     raw_stdout: str  # Captured stdout (JSON when invoked OK)
     raw_stderr: str  # Captured stderr (diagnostics)
-    exit_code: int  # subprocess exit code; -1 if not invoked
+    exit_code: int  # subprocess exit code; -1/-2/-3 when not started or timed out; the real code when it exited non-zero with no report
 
 
 # Issue #276: subprocess.run(timeout=...) kills only the direct child (uvx). The
@@ -102,6 +105,11 @@ _live_scanners: set[subprocess.Popen[str]] = set()
 # kill_live_scanner_groups(); if the signal lands while the main thread already holds this
 # lock (registering/discarding a child), a plain Lock would self-deadlock.
 _live_scanners_lock = threading.RLock()
+# Issue #276 (SIGKILL): the guard that kills the scanner group when this process dies (POSIX).
+_ORPHAN_GUARD = Path(__file__).resolve().with_name("cpv_orphan_guard.py")
+_UNGUARDED_NOTICE = (
+    "cpv_skill_scanner: orphan guard missing; the scanner runs without protection against a killed CPV process"
+)
 
 
 def _kill_process_group(proc: subprocess.Popen[str]) -> None:
@@ -116,14 +124,28 @@ def _kill_process_group(proc: subprocess.Popen[str]) -> None:
             pass
 
 
-def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+def _path_is_inside(child: str | Path, parent: str | Path) -> bool:
+    """True when ``child`` is ``parent`` or below it, after resolving symlinks on both."""
+    c = os.path.realpath(child)
+    p = os.path.realpath(parent)
+    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
+
+
+def _run_in_own_process_group(
+    cmd: list[str], timeout: float, *, cwd: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run ``cmd`` like ``subprocess.run`` but kill its whole process tree on timeout.
 
     Raises ``subprocess.TimeoutExpired`` (carrying the partial output) exactly as
     ``subprocess.run`` does, so callers keep their existing handling.
+
+    ``cwd`` is the working directory of the child (TRDD-DH9JVMUC). run_cisco_scan always
+    passes a temp dir outside the scanned plugin: `uv run` discovers project files and a .venv
+    from its cwd, so a launcher whose cwd is inside the plugin could let the plugin steer it.
     """
     # Issue #276: install the SIGTERM/SIGINT reapers before the first child exists.
     _install_signal_reapers()
+    write_fd: int | None = None
     if sys.platform == "win32":
         proc = subprocess.Popen(
             cmd,
@@ -131,18 +153,53 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
             stderr=subprocess.PIPE,
             text=True,
             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+            cwd=cwd,
         )
+    elif _ORPHAN_GUARD.is_file():
+        # Issue #276 (SIGKILL): no handler runs when this process is SIGKILLed, so the scanner is
+        # started through cpv_orphan_guard.py as leader of a new session. The guard holds the read
+        # end of a pipe whose write end only this process holds (os.pipe fds are close-on-exec, so
+        # no other child inherits it); when this process dies for any reason the kernel closes it,
+        # the guard reads EOF and kills the whole group. The guard is the group leader, so
+        # killpg(proc.pid) below still kills guard + scanner + descendants on timeout/atexit/signal.
+        # The guard always starts, so resolve the binary here to keep FileNotFoundError (exit -3), and
+        # hand the guard an ABSOLUTE path: the guard refuses anything else before exec.
+        resolved = safe_which(cmd[0])
+        if resolved is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), cmd[0])
+        guarded_cmd = [os.path.abspath(resolved), *cmd[1:]]
+        read_fd, write_fd = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(_ORPHAN_GUARD), str(read_fd), "--", *guarded_cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+                pass_fds=(read_fd,),
+                cwd=cwd,
+            )
+        except BaseException:
+            os.close(write_fd)
+            raise
+        finally:
+            os.close(read_fd)
     else:
+        # Guard file missing (broken install): run the scan unguarded, as before #276 SIGKILL fix,
+        # rather than skip it; the timeout/atexit/signal group kill still applies. Say so on stderr
+        # (fixed text, no path) so the lost SIGKILL protection is not silent.
+        print(_UNGUARDED_NOTICE, file=sys.stderr)
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
+            cwd=cwd,
         )
     # Known window (issue #276): a SIGTERM/SIGINT delivered after Popen returns but before the
-    # add() below runs the reaper with this child still unregistered, so it is orphaned.
-    # Microseconds wide; closing it needs signals blocked around spawn+register, not done.
+    # add() below runs the reaper with this child still unregistered. When the guard is in use the
+    # process then dies, its pipe end closes and the guard kills the group anyway.
     with _live_scanners_lock:
         _live_scanners.add(proc)
     try:
@@ -156,6 +213,9 @@ def _run_in_own_process_group(cmd: list[str], timeout: float) -> subprocess.Comp
     finally:
         with _live_scanners_lock:
             _live_scanners.discard(proc)
+        if write_fd is not None:
+            # If the guard is still running, closing our end makes it kill its group.
+            os.close(write_fd)
 
 
 def kill_live_scanner_groups() -> None:
@@ -179,8 +239,8 @@ atexit.register(kill_live_scanner_groups)
 # Issue #276: atexit does not run when the process is killed by the default SIGTERM action,
 # so a SIGTERM left the scanner group orphaned (PPID 1). The handlers below reap the groups,
 # then let the signal take its normal effect (never swallowed). SIGKILL cannot be caught at
-# all: that case stays a known limit. Installed lazily from the first scanner start, not at
-# import, so importing this module has no side effect.
+# all: on POSIX cpv_orphan_guard.py covers it (see _run_in_own_process_group). Installed lazily
+# from the first scanner start, not at import, so importing this module has no side effect.
 _signal_handlers_installed = False
 _previous_signal_handlers: dict[int, Any] = {}
 
@@ -221,7 +281,7 @@ def is_uvx_available() -> bool:
     every scan, which dominates the per-target startup overhead in
     marketplace bulk scans.
     """
-    return shutil.which("skill-scanner") is not None or shutil.which("uvx") is not None
+    return safe_which("skill-scanner") is not None or safe_which("uvx") is not None
 
 
 def build_scan_command(
@@ -251,7 +311,7 @@ def build_scan_command(
     persistent path saves ~5-10s of resolve cost per invocation, which
     matters in marketplace bulk scans that spawn N invocations.
     """
-    if shutil.which("skill-scanner"):
+    if safe_which("skill-scanner"):
         # Persistent install path — direct binary call.
         prefix: list[str] = ["skill-scanner"]
     else:
@@ -369,10 +429,30 @@ def run_cisco_scan(
     # is ever read, written or deleted here (TRDD-N4GLZXZ6).
     # ignore_cleanup_errors: uvx's grandchild can outlive the timeout kill and still
     # hold files in this dir; a failed cleanup must not turn a skipped scan into a crash.
+    # TRDD-DH9JVMUC: `uv run` discovers project files (pyproject.toml, uv.toml, .python-version,
+    # .venv) from its working directory. Measured on uv 0.13.9 with VIRTUAL_ENV unset: `uv run`
+    # executes an interpreter planted in the cwd's .venv, even with --isolated --no-project
+    # --no-config; uvx does not, and was measured ignoring a planted uv.toml and .python-version.
+    # So never let the plugin under scan be the launcher cwd: the scanner is started in
+    # tmp_dir instead, so the target goes in as an ABSOLUTE path (os.path.abspath, not resolve(),
+    # to keep the path the caller named): a relative target such as "." would point at tmp_dir
+    # once the cwd moves.
+    abs_plugin_path = Path(os.path.abspath(plugin_path))
+    if _path_is_inside(tempfile.gettempdir(), abs_plugin_path):
+        # TMPDIR points inside the target: no launch cwd outside it is available, and
+        # creating the temp dir would write into the target. Checked BEFORE anything is created.
+        return CiscoScanResult(
+            invoked=False,
+            findings=(),
+            skipped_reason="the temp dir is inside the scanned plugin; set TMPDIR outside it to run the scan",
+            raw_stdout="",
+            raw_stderr="",
+            exit_code=-1,
+        )
     with tempfile.TemporaryDirectory(prefix="cpv-cisco-", ignore_cleanup_errors=True) as tmp_dir:
         json_path = Path(tmp_dir) / "cisco-scan.json"
         cmd = build_scan_command(
-            plugin_path,
+            abs_plugin_path,
             json_output_path=json_path,
             policy=policy,
             use_behavioral=use_behavioral,
@@ -382,8 +462,9 @@ def run_cisco_scan(
         try:
             # issue #276: subprocess.run killed only uvx on timeout, leaving the
             # Python scanner grandchild running for hours; run it in its own
-            # process group so the whole tree is killed.
-            completed = _run_in_own_process_group(cmd, timeout_seconds)
+            # process group so the whole tree is killed. TRDD-DH9JVMUC: cwd=tmp_dir, never
+            # the caller cwd, which may sit inside the plugin under scan.
+            completed = _run_in_own_process_group(cmd, timeout_seconds, cwd=tmp_dir)
         except subprocess.TimeoutExpired as exc:
             return CiscoScanResult(
                 invoked=False,
@@ -404,9 +485,11 @@ def run_cisco_scan(
             )
 
         findings: tuple[CiscoFinding, ...] = ()
+        report_parsed = False
         if json_path.is_file():
             try:
                 findings = parse_findings(json_path.read_text(encoding="utf-8"))
+                report_parsed = True
             except (json.JSONDecodeError, OSError):
                 findings = ()
         elif completed.stdout.strip().startswith("{"):
@@ -414,8 +497,30 @@ def run_cisco_scan(
             # is set but the file write fails (e.g. read-only fs); fall back.
             try:
                 findings = parse_findings(completed.stdout)
+                report_parsed = True
             except json.JSONDecodeError:
                 findings = ()
+
+        if completed.returncode != 0 and not report_parsed:
+            # Lane C review C3: a non-zero exit with no parsable report means the scan did not
+            # run. Through cpv_orphan_guard.py (issue #276) a scanner that cannot be exec-ed
+            # exits 127 and a refused argv exits 3; a killed guard gives a negative code; a
+            # crashed scanner exits non-zero without writing JSON. Reporting any of these as
+            # invoked=True with no findings made validate_security record the step as RAN with
+            # 0 findings. invoked=False gives the INFO "skipped" row (step SKIPPED), as the
+            # FileNotFoundError path did before the guard. A non-zero exit WITH a report keeps
+            # its findings (the scanner may exit non-zero when it finds something). Fixed text:
+            # scanner stderr is never copied into the report (it may carry host paths).
+            hints = {3: " (orphan guard refused the command)", 127: " (the scanner could not be started)"}
+            hint = hints.get(completed.returncode, "")
+            return CiscoScanResult(
+                invoked=False,
+                findings=(),
+                skipped_reason=f"scanner invocation failed: exited {completed.returncode} with no report{hint}",
+                raw_stdout=completed.stdout,
+                raw_stderr=completed.stderr,
+                exit_code=completed.returncode,
+            )
 
         return CiscoScanResult(
             invoked=True,
@@ -503,4 +608,18 @@ def _relativise(file_path: str, plugin_root: Path) -> str:
     try:
         return str(candidate.relative_to(plugin_root))
     except ValueError:
+        pass
+    # TRDD-DH9JVMUC: the scanner now gets an absolute target, so it reports absolute
+    # paths even when the caller named the plugin relatively (e.g. "."). Retry against
+    # the absolute root so the report keeps the plugin-relative path, not a host path.
+    try:
+        return str(candidate.relative_to(os.path.abspath(plugin_root)))
+    except ValueError:
+        pass
+    # The caller may name the plugin through a symlink while the scanner reports real
+    # paths (or the reverse): compare both sides resolved, or the host path would leak.
+    # relative_to never yields a ".." path, so a file outside the plugin stays as given.
+    try:
+        return str(Path(os.path.realpath(candidate)).relative_to(os.path.realpath(plugin_root)))
+    except (ValueError, OSError):
         return file_path

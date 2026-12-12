@@ -79,7 +79,7 @@ One of N parallel per-plugin fixers (marketplace/list input resolved to
 
 Apply the standard validate → fix → re-validate loop to the whole plugin
 tree (no shard restrictions). If the plugin's finding count exceeds your
-safe-ceiling, run `scripts/cpv_batch_planner.py` on this single plugin and
+safe-ceiling, run `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_batch_planner.py` on this single plugin and
 consume the shard manifests **sequentially** within this same context.
 **Re-validation IS in scope** — run the final clean-room check before
 reporting.

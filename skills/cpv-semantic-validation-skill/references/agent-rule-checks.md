@@ -553,7 +553,7 @@ This rule is enforced architecturally: `validate_security.py` MUST NOT import fr
 
 ## Implementation status
 
-This file is the **specification** for the 7 agent-class checks. The programmatic prefilter functions live in `scripts/cpv_validation_common.py` (added in Phase B per the TRDD). The LLM-confirm half is invoked from the `cpv-semantic-validator-agent` agent's workflow as documented in `agents/cpv-semantic-validator-agent.md`.
+This file is the **specification** for the 7 agent-class checks. The programmatic prefilter functions live in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py` (added in Phase B per the TRDD). The LLM-confirm half is invoked from the `cpv-semantic-validator-agent` agent's workflow as documented in `agents/cpv-semantic-validator-agent.md`.
 
 Until Phase B ships the prefilter functions, the cpv-semantic-validator-agent MAY run these checks using inline regex (the patterns shown above are self-contained). After Phase B lands, the agent SHOULD switch to the canonical helpers via `from cpv_validation_common import rc49_prefilter, rc50_prefilter, rc64_prefilter, rc77_detect_shadow_features, rc78_find_unjustified_bins, rc99_prefilter, rc103_disposition`.
 

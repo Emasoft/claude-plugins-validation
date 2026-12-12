@@ -35,12 +35,12 @@ plugin/marketplace pair with placeholder substitution only.
 
 1. **Check env for `MARKETPLACE_PAT`** first (length only — never print the
    value). If unset, walk the user through creating one and exporting it.
-2. **Set the secret via `scripts/set_marketplace_pat.py`** — never improvise
+2. **Set the secret via `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py`** — never improvise
    `gh secret set`. Full rules and the forbidden-patterns list in
    [pat-secret-setup.md](references/pat-secret-setup.md).
    ```bash
-   uv run python scripts/set_marketplace_pat.py <plugin> <marketplace>
-   uv run python scripts/set_marketplace_pat.py --verify-only <plugin> <marketplace>
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" <plugin> <marketplace>
+   uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" --verify-only <plugin> <marketplace>
    ```
 3. Install `notify-marketplace.yml` on the plugin repo from the template.
 4. Verify the marketplace receiver exists on its default branch — create
@@ -53,7 +53,7 @@ Copy this checklist and track your progress:
 
 - [ ] Check env for `MARKETPLACE_PAT`
 - [ ] If absent, create PAT and export it
-- [ ] Run `scripts/set_marketplace_pat.py` (NEVER improvise `gh secret set`)
+- [ ] Run `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py` (NEVER improvise `gh secret set`)
 - [ ] Verify secret exists via `--verify-only`
 - [ ] Scaffold `notify-marketplace.yml`
 - [ ] Verify marketplace receiver exists
@@ -70,8 +70,8 @@ Copy this checklist and track your progress:
 
 | Symptom | Fix |
 |---------|-----|
-| `Bad credentials` / 401 | Rotate the PAT, then re-store it on both repos via `scripts/set_marketplace_pat.py` (never hand-roll `gh secret set` — see step 2) |
-| Env var set but secret-store fails 401/403 | `unset MARKETPLACE_PAT`, re-run the skill (which calls `scripts/set_marketplace_pat.py`), create a fresh token |
+| `Bad credentials` / 401 | Rotate the PAT, then re-store it on both repos via `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py` (never hand-roll `gh secret set` — see step 2) |
+| Env var set but secret-store fails 401/403 | `unset MARKETPLACE_PAT`, re-run the skill (which calls `${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py`), create a fresh token |
 | Dispatch never fires | Push to default branch; check `paths:` filter |
 | 404 from dispatch API | Fix `MARKETPLACE_OWNER` / `MARKETPLACE_REPO` |
 | Receiver never runs | Commit receiver workflow to marketplace default branch |
@@ -84,7 +84,7 @@ Plugin `claude-plugins-validation` → marketplace `Emasoft/emasoft-plugins`:
 
 ```bash
 [ -n "${MARKETPLACE_PAT:-}" ] && echo "reusing (${#MARKETPLACE_PAT} chars)"
-uv run python scripts/set_marketplace_pat.py \
+uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/set_marketplace_pat.py" \
   Emasoft/claude-plugins-validation Emasoft/emasoft-plugins
 # Copy references/notify-workflow-template.md → .github/workflows/notify-marketplace.yml,
 # fill MARKETPLACE_OWNER/MARKETPLACE_REPO, commit, push.

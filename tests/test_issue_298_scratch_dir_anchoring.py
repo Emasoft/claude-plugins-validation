@@ -9,6 +9,7 @@ built in tmp_path, plus the real predicate. No mocks.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -99,9 +100,52 @@ def test_end_to_end_nested_docs_dev_is_flagged(tmp_path: Path) -> None:
     assert _scan(tmp_path, "skills/demo/docs_dev/evil.md")
 
 
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _scan_in_repo(tmp_path: Path, rel: str, ignore: str) -> list[str]:
+    """Scan a real git repository: LINE at `rel` (gitignored by `ignore`, untracked) and at a tracked shipped file.
+
+    The tracked skills/demo/evil.md is the attack side: it must still fire, which proves the scan ran.
+    """
+    manifest = tmp_path / ".claude-plugin" / "plugin.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"name": "fp298", "version": "0.1.0"}), encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(f"{ignore}\n", encoding="utf-8")
+    for target in (tmp_path / rel, tmp_path / "skills" / "demo" / "evil.md"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"# Doc\n\n{LINE}\n", encoding="utf-8")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", ".gitignore", ".claude-plugin/plugin.json", "skills/demo/evil.md")
+    _git(tmp_path, "commit", "-q", "-m", "init")
+    report = ValidationReport()
+    vp._run_skillaudit_native(tmp_path, report)
+    return [str(r.file) for r in report.results if RULE in r.message]
+
+
 def test_end_to_end_top_level_docs_dev_is_not_flagged(tmp_path: Path) -> None:
-    """Control: the identical file at the top-level docs_dev/ stays skipped on a non-git tree."""
-    assert _scan(tmp_path, "docs_dev/evil.md") == []
+    """Control: in a real repository a top-level docs_dev/ file that git proves UNTRACKED stays skipped.
+
+    Adapted in lane-a3 (AQDK6633): with no git the same file is scanned, so the control moved into a real
+    repository. The gate is the scratch name plus git-proven untracked (`tracked_state`); the fixture also
+    gitignores the dir, but gitignore is not consulted. The tracked skills/demo/evil.md (attack side) must still fire.
+    """
+    hits = _scan_in_repo(tmp_path, "docs_dev/evil.md", "docs_dev/")
+    assert "docs_dev/evil.md" not in hits
+    assert "skills/demo/evil.md" in hits
+
+
+def test_end_to_end_top_level_docs_dev_is_flagged_without_git(tmp_path: Path) -> None:
+    """AQDK6633: a top-level docs_dev/ in a tree with NO git is scanned - git cannot vouch it is unshipped."""
+    assert not (tmp_path / ".git").exists()
+    assert _scan(tmp_path, "docs_dev/evil.md") == ["docs_dev/evil.md"]
 
 
 def test_end_to_end_nested_pycache_is_still_skipped(tmp_path: Path) -> None:

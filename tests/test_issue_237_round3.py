@@ -24,7 +24,16 @@ _LEAK = "/" + "/".join(("Users", "alicedev", "secret", "notes.txt"))
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+    # Global excludes and hooks off on every call, as in _aqdk6633_fixtures.git: the machine config must not decide
+    # what a fixture stages or commits.
+    base = ["git", "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null"]
+    subprocess.run([*base, *args], cwd=root, check=True, capture_output=True, text=True)
+
+
+def _commit(root: Path) -> None:
+    """TRDD-AQDK6633 WHY: git proves what ships only with a commit; with none every file is scanned, nothing is
+    pruned or exempt, so a fixture meant as a real repository commits."""
+    _git(root, "-c", "user.email=t@t.t", "-c", "user.name=t", "commit", "-qm", "x")
 
 
 def _plugin(root: Path) -> Path:
@@ -110,6 +119,7 @@ def test_tracked_vendor_dir_exempt_but_scanned(tmp_path: Path, vdir: str) -> Non
     _write(root, f"{vdir}/lib.md", f"cat {_LEAK}\n")
     _git(root, "init", "-q")
     _git(root, "add", ".claude-plugin/plugin.json", f"{vdir}/lib.md")
+    _commit(root)
     assert not _nonstd(root, vdir)
     report = cvc.ValidationReport()
     cvc.validate_no_absolute_paths(root, report, respect_gitignore=False)
@@ -121,6 +131,7 @@ def test_tracked_weird_dir_is_nonstandard(tmp_path: Path) -> None:
     _write(root, "weird/x.md", "x\n")
     _git(root, "init", "-q")
     _git(root, "add", ".claude-plugin/plugin.json", "weird/x.md")
+    _commit(root)
     assert _nonstd(root, "weird")
 
 
@@ -130,6 +141,7 @@ def test_gitmodules_entry_without_gitlink_not_exempt(tmp_path: Path) -> None:
     _write(root, "extlib/x.md", "x\n")
     _git(root, "init", "-q")
     _git(root, "add", ".claude-plugin/plugin.json", ".gitmodules", "extlib/x.md")
+    _commit(root)
     assert _nonstd(root, "extlib")
 
 
@@ -138,6 +150,7 @@ def test_index_gitlink_dir_is_exempt(tmp_path: Path) -> None:
     (root / "extlib").mkdir()
     _git(root, "init", "-q")
     _git(root, "add", ".claude-plugin/plugin.json")
+    _commit(root)
     _git(root, "update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",extlib")
     assert cvc._is_vendored_root_dir("extlib", root)
     assert not _nonstd(root, "extlib")
@@ -156,6 +169,7 @@ def test_skip_dir_pruned_only_when_untracked(tmp_path: Path, track: bool, respec
     _git(root, "add", ".claude-plugin/plugin.json")
     if track:
         _git(root, "add", f"{sdir}/out.md")
+    _commit(root)
     abs_report = cvc.ValidationReport()
     cvc.validate_no_absolute_paths(root, abs_report, respect_gitignore=respect_gitignore)
     private_report = cvc.ValidationReport()
@@ -199,6 +213,7 @@ def test_fsmonitor_hook_never_runs(tmp_path: Path) -> None:
     hook.chmod(0o755)
     _git(root, "init", "-q")
     _git(root, "add", ".claude-plugin/plugin.json")
+    _commit(root)
     _git(root, "config", "core.fsmonitor", str(hook))
     cvc.is_vendored_path(Path("node_modules/x.md"), root)
     # `status` is the git command that does consult core.fsmonitor; _git_run must

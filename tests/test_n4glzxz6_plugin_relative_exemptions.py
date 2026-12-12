@@ -74,6 +74,28 @@ def _plugin(base: Path, parent: str, *, git: bool = False) -> Path:
     return plug
 
 
+# TRDD-AQDK6633: git flags that isolate the fixture from the machine git config (no signing, no hooks).
+_GIT_ISOLATED = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "core.hooksPath=/dev/null",
+]
+
+
+def _commit_only(root: Path, tracked: list[str]) -> None:
+    """A REAL repository with ONE commit holding exactly ``tracked``; every other file stays untracked."""
+    subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), *_GIT_ISOLATED, "add", "--", *tracked], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *_GIT_ISOLATED, "commit", "-q", "-m", "fixture"], check=True, capture_output=True
+    )
+
+
 def _native_count(plug: Path) -> int:
     report = ValidationReport()
     vp._run_skillaudit_native(plug, report)
@@ -182,19 +204,31 @@ def test_cisco_filter_regression_neutral_parents(tmp_path: Path, parent: str) ->
     assert vs.make_skillaudit_should_skip(plug)(str(plug / "skills" / "s" / "payload.md"), 1) is False
 
 
+# TRDD-AQDK6633: rewritten from a no-git fixture; the name skip is kept on a committed repo (dir untracked, not ignored); its reversal where git proves nothing is a main-agent reading, re-askable, not an owner ruling.
 def test_in_plugin_reports_dev_dir_is_exempt_but_tracked_reports_is_not(tmp_path: Path) -> None:
-    """A reports_dev/ folder INSIDE the plugin keeps its exemption; reports/ is tracked (#270) and is NOT exempt."""
+    """Committed repo: an untracked reports_dev/ folder INSIDE the plugin keeps its exemption; reports/ is tracked (#270) and is NOT exempt."""
     plug = _plugin(tmp_path, "clean")
     inside = plug / "reports_dev"
     inside.mkdir()
     (inside / "x.md").write_text(PAYLOAD, encoding="utf-8")
-    assert vs.make_cisco_should_skip(plug)(str(inside / "x.md"), 1) is True
-    assert vs.make_skillaudit_should_skip(plug)("reports_dev/x.md", 1) is True
     tracked = plug / "reports"
     tracked.mkdir()
     (tracked / "x.md").write_text(PAYLOAD, encoding="utf-8")
+    _commit_only(plug, ["skills/s/SKILL.md", PAYLOAD_REL, "reports/x.md"])
+    assert vs.make_cisco_should_skip(plug)(str(inside / "x.md"), 1) is True
+    assert vs.make_skillaudit_should_skip(plug)("reports_dev/x.md", 1) is True
     assert vs.make_cisco_should_skip(plug)(str(tracked / "x.md"), 1) is False
     assert vs.make_skillaudit_should_skip(plug)("reports/x.md", 1) is False
+
+
+def test_in_plugin_reports_dev_dir_is_scanned_without_git(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 (main-agent reading, re-askable): with no git nothing proves reports_dev/ unshipped, so it is not exempt."""
+    plug = _plugin(tmp_path, "clean")
+    inside = plug / "reports_dev"
+    inside.mkdir()
+    (inside / "x.md").write_text(PAYLOAD, encoding="utf-8")
+    assert vs.make_cisco_should_skip(plug)(str(inside / "x.md"), 1) is False
+    assert vs.make_skillaudit_should_skip(plug)("reports_dev/x.md", 1) is False
 
 
 def test_pytest_tmp_root_matches_none_of_the_predicates(tmp_path: Path) -> None:
@@ -251,12 +285,15 @@ def test_native_walker_still_skips_inplugin_cache_dir(tmp_path: Path) -> None:
 # --- filter_scannable_files: root spelling differs from the supplied path spelling ---------------
 
 
+# TRDD-AQDK6633: split; root-spelling intent kept on a committed repo (real .git); the forged-.git no-git companion below rests on a main-agent reading, re-askable, not an owner ruling.
 @pytest.mark.parametrize("cruft", [".git", "node_modules"])
 def test_filter_scannable_files_tier1_applies_across_root_spellings(tmp_path: Path, cruft: str) -> None:
-    """Root given via a symlink, file given resolved: an in-plugin `.git/` or `node_modules/` file is still filtered."""
+    """Committed repo, root given via a symlink, file given resolved: an in-plugin `.git/` or untracked
+    `node_modules/` file is still filtered."""
     real = tmp_path / "real"
     plug_real = _plugin(real, "clean")
-    (plug_real / cruft).mkdir()
+    _commit_only(plug_real, ["skills/s/SKILL.md", PAYLOAD_REL])
+    (plug_real / cruft).mkdir(exist_ok=True)
     (plug_real / cruft / "inner.md").write_text(PAYLOAD, encoding="utf-8")
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory=True)
@@ -266,8 +303,40 @@ def test_filter_scannable_files_tier1_applies_across_root_spellings(tmp_path: Pa
     assert [p.name for p in kept] == ["payload.md"]
 
 
+def test_filter_scannable_files_forged_git_folder_without_git_is_scanned(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 (main-agent reading, re-askable): with no repository a forged `.git/` folder proves nothing,
+    so a file under it is kept like every other file on disk."""
+    real = tmp_path / "real"
+    plug_real = _plugin(real, "clean")
+    (plug_real / ".git").mkdir()
+    (plug_real / ".git" / "inner.md").write_text(PAYLOAD, encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    plug_link = link / "clean" / "plug"
+    supplied = [(plug_real / ".git" / "inner.md").resolve(), (plug_real / PAYLOAD_REL).resolve()]
+    kept = na.filter_scannable_files(plug_link, supplied)
+    assert sorted(p.name for p in kept) == ["inner.md", "payload.md"]
+
+
+# TRDD-AQDK6633: rewritten from a git-init-without-commit fixture; owner answer 2026-11-29 "Treat as absent" (no commit proves nothing, scan everything); a committed repo keeps tracked-files scope.
 def test_filter_scannable_files_unshipped_check_applies_across_root_spellings(tmp_path: Path) -> None:
-    """Git plugin, root given via a symlink, files resolved: a gitignored untracked file is still filtered out."""
+    """Committed git plugin, root given via a symlink, files resolved: a gitignored untracked file is still filtered out."""
+    real = tmp_path / "real"
+    plug_real = _plugin(real, "clean")
+    (plug_real / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    _commit_only(plug_real, ["skills/s/SKILL.md", PAYLOAD_REL, ".gitignore"])
+    (plug_real / "scratch").mkdir()
+    (plug_real / "scratch" / "x.md").write_text(PAYLOAD, encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    plug_link = link / "clean" / "plug"
+    supplied = [(plug_real / "scratch" / "x.md").resolve(), (plug_real / PAYLOAD_REL).resolve()]
+    kept = na.filter_scannable_files(plug_link, supplied)
+    assert [p.name for p in kept] == ["payload.md"]
+
+
+def test_filter_scannable_files_no_commit_repo_scans_gitignored_file_across_root_spellings(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 owner answer 2026-11-29: a .git with no commit proves nothing, so the gitignored file is kept."""
     real = tmp_path / "real"
     plug_real = _plugin(real, "clean", git=True)
     (plug_real / ".gitignore").write_text("scratch/\n", encoding="utf-8")
@@ -279,7 +348,7 @@ def test_filter_scannable_files_unshipped_check_applies_across_root_spellings(tm
     plug_link = link / "clean" / "plug"
     supplied = [(plug_real / "scratch" / "x.md").resolve(), (plug_real / PAYLOAD_REL).resolve()]
     kept = na.filter_scannable_files(plug_link, supplied)
-    assert [p.name for p in kept] == ["payload.md"]
+    assert sorted(p.name for p in kept) == ["payload.md", "x.md"]
 
 
 def test_filter_scannable_files_force_added_file_under_ignored_dir_is_scanned_across_root_spellings(

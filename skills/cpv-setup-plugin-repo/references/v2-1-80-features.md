@@ -39,7 +39,7 @@ tools:
 ---
 ```
 
-Validator: the `VALID_TOOLS` allowlist in `scripts/cpv_validation_common.py` (the `Monitor` entry). Referenced by name rather than line number because line numbers drift on every edit.
+Validator: the `VALID_TOOLS` allowlist in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py` (the `Monitor` entry). Referenced by name rather than line number because line numbers drift on every edit.
 
 ## userConfig (plugin.json)
 
@@ -99,7 +99,7 @@ Since Claude Code **v2.1.207**, `${user_config.*}` is **rejected in a shell-form
 
 Plugin option values (`pluginConfigs`) are also no longer read from project-level `.claude/settings.json` as of v2.1.207 — only user, `--settings`, and managed settings are honored.
 
-Validator: `scripts/validate_plugin.py` — `validate_manifest` enforces the 5-type whitelist and required-`title`/`type` fields (CPV v2.22.4+).
+Validator: `${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py` — `validate_manifest` enforces the 5-type whitelist and required-`title`/`type` fields (CPV v2.22.4+).
 
 ## channels (plugin.json)
 
@@ -124,7 +124,7 @@ Channel declarations for message injection. Each channel has a required `server`
 }
 ```
 
-Validator: `validate_channels_structure` in `scripts/validate_plugin.py`.
+Validator: `validate_channels_structure` in `${CLAUDE_PLUGIN_ROOT}/scripts/validate_plugin.py`.
 
 ## CLAUDE_PLUGIN_OPTION_<KEY> env vars
 
@@ -152,7 +152,7 @@ Use in SKILL.md bodies, hook scripts, and MCP args:
 Default workspace: `${CLAUDE_PLUGIN_OPTION_WORKSPACE_DIR}`.
 ```
 
-Validator: the `CLAUDE_PLUGIN_OPTION_<KEY>` env-name whitelist (the `^CLAUDE_PLUGIN_OPTION_[A-Z][A-Z0-9_]*$` allowlist pattern) in `scripts/cpv_validation_common.py`.
+Validator: the `CLAUDE_PLUGIN_OPTION_<KEY>` env-name whitelist (the `^CLAUDE_PLUGIN_OPTION_[A-Z][A-Z0-9_]*$` allowlist pattern) in `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_validation_common.py`.
 
 ## Inline marketplace (settings.json)
 

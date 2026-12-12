@@ -33,19 +33,40 @@ def _git(repo: Path, *args: str) -> None:
 # ── Case 3: shellcheck/shfmt path discovery respects the shipped surface ──
 
 
-def test_shell_script_paths_skips_gitignored_untracked(tmp_path: Path) -> None:
-    """A gitignored+untracked `downloads_dev/dev.sh` is NOT linted (absent from a
-    CI checkout), while a tracked `hook.sh` IS — issue #176 case 3."""
-    repo = tmp_path / "plug"
+def _shell_tree(repo: Path) -> None:
+    """A tracked `hook.sh` (staged) and a gitignored, untracked `downloads_dev/dev.sh`."""
     (repo / "downloads_dev").mkdir(parents=True)
     (repo / "hook.sh").write_text("#!/usr/bin/env bash\necho hi\n")
     (repo / "downloads_dev" / "dev.sh").write_text("#!/usr/bin/env bash\necho dev\n")
     (repo / ".gitignore").write_text("downloads_dev/\n")
     _git(repo, "init")
     _git(repo, "add", "hook.sh", ".gitignore")  # stage the shipped files
+
+
+def test_shell_script_paths_skips_gitignored_untracked(tmp_path: Path) -> None:
+    """A gitignored+untracked `downloads_dev/dev.sh` is NOT linted (absent from a
+    CI checkout), while a tracked `hook.sh` IS — issue #176 case 3."""
+    repo = tmp_path / "plug"
+    _shell_tree(repo)
+    # TRDD-AQDK6633: git proves what ships only with a commit; a staged-only index proves nothing.
+    _git(
+        repo,
+        "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+        "-c", "user.email=t@t.t", "-c", "user.name=t",
+        "commit", "-qm", "x",
+    )
     paths = _shell_script_paths(repo)
     assert "hook.sh" in paths
     assert not any("downloads_dev" in p for p in paths)
+
+
+def test_shell_script_paths_no_commit_lints_gitignored_untracked(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 twin: with no commit git proves nothing, so the gitignored script is linted too."""
+    repo = tmp_path / "plug"
+    _shell_tree(repo)
+    paths = _shell_script_paths(repo)
+    assert "hook.sh" in paths
+    assert any("downloads_dev" in p for p in paths)
 
 
 def test_shell_script_paths_keeps_tracked_gitignored(tmp_path: Path) -> None:
@@ -57,6 +78,13 @@ def test_shell_script_paths_keeps_tracked_gitignored(tmp_path: Path) -> None:
     (repo / ".gitignore").write_text("shipped.sh\n")  # ignore a file that IS tracked
     _git(repo, "init")
     _git(repo, "add", "-f", "shipped.sh", ".gitignore")  # force-add despite ignore → tracked
+    # TRDD-AQDK6633: without a commit nothing is ever skipped, so this test could not fail.
+    _git(
+        repo,
+        "-c", "core.excludesFile=/dev/null", "-c", "core.hooksPath=/dev/null",
+        "-c", "user.email=t@t.t", "-c", "user.name=t",
+        "commit", "-qm", "x",
+    )
     paths = _shell_script_paths(repo)
     assert "shipped.sh" in paths
 
