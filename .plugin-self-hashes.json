@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-13T00:00:37+00:00",
+  "computed_at": "2026-12-13T03:42:33+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:51aaa42cf68c9b8d8eb1f28579d6f94ca90e7631f43f5c9c4bd4f7a7545f2a8e",
@@ -29,7 +29,7 @@
     ".trashcan/.gitkeep": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     ".trashcan/README.txt": "sha256:3106acc9af8415d37610ef0b9f138dc9622f25f81ac37a31f24a9ebd2d25f30f",
     "CHANGELOG.md": "sha256:67ba147d2768a7730330aa37c4c78aa2ca001ffbc9ea1e0b8393051ecacd18ef",
-    "CLAUDE.md": "sha256:7660d1671334417593492a1717f61c43674ff5e6be64622a074a5c5b5acba05b",
+    "CLAUDE.md": "sha256:177113f37ad36b89c1d89968948746665543545ad6b3ed8b7675f40e86f0223f",
     "LICENSE": "sha256:f79aeb8187cb5e63d27261eba76a2d771292c27489645b3410bd5e67edc02f5d",
     "README.md": "sha256:5107dff440f95b3c84b524be77b00b1244d996648a2bb540a1d955165feab45c",
     "agents/cpv-agent.md": "sha256:4ab58b011fd3c7db37362f064796f6ed5f5cc177c1fdc48f141d1ddbe64214cf",
