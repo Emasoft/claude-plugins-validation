@@ -5336,6 +5336,173 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
                    f"nothing, or the network was unreachable).{NC}")
             cprint(f"  {YELLOW}  Check with: git ls-remote --tags {publish_remote} '*{_verify_tag}'{NC}")
 
+
+_DEFAULT_BRANCH_NAMES = ("main", "master")
+
+
+def _current_branch(root: Path) -> str:
+    """Short name of the checked-out branch, or '' when HEAD is detached or unreadable."""
+    try:
+        r = subprocess.run(
+            [_exe("git"), "symbolic-ref", "--short", "-q", "HEAD"],
+            capture_output=True, text=True, cwd=str(root), check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _git_value(root: Path, args: list[str]) -> str:
+    """Stdout of a read-only git command with trailing newlines removed, '' on any failure."""
+    try:
+        r = subprocess.run(
+            [_exe("git"), *args], capture_output=True, text=True, cwd=str(root),
+            check=False, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.rstrip("\n") if r.returncode == 0 else ""
+
+
+def _run_release_checks(root: Path, dry_run: bool) -> None:
+    """The validation stages that run before any version change, in the same order as
+    the full pipeline in main(). --prepare and --release-reviewed run them too, so no
+    mode skips a check (issue #313: keep every existing validation)."""
+    stage_bypass_guard()
+    stage_check_clean(root, dry_run)
+    stage_lint(root)
+    stage_tests(root)
+    stage_validate(root)
+    stage_secret_scan(root)
+    stage_fork_parity(root)
+    stage_ci_preflight(root)
+    stage_marketplace_registration(root)
+    stage_consistency(root)
+
+
+def stage_prepare_commit(root: Path, new_ver: str, dry_run: bool) -> None:
+    """--prepare (issue #313): commit the version bump, badges and changelog on a
+    FEATURE branch and stop. No tag, no push: the commit is meant for a pull request.
+    Refuses on the default branch and on a detached HEAD."""
+    branch = _current_branch(root)
+    if not branch or branch in _DEFAULT_BRANCH_NAMES:
+        cprint(f"{RED}--prepare commits release metadata for review, so it needs a feature "
+               f"branch; HEAD is on '{branch or 'a detached commit'}'. Create a branch first.{NC}")
+        sys.exit(1)
+    expected_subject = f"chore: bump version to {new_ver}"
+    if dry_run:
+        cprint(f"  Would commit on branch {branch}: {expected_subject} (no tag, no push)")
+        return
+    run(["git", "add", "-u"], cwd=root)
+    for _gen in (".claude-plugin/plugin.json", "CHANGELOG.md", "README.md", "pyproject.toml", "uv.lock"):
+        if (root / _gen).exists():
+            run(["git", "add", "--", _gen], cwd=root)
+    _agent_slug = (_plugin_name(root) or "").replace("@", "")
+    _commit_args = ["commit", "-m", expected_subject]
+    if _agent_slug:
+        _commit_args += ["-m", f"Agent: {_agent_slug}"]
+    run_program("git", _commit_args, cwd=root)
+    cprint(f"  {GREEN}Prepared {new_ver} on branch {branch}. Open a pull request, get it reviewed "
+           f"and merged, then run publish.py --release-reviewed on the default branch.{NC}")
+
+
+def stage_release_reviewed(root: Path, dry_run: bool) -> str:
+    """--release-reviewed (issue #313): release the reviewed, merged commit WITHOUT a new
+    commit. HEAD must be the tip of the publish remote's default branch; neither release
+    tag may exist on the remote (an unreadable remote refuses). Tags HEAD, re-checks the
+    snapshot, pushes ONLY the two tags. Returns the version being released."""
+    publish_remote = _publish_remote(root)
+    branch = _current_branch(root)
+    if branch not in _DEFAULT_BRANCH_NAMES:
+        cprint(f"{RED}--release-reviewed runs on the default branch ({'/'.join(_DEFAULT_BRANCH_NAMES)}); "
+               f"HEAD is on '{branch or 'a detached commit'}'.{NC}")
+        sys.exit(1)
+    fetched = run_program("git", ["fetch", "--quiet", publish_remote, branch], cwd=root,
+                          check=False, capture=True)
+    if fetched.returncode != 0:
+        cprint(f"{RED}Could not fetch {publish_remote}/{branch}; refusing to release a commit "
+               f"that cannot be compared with the remote.{NC}")
+        sys.exit(1)
+    head = _git_value(root, ["rev-parse", "--verify", "HEAD^{commit}"])
+    tip = _git_value(root, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"])
+    if not head or head != tip:
+        cprint(f"{RED}HEAD ({head[:8] or 'unreadable'}) is not the tip of {publish_remote}/{branch} "
+               f"({tip[:8] or 'unreadable'}): the reviewed commit must be the merged one. "
+               f"Pull the merge first.{NC}")
+        sys.exit(1)
+    new_ver = get_current_version(root)
+    if not new_ver:
+        cprint(f"{RED}Cannot read the version from .claude-plugin/plugin.json{NC}")
+        sys.exit(1)
+    tag = f"v{new_ver}"
+    dep_tag = _dependency_tag_name(root, new_ver)
+    tags = [tag, *([dep_tag] if dep_tag else [])]
+    for _t in tags:
+        state = _remote_tag_state(root, _t)
+        if state is None:
+            cprint(f"{RED}The publish remote's tags cannot be read; refusing to release {_t}.{NC}")
+            sys.exit(1)
+        if state is True:
+            cprint(f"{RED}Tag {_t} is already on {publish_remote}: version {new_ver} is already "
+                   f"released. Prepare a new version.{NC}")
+            sys.exit(1)
+    if dry_run:
+        cprint(f"  Would tag {head[:8]} as {' and '.join(tags)} and push only those tags to {publish_remote}")
+        return new_ver
+    for _t, _msg in [(tag, f"Release {tag}"), *([(dep_tag, f"{_plugin_name(root)} {new_ver}")] if dep_tag else [])]:
+        if not _ensure_tag_at_head(root, _t, _msg):
+            sys.exit(1)
+    problem = _release_snapshot_problem(root, head, tags)
+    if problem:
+        cprint(f"  {RED}Refusing to push (boundary: before push): {problem}{NC}")
+        sys.exit(1)
+    owner, repo = _resolve_owner_repo(root)
+    _ensure_gh_auth(owner, repo)
+    cprint(f"  {BLUE}$ git push --atomic {publish_remote} {' '.join(tags)}{NC}")
+    try:
+        _res = git_with_retry(
+            _resolve_argv0(["git", "push", "--atomic", publish_remote, *tags]),
+            cwd=str(root), timeout=_PUSH_TIMEOUT_SEC, max_attempts=_PUSH_MAX_ATTEMPTS,
+            env={**os.environ, _PUBLISH_REMOTE_ENV: publish_remote},
+        )
+    except subprocess.CalledProcessError as _exc:
+        if _exc.output:
+            print(_exc.output, end="", flush=True)
+        if _exc.stderr:
+            print(_exc.stderr, file=sys.stderr, end="")
+        raise
+    if _res.stdout:
+        print(_res.stdout, end="", flush=True)
+    if _res.stderr:
+        print(_res.stderr, file=sys.stderr, end="")
+    for _t in tags:
+        if _remote_tag_exists(root, _t):
+            cprint(f"  {GREEN}Verified on remote: {_t}{NC}")
+        else:
+            cprint(f"  {YELLOW}Could NOT verify {_t} on remote. Check with: "
+                   f"git ls-remote --tags {publish_remote} '*{_t}'{NC}")
+    return new_ver
+def run_prepare_mode(root: Path, current: str, new_ver: str, dry_run: bool) -> int:
+    """--prepare (issue #313): the validation stages, then version, badges and changelog
+    committed on a feature branch. No tag, no push."""
+    _run_release_checks(root, dry_run)
+    stage_bump(root, new_ver, dry_run)
+    stage_update_badges(root, current, new_ver, dry_run)
+    stage_changelog(root, new_ver, dry_run)
+    stage_prepare_commit(root, new_ver, dry_run)
+    return 0
+
+
+def run_release_reviewed_mode(root: Path, dry_run: bool) -> int:
+    """--release-reviewed (issue #313): the validation stages, then tag and push only the
+    tags of the merged commit, then the same post-release steps as the full pipeline."""
+    _run_release_checks(root, dry_run)
+    released = stage_release_reviewed(root, dry_run)
+    stage_gh_release(root, released, dry_run)
+    stage_verify_ci_green(root, dry_run)
+    stage_install_smoke(root, released, dry_run)
+    cprint(f"\n{GREEN}{BOLD}Released {released} from the reviewed commit.{NC}")
+    return 0
 def stage_gh_release(root: Path, new_ver: str, dry_run: bool) -> None:
     """Step 15: Create GitHub release via gh CLI.
 
@@ -6036,6 +6203,12 @@ def main() -> int:
                             help="Force a minor bump (override auto-detection)")
     mode_group.add_argument("--major", action="store_const", dest="bump", const="major",
                             help="Force a major bump (override auto-detection)")
+    parser.add_argument("--prepare", action="store_true",
+                        help="Commit the version bump, badges and changelog on a feature branch for a pull request; "
+                             "no tag, no push (issue #313)")
+    parser.add_argument("--release-reviewed", action="store_true", dest="release_reviewed",
+                        help="Release the already merged, reviewed commit: tag HEAD and push only the tags, "
+                             "no new commit (issue #313)")
     parser.add_argument("--dry-run", action="store_true", help="Preview only, no changes")
     parser.add_argument("--remote", metavar="NAME", default=None,
                         help="Git remote to publish to (default: $CPV_PUBLISH_REMOTE, else origin). "
@@ -6094,6 +6267,16 @@ def main() -> int:
     # to abort.
     _describe_publish_remote(root)
 
+    if args.prepare and args.release_reviewed:
+        cprint(f"{RED}--prepare and --release-reviewed are different steps; run one.{NC}")
+        return 1
+    if args.release_reviewed:
+        if args.bump:
+            cprint(f"{RED}--release-reviewed releases the version already in plugin.json; "
+                   f"it takes no --patch/--minor/--major.{NC}")
+            return 1
+        return run_release_reviewed_mode(root, args.dry_run)
+
     # Full publish pipeline — auto-detect bump type unless user forced one.
     # Idempotency: read REMOTE plugin.json (<publish remote>/master) as the bump
     # baseline. When local is ahead (interrupted publish: bumped + committed
@@ -6117,6 +6300,8 @@ def main() -> int:
     cprint(f"\n{BOLD}Publish pipeline: {current} -> {new_ver}{NC}")
     if args.dry_run:
         cprint(f"{YELLOW}(dry-run mode — no changes will be made){NC}")
+    if args.prepare:
+        return run_prepare_mode(root, current, new_ver, args.dry_run)
 
     # Gate 0: reject bypass attempts BEFORE running any other stage.
     # Pipeline order (per the cornerstone rule "every push is a bump"):
