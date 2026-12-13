@@ -33,6 +33,17 @@ def test_an_unclosed_quote_in_code_is_still_doubt() -> None:
     assert _lexer_may_misread_strings("const a = 'unclosed;\nconst b = 2;\n") is True
 
 
-def test_a_quote_bearing_regex_the_lexer_did_not_take_whole_is_still_doubt() -> None:
-    # An unlexable source stays doubt: an unterminated template literal.
+def test_an_unterminated_template_literal_is_still_doubt() -> None:
     assert _lexer_may_misread_strings("const a = `never closed;\n") is True
+
+
+def test_slashes_inside_strings_templates_and_regexes_are_not_read_as_comments() -> None:
+    # The mask trusts the lexer's comment tokens, so a `//` inside a string, a template
+    # or a regex must not be taken for a comment start. Each source is lexed as code.
+    assert _lexer_may_misread_strings("const u = \"http://x'\";\nconst b = 1;\n") is False
+    assert _lexer_may_misread_strings("const u = `a // it's`;\nconst b = 1;\n") is False
+    assert _lexer_may_misread_strings("if (/a\\/\\/b/.test(x)) y();\n") is False
+
+
+def test_a_real_unclosed_quote_after_a_comment_is_still_doubt() -> None:
+    assert _lexer_may_misread_strings("// ok\nconst a = 'oops;\n") is True
