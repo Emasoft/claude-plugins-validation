@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 _BAD = re.compile(r"worktree list[^\n`]*\|[^\n`]*awk\s+'\{print \$1\}'")
 
-
+_BAD = re.compile(r"worktree list[^\n`]*\|[^\n`]*(awk\s+'(NR==1)?\{print \$1\}'|cut\s+-d)")  # scans agents/, skills/, references/ only
 def _docs():
     for sub in ("agents", "skills", "references"):
         yield from (ROOT / sub).rglob("*.md")

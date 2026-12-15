@@ -125,7 +125,7 @@ def test_c1_skips_a_shadowed_on(tmp_path: Path) -> None:
 
 
 def test_c1_event_table_is_the_2_1_332_list() -> None:
-    """The event table holds the 171 EventName literals of the 2.1.332 types under 28 namespaces."""
+    """The event table holds the 171 EventName literals of the 2.1.332 types plus session.state (2.1.347 probe), 28 namespaces."""
     assert len(_EVENT_NAMES) == 172 and len(_EVENT_NAMESPACES) == 28
     assert "session.state" in _EVENT_NAMES  # issue 327: native validate 2.1.347 accepts it
     assert {"turn.step", "ui.view", "wasm.compile", "classic.WorktreeRemove", "agent.call"} <= _EVENT_NAMES
