@@ -63,18 +63,34 @@ def test_release_reviewed_refuses_a_feature_branch(emitted, monkeypatch, rerun_r
     assert exc.value.code == 1
 
 
-def test_release_reviewed_refuses_a_version_already_released(emitted, monkeypatch, rerun_repo) -> None:
+def test_release_reviewed_refuses_a_version_already_released(emitted, monkeypatch, rerun_repo, capsys) -> None:
     _stub_github(emitted, monkeypatch)
+    (rerun_repo / "CHANGELOG.md").write_text("# Changelog\n\n## [0.1.0] - 2026-12-13\n\n- prepared\n")
+    _git(rerun_repo, "add", "CHANGELOG.md")
+    _git(rerun_repo, "commit", "-q", "-m", "chore: bump version to 0.1.0")
     _git(rerun_repo, "push", "-q", "origin", "HEAD")
     _git(rerun_repo, "tag", "-a", "v0.1.0", "-m", "x")
     _git(rerun_repo, "push", "-q", "origin", "v0.1.0")
     with pytest.raises(SystemExit) as exc:
         emitted.stage_release_reviewed(rerun_repo, False)
     assert exc.value.code == 1
+    assert "already on" in capsys.readouterr().out
+
+
+def test_release_reviewed_refuses_a_tip_with_no_changelog_section(emitted, monkeypatch, rerun_repo) -> None:
+    _stub_github(emitted, monkeypatch)
+    _git(rerun_repo, "push", "-q", "origin", "HEAD")
+    with pytest.raises(SystemExit) as exc:
+        emitted.stage_release_reviewed(rerun_repo, False)
+    assert exc.value.code == 1
+    assert _remote_tags(rerun_repo) == []
 
 
 def test_release_reviewed_tags_the_merged_commit_and_pushes_only_tags(emitted, monkeypatch, rerun_repo) -> None:
     _stub_github(emitted, monkeypatch)
+    (rerun_repo / "CHANGELOG.md").write_text("# Changelog\n\n## [0.1.0] - 2026-12-13\n\n- prepared\n")
+    _git(rerun_repo, "add", "CHANGELOG.md")
+    _git(rerun_repo, "commit", "-q", "-m", "chore: bump version to 0.1.0")
     _git(rerun_repo, "push", "-q", "origin", "HEAD")
     head_before = _git(rerun_repo, "rev-parse", "HEAD").strip()
     released = emitted.stage_release_reviewed(rerun_repo, False)

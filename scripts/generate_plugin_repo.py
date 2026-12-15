@@ -5364,22 +5364,6 @@ def _git_value(root: Path, args: list[str]) -> str:
     return r.stdout.rstrip("\n") if r.returncode == 0 else ""
 
 
-def _run_release_checks(root: Path, dry_run: bool) -> None:
-    """The validation stages that run before any version change, in the same order as
-    the full pipeline in main(). --prepare and --release-reviewed run them too, so no
-    mode skips a check (issue #313: keep every existing validation)."""
-    stage_bypass_guard()
-    stage_check_clean(root, dry_run)
-    stage_lint(root)
-    stage_tests(root)
-    stage_validate(root)
-    stage_secret_scan(root)
-    stage_fork_parity(root)
-    stage_ci_preflight(root)
-    stage_marketplace_registration(root)
-    stage_consistency(root)
-
-
 def stage_prepare_commit(root: Path, new_ver: str, dry_run: bool) -> None:
     """--prepare (issue #313): commit the version bump, badges and changelog on a
     FEATURE branch and stop. No tag, no push: the commit is meant for a pull request.
@@ -5434,6 +5418,17 @@ def stage_release_reviewed(root: Path, dry_run: bool) -> str:
     if not new_ver:
         cprint(f"{RED}Cannot read the version from .claude-plugin/plugin.json{NC}")
         sys.exit(1)
+    # Issue #313: "the reviewed commit" must really be a prepared release: the merged tip has
+    # to carry a CHANGELOG section for this version (what --prepare wrote), otherwise any
+    # unreleased tip of the default branch would be tagged.
+    try:
+        _changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        _changelog = ""
+    if not re.search(rf"^##\s*\[?v?{re.escape(new_ver)}\]?(?:\s|$)", _changelog, re.MULTILINE):
+        cprint(f"{RED}CHANGELOG.md has no section for {new_ver}: this tip was not prepared "
+               f"with --prepare. Refusing to release it.{NC}")
+        sys.exit(1)
     tag = f"v{new_ver}"
     dep_tag = _dependency_tag_name(root, new_ver)
     tags = [tag, *([dep_tag] if dep_tag else [])]
@@ -5482,27 +5477,6 @@ def stage_release_reviewed(root: Path, dry_run: bool) -> str:
             cprint(f"  {YELLOW}Could NOT verify {_t} on remote. Check with: "
                    f"git ls-remote --tags {publish_remote} '*{_t}'{NC}")
     return new_ver
-def run_prepare_mode(root: Path, current: str, new_ver: str, dry_run: bool) -> int:
-    """--prepare (issue #313): the validation stages, then version, badges and changelog
-    committed on a feature branch. No tag, no push."""
-    _run_release_checks(root, dry_run)
-    stage_bump(root, new_ver, dry_run)
-    stage_update_badges(root, current, new_ver, dry_run)
-    stage_changelog(root, new_ver, dry_run)
-    stage_prepare_commit(root, new_ver, dry_run)
-    return 0
-
-
-def run_release_reviewed_mode(root: Path, dry_run: bool) -> int:
-    """--release-reviewed (issue #313): the validation stages, then tag and push only the
-    tags of the merged commit, then the same post-release steps as the full pipeline."""
-    _run_release_checks(root, dry_run)
-    released = stage_release_reviewed(root, dry_run)
-    stage_gh_release(root, released, dry_run)
-    stage_verify_ci_green(root, dry_run)
-    stage_install_smoke(root, released, dry_run)
-    cprint(f"\n{GREEN}{BOLD}Released {released} from the reviewed commit.{NC}")
-    return 0
 def stage_gh_release(root: Path, new_ver: str, dry_run: bool) -> None:
     """Step 15: Create GitHub release via gh CLI.
 
@@ -6270,12 +6244,10 @@ def main() -> int:
     if args.prepare and args.release_reviewed:
         cprint(f"{RED}--prepare and --release-reviewed are different steps; run one.{NC}")
         return 1
-    if args.release_reviewed:
-        if args.bump:
-            cprint(f"{RED}--release-reviewed releases the version already in plugin.json; "
-                   f"it takes no --patch/--minor/--major.{NC}")
-            return 1
-        return run_release_reviewed_mode(root, args.dry_run)
+    if args.release_reviewed and args.bump:
+        cprint(f"{RED}--release-reviewed releases the version already in plugin.json; "
+               f"it takes no --patch/--minor/--major.{NC}")
+        return 1
 
     # Full publish pipeline — auto-detect bump type unless user forced one.
     # Idempotency: read REMOTE plugin.json (<publish remote>/master) as the bump
@@ -6294,14 +6266,17 @@ def main() -> int:
     # empty. Local is then the baseline UNLESS HEAD is the bump commit of an
     # interrupted first publish: _resolve_release_version resumes from the pre-bump
     # version instead of bumping again (first-publish resume, fail-closed).
-    remote = _read_remote_version(root)
-    current, new_ver = _resolve_release_version(root, local, remote, args.bump)
-
-    cprint(f"\n{BOLD}Publish pipeline: {current} -> {new_ver}{NC}")
+    if args.release_reviewed:
+        # Issue #313: the version is whatever plugin.json already says (it was bumped in the
+        # reviewed commit); there is no remote baseline to compare.
+        current = new_ver = local
+        cprint(f"\n{BOLD}Release of the reviewed commit: {new_ver}{NC}")
+    else:
+        remote = _read_remote_version(root)
+        current, new_ver = _resolve_release_version(root, local, remote, args.bump)
+        cprint(f"\n{BOLD}Publish pipeline: {current} -> {new_ver}{NC}")
     if args.dry_run:
         cprint(f"{YELLOW}(dry-run mode — no changes will be made){NC}")
-    if args.prepare:
-        return run_prepare_mode(root, current, new_ver, args.dry_run)
 
     # Gate 0: reject bypass attempts BEFORE running any other stage.
     # Pipeline order (per the cornerstone rule "every push is a bump"):
@@ -6328,10 +6303,20 @@ def main() -> int:
     stage_ci_preflight(root)  # MANDATORY — the gates validate_plugin omits
     stage_marketplace_registration(root)  # Gate 6 parity with CPV's own publish.py
     stage_consistency(root)
-    stage_bump(root, new_ver, args.dry_run)
-    stage_update_badges(root, current, new_ver, args.dry_run)
-    stage_changelog(root, new_ver, args.dry_run)
-    stage_commit_and_push(root, new_ver, args.dry_run)
+    if args.release_reviewed:
+        # Issue #313: the reviewed commit is already merged. No bump and no new commit:
+        # tag HEAD and push only the tags, then the same post-release steps below.
+        stage_release_reviewed(root, args.dry_run)  # new_ver already equals plugin.json
+    else:
+        stage_bump(root, new_ver, args.dry_run)
+        stage_update_badges(root, current, new_ver, args.dry_run)
+        stage_changelog(root, new_ver, args.dry_run)
+        if args.prepare:
+            # Issue #313: version, badges and changelog committed on a feature branch for
+            # review: no tag, no push.
+            stage_prepare_commit(root, new_ver, args.dry_run)
+            return 0
+        stage_commit_and_push(root, new_ver, args.dry_run)
     stage_gh_release(root, new_ver, args.dry_run)
     # Runs AFTER the release on purpose — it verifies the commit that actually
     # shipped. Never aborts (the release is already public; see its docstring).

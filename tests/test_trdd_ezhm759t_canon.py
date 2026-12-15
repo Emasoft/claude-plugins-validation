@@ -129,12 +129,14 @@ def test_print_gates_output_matches_the_stage_label_count() -> None:
     # 14. Assert every numbered stage is actually invoked.
     main_body = src[src.index("def main() -> int:"):src.index('if __name__ == "__main__":')]
     # `stage_bypass_guard()` takes no arguments — anchor on the call, not on `root`.
-    called = set(re.findall(r"^    (stage_\w+)\(", main_body, re.MULTILINE))
+    # Any indentation: the mode branches (issue #313) call stages from inside an if/else.
+    called = set(re.findall(r"^\s+(stage_\w+)\(", main_body, re.MULTILINE))
     defined = set(re.findall(r"^def (stage_\w+)\(", src, re.MULTILINE))
     assert defined - called == set(), f"stage(s) defined but never called by main(): {defined - called}"
-    # 15 numbered + the 2 unnumbered post-release stages.
-    assert len(called) == total + 2, (
-        f"main() calls {len(called)} stages; expected {total} numbered + 2 post-release"
+    # 15 numbered + the 2 unnumbered post-release stages + the 2 unnumbered mode stages
+    # (--prepare and --release-reviewed, issue #313).
+    assert len(called) == total + 2 + 2, (
+        f"main() calls {len(called)} stages; expected {total} numbered + 2 post-release + 2 mode"
     )
     # A NAME check is not a CALL check either: `stage_x` could appear in main()
     # as a bare reference. Every stage but the argument-less bypass guard must be
@@ -230,7 +232,8 @@ def test_row7_a_stale_tag_is_moved_to_head_or_refused() -> None:
     src = _src()
     assert "def _ensure_tag_at_head(" in src
     assert "already exists locally — skipping tag step" not in src
-    assert src.count("_ensure_tag_at_head(root,") == 2, "release + dependency tag must both route through it"
+    # 3 = release tag + dependency tag in stage 14, plus the loop in stage_release_reviewed (issue #313).
+    assert src.count("_ensure_tag_at_head(root,") == 3, "every release tag must route through it"
     # Fail-closed on both "cannot read the remote" and "already published".
     assert "REFUSING to move" in src
     assert "ALREADY ON ORIGIN" in src
