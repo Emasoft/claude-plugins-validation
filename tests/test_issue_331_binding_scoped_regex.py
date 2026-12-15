@@ -107,3 +107,16 @@ def test_option_name_table_row_is_not_privilege_escalation() -> None:
 )
 def test_privilege_controls_still_fire(src: str) -> None:
     assert _hits(src, "PRIVILEGE_ESC"), src
+
+
+def test_issue_330_quote_regex_elsewhere_does_not_put_the_file_in_doubt() -> None:
+    """A quote-bearing regex literal elsewhere must not stop the .test() clear (issue 330)."""
+    src = (
+        "const q = /[\"']/;\n"
+        "function f(seg: string) {\n"
+        "  if (/(?:\\||;|&&)\\s*(?:bash|sh|curl)\\b/.test(seg)) return true;\n"
+        "  return false;\n}\n"
+    )
+    assert not _hits(src, "CMD_INJECTION"), _hits(src, "CMD_INJECTION")
+    # control: the same words in a plain string handed to an exec call still fire
+    assert _hits('const q = /["\']/;\nexecSync("a; bash");\n', "CMD_INJECTION")
