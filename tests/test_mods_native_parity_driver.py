@@ -129,7 +129,7 @@ def test_event_table_pin_matches_manifest_and_workflow():
     pinned = re.search(r"CLAUDE_CODE_VERSION:\s*\"([^\"]+)\"", workflow)
     assert pinned is not None
     assert pinned.group(1) == EVENT_TABLE_CLAUDE_VERSION
-    assert len(_EVENT_NAMES) == 171
+    assert len(_EVENT_NAMES) == 172
 
 
 def test_drift_pin_text_warns_only_when_the_cli_is_not_the_pinned_release():

@@ -2262,6 +2262,152 @@ def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
     return found
 
 
+# Issue #331 / #332 — binding-scoped consumption. A regex literal that is stored in a
+# non-exported const (alone, or as the regex slot of one row of a const array of
+# ``[name, /re/]`` rows) and whose binding is only ever consumed by ``.test(`` /
+# ``.exec(`` is matched against, never run. Proof, every part required: the rule is
+# CMD_INJECTION or PERSISTENCE; the line has no exec sink and no regex-to-text escape;
+# every catalog match lies in a quote-free regex literal body that the lexer took whole;
+# the literal is the whole initializer (``const NAME = /re/;``) or the second element of
+# a row (``["name", /re/],``) of ``const NAME = [`` ; the const is not exported; and every
+# other reference to the binding, with comments blanked, is ``NAME.test(`` / ``NAME.exec(``,
+# a ``for (const [a, b] of NAME)`` whose ``b`` is itself only ``.test(`` / ``.exec(``, or
+# ``NAME.map(([a]) =>`` that reads the name slot alone. Any other reference keeps the
+# finding at catalog severity (the regex handed to a call, ``.source``, a template).
+_BINDING_SINGLE_HEAD_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*const\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*RegExp\s*)?=\s*$"
+)
+_BINDING_ROW_HEAD_RE: Final[re.Pattern[str]] = re.compile(r"^\s*\[\s*(?:\"[^\"\\\n]*\"|'[^'\\\n]*')\s*,\s*$")
+_BINDING_TABLE_DECL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*const\s+(?P<name>[A-Za-z_$][\w$]*)\b[^=\n]*=\s*\[\s*$"
+)
+_BINDING_SINGLE_TAIL_RE: Final[re.Pattern[str]] = re.compile(r"^\s*;?\s*(?://.*)?$")
+_BINDING_ROW_TAIL_RE: Final[re.Pattern[str]] = re.compile(r"^\s*\]\s*,?\s*(?://.*)?$")
+
+
+def _code_text_without_comments(source: str) -> str | None:
+    """``source`` with every comment token blanked (same length, newlines kept), or
+    ``None`` when it cannot be lexed."""
+    toks = _source_facts(source).toks()
+    if toks is None:
+        return None
+    chars = list(source)
+    for kind, start, end in toks:
+        if kind == "comment":
+            for k in range(start, end):
+                if chars[k] != "\n":
+                    chars[k] = " "
+    return "".join(chars)
+
+
+def _binding_only_consumed_by_match(code: str, name: str, decl_line_start: int, decl_line_end: int, table: bool) -> bool:
+    """True iff every reference to ``name`` in ``code`` outside the declaration line
+    is an allowed consumption (see the proof list above)."""
+    if re.search(rf"\bexport\s*\{{[^}}]*\b{re.escape(name)}\b|\bexport\s+default\s+{re.escape(name)}\b", code):
+        return False
+    regex_vars: list[str] = []
+    allowed: set[int] = set()
+    for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code):
+        if decl_line_start <= m.start() < decl_line_end:
+            continue
+        tail = code[m.end() :]
+        if not table and re.match(r"\s*\.\s*(?:test|exec)\s*\(", tail):
+            allowed.add(m.start())
+            continue
+        if table:
+            head = code[max(0, m.start() - 120) : m.start()]
+            loop = re.search(
+                r"for\s*\(\s*(?:const|let)\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*\]\s*of\s*$", head
+            )
+            if loop and re.match(r"\s*\)", tail):
+                regex_vars.append(loop.group(2))
+                allowed.add(m.start())
+                continue
+            if re.match(r"\s*\.\s*map\s*\(\s*\(\s*\[\s*[A-Za-z_$][\w$]*\s*\]\s*\)\s*=>", tail):
+                allowed.add(m.start())
+                continue
+    for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code):
+        if decl_line_start <= m.start() < decl_line_end or m.start() in allowed:
+            continue
+        return False
+    if not allowed:  # a binding never matched against is stored, not consumed: no proof
+        return False
+    for var in regex_vars:
+        for m in re.finditer(rf"(?<![\w$.]){re.escape(var)}(?![\w$])", code):
+            before = code[max(0, m.start() - 120) : m.start()]
+            if re.search(r"for\s*\(\s*(?:const|let)\s*\[\s*[A-Za-z_$][\w$]*\s*,\s*$", before):
+                continue
+            if re.match(r"\s*\.\s*(?:test|exec)\s*\(", code[m.end() :]):
+                continue
+            return False
+    return True
+
+
+def _regex_only_in_tested_binding(source: str, line_idx: int, rule_id: str) -> bool:
+    """True iff every ``rule_id`` catalog match on line ``line_idx`` sits in a regex
+    literal held by a non-exported binding that is only matched against (proof above)."""
+    facts = _source_facts(source)
+    line = facts.lines[line_idx]
+    if _line_has_exec_sink(line) or _REGEX_TEXT_ESCAPE_RE.search(line):
+        return False
+    patterns = _catalog_rule_patterns(rule_id)
+    spans = _js_regex_literal_spans(line)
+    toks = facts.toks()
+    code = _code_text_without_comments(source)
+    if patterns is None or spans is None or toks is None or code is None or len(spans) != 1:
+        return False
+    opener, body_end, end = spans[0]
+    body = line[opener + 1 : body_end]
+    idx = facts.tok_index(facts.offsets[line_idx] + opener)
+    if any(q in body for q in "\x27\"`") or idx is None or toks[idx][0] != "other":
+        return False
+    found = False
+    for pat in patterns:
+        for pm in pat.finditer(line):
+            found = True
+            if not (opener + 1 <= pm.start() and pm.end() <= body_end):
+                return False
+    if not found:
+        return False
+    head, tail = line[:opener], line[end:]
+    single = _BINDING_SINGLE_HEAD_RE.match(head)
+    if single is not None and _BINDING_SINGLE_TAIL_RE.match(tail):
+        name, table = single.group("name"), False
+    elif _BINDING_ROW_HEAD_RE.match(head) and _BINDING_ROW_TAIL_RE.match(tail):
+        name, table = "", True
+        for up in range(line_idx - 1, -1, -1):
+            row = facts.lines[up]
+            if re.match(r"^\s*\]", row):
+                return False
+            decl = _BINDING_TABLE_DECL_RE.match(row)
+            if decl is not None:
+                name = decl.group("name")
+                decl_idx = up
+                break
+        if not name:
+            return False
+    else:
+        return False
+    decl_line = line_idx if not table else decl_idx
+    if re.match(r"^\s*export\b", facts.lines[decl_line]):
+        return False
+    return _binding_only_consumed_by_match(
+        code, name, facts.offsets[decl_line], facts.offsets[decl_line] + len(facts.lines[decl_line]), table
+    )
+
+
+_OPTION_NAME_TABLE_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*[A-Za-z_$][\w$-]*\s*:\s*\[\s*(?:(?:\"-{1,2}[\w-]+\"|'-{1,2}[\w-]+')\s*,?\s*)+\]\s*,?\s*(?://.*)?$"
+)
+
+
+def _line_is_option_name_table_row(line: str) -> bool:
+    """True iff ``line`` is a whole object-literal row ``key: ["--opt", "-o", ...]``
+    whose every element is an option-shaped string (issue #329). Nothing is called on
+    the line, so an exec sink, a call parenthesis or any other text keeps the finding."""
+    return _OPTION_NAME_TABLE_ROW_RE.match(line) is not None and not _line_has_exec_sink(line)
+
+
 # Issue #314 — CRED_ENV_READ on non-credential configuration and key matching.
 # (1) Catalog pattern ``read(...)\.env\b`` is not word-anchored, so the
 #     ``read`` inside ``threadsEnv`` plus the property ``KEYS.server_threads.env``
@@ -5106,6 +5252,20 @@ def classify(
         and not _lexer_may_misread_strings(source)
         and _cmd_injection_only_in_tested_regex(source, line_idx)
     ):
+        return "safe_literal"
+
+    # Issue #331 / #332 — the same proof for a regex held by a non-exported const (or
+    # a row of a const table) that is only ever matched against.
+    if (
+        rule_id in ("CMD_INJECTION", "PERSISTENCE")
+        and not _lexer_may_misread_strings(source)
+        and _regex_only_in_tested_binding(source, line_idx, rule_id)
+    ):
+        return "safe_literal"
+
+    # Issue #329 — a line that is only a table row of option-shaped string literals
+    # (``sudo: ["--setuid", "-u"],``) names options, it does not run them.
+    if rule_id == "PRIVILEGE_ESC" and _line_is_option_name_table_row(line):
         return "safe_literal"
 
     # r04 obra FP iter1 (2026-05-27) — SHELL_EXEC pattern matched on

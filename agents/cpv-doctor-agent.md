@@ -122,7 +122,7 @@ and `references/finding-codes.md`.
 
 ## Output format
 
-Write ALL findings (validator + D1..D9) to ONE markdown report at `$MAIN_ROOT/reports_dev/cpv-plugin-diagnoser-agent/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md` (`$MAIN_ROOT` = `git worktree list | head -n1 | awk '{print $1}'`). Sections: title/Generated/Target/Mode header, `## Severity summary` (one-line counts), `## Findings by recipe` (Schema-validation + D1..D9 + TOTAL severity matrix), `## Schema-correctness findings (validator)` (severity / RC-id / file / line / message rows), `## Design-correctness findings (D1..D9)` (same rows keyed DOC-id), `## Verdict` (VALID / INVALID). Exact template: **`references/cpv-doctor-recipes.md` §4**.
+Write ALL findings (validator + D1..D9) to ONE markdown report at `$MAIN_ROOT/reports_dev/cpv-plugin-diagnoser-agent/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md` (`$MAIN_ROOT` = `git worktree list --porcelain | sed -n '1s/^worktree //p'`). Sections: title/Generated/Target/Mode header, `## Severity summary` (one-line counts), `## Findings by recipe` (Schema-validation + D1..D9 + TOTAL severity matrix), `## Schema-correctness findings (validator)` (severity / RC-id / file / line / message rows), `## Design-correctness findings (D1..D9)` (same rows keyed DOC-id), `## Verdict` (VALID / INVALID). Exact template: **`references/cpv-doctor-recipes.md` §4**.
 
 ## Return contract
 

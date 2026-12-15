@@ -1047,9 +1047,10 @@ EVENT_TABLE_CLAUDE_VERSION: Final = "2.1.332"
 # C1: every event name of Claude Code 2.1.332, the 171 string literals of `EventName` in the types that
 # release writes (.claude-plugin/types/claude-code/index.d.ts, first line "Written by Claude Code 2.1.332"),
 # read with the TypeScript checker; one fixture hooking all 171 passes native validate (probe e-all-events).
-# PINNED TO 2.1.332: a later release that adds an event makes this table refuse it until it is regenerated
-# (the TypeScript checker over `EventName`, script in reports_dev/mods-expert/batch2) and diffed; the CI
-# cross-check against native validate is what notices.
+# PINNED TO 2.1.332 plus ONE name taken from a later release: `session.state` (issue 327), which native validate
+# on 2.1.347 accepts (hand probe); the other events added after 2.1.332 are NOT checked. A later release that adds
+# an event makes this table refuse it until it is regenerated (the TypeScript checker over `EventName`, script in
+# reports_dev/mods-expert/batch2) and diffed; the CI cross-check against native validate is what notices.
 _EVENT_NAMES = frozenset(
     """
     agent.call agent.limits agent.list agent.offer agent.register agent.report agent.spawn
@@ -1070,7 +1071,7 @@ _EVENT_NAMES = frozenset(
     prompt.section prompt.submit prompt.suggest session.append session.attach session.authorize
     session.compact session.cwd session.detach session.end session.id session.identity session.info
     session.machine session.measure session.messages session.model session.receive session.redact
-    session.repo session.root session.send session.start session.stop session.surface session.surfaces
+    session.repo session.root session.send session.start session.state session.stop session.surface session.surfaces
     session.turns session.usage session.version settings.read skill.prompt state.get state.set
     store.delete store.get store.keys store.set telemetry.log telemetry.mark theme.clear theme.set
     tool.call tool.check tool.describe tool.judge tool.list tool.offer tool.register tool.run turn.abort

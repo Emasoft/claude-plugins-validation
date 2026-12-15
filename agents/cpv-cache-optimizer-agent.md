@@ -76,7 +76,7 @@ Both the assignment AND the use must happen IN THE SAME Bash tool call — shell
 
 ```bash
 # All of this is ONE Bash tool call.
-MAIN_ROOT="$(git worktree list 2>/dev/null | head -n1 | awk '{print $1}')"
+MAIN_ROOT="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
 [ -z "$MAIN_ROOT" ] && MAIN_ROOT="${CLAUDE_PROJECT_DIR:-$(pwd)}"   # fallback only for non-git
 TS="$(date +%Y%m%d_%H%M%S%z)"
 SLUG="$(basename "<plugin_or_project_path>")"
