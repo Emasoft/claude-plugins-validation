@@ -3191,6 +3191,8 @@ _SYSTEM_LOGIN_NAMES: frozenset[str] = frozenset({"root", "runner"})
 # real login that equals a placeholder (a person whose login is literally `user`
 # or `me`) cannot be told apart from the placeholder and is not registered. It
 # must never be consulted to ALLOW a path (issue #257 item 1).
+# Issue #322: made-up accounts that only a Markdown document may use as an example home path.
+_MARKDOWN_PLACEHOLDER_ACCOUNTS: frozenset[str] = frozenset({"dev", "u", "developer", "tester", "someone"})
 _NON_PERSONAL_LOGIN_NAMES = EXAMPLE_USERNAMES | _SYSTEM_LOGIN_NAMES
 
 
@@ -9983,6 +9985,13 @@ def scan_file_for_absolute_paths(
                 extracted_username = username_match.group(1).lower()
                 # Skip example usernames in documentation
                 if extracted_username in EXAMPLE_USERNAMES:
+                    continue
+                # Issue #322 item 3: in Markdown (task cards, specs) a made-up account such as
+                # `dev` or `u` names nobody; the CRITICAL private-username scan does not use this
+                # set, so a real login is still found there.
+                if extracted_username in _MARKDOWN_PLACEHOLDER_ACCOUNTS and str(rel_path).lower().endswith(
+                    (".md", ".markdown")
+                ):
                     continue
                 # Issue #285 (owner decision 2026-11-28, TRDD-DH3PAC5I): an OS system
                 # profile (Default, Public, All Users, Shared) is not a person, so no
