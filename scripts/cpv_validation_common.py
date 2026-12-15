@@ -3192,7 +3192,7 @@ _SYSTEM_LOGIN_NAMES: frozenset[str] = frozenset({"root", "runner"})
 # or `me`) cannot be told apart from the placeholder and is not registered. It
 # must never be consulted to ALLOW a path (issue #257 item 1).
 # Issue #322: made-up accounts that only a Markdown document may use as an example home path.
-_MARKDOWN_PLACEHOLDER_ACCOUNTS: frozenset[str] = frozenset({"dev", "u", "developer", "tester", "someone"})
+_MARKDOWN_PLACEHOLDER_ACCOUNTS: frozenset[str] = frozenset({"u", "tester", "someone"})  # not `dev`: issue 257 pins it as a real-looking login
 _NON_PERSONAL_LOGIN_NAMES = EXAMPLE_USERNAMES | _SYSTEM_LOGIN_NAMES
 
 

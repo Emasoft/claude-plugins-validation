@@ -29,7 +29,7 @@ def _majors(rel: str, text: str) -> list[str]:
     return [r.message for r in report.results if r.level == "MAJOR" and "Absolute path" in r.message]
 
 
-@pytest.mark.parametrize("account", ["dev", "u", "developer"])
+@pytest.mark.parametrize("account", ["u", "tester", "someone"])
 def test_placeholder_account_in_markdown_is_not_flagged(account: str) -> None:
     assert _majors("design/tasks/card.md", f"Input: /Users/{account}/proj/src/a.ts\n") == []
 
@@ -38,7 +38,8 @@ def test_placeholder_account_in_markdown_is_not_flagged(account: str) -> None:
     ("rel", "text"),
     [
         ("design/tasks/card.md", "Leak: /Users/realperson/proj/a.ts\n"),
-        ("src/a.py", "p = '/Users/dev/proj/a.ts'\n"),
+        ("design/tasks/card.md", "Leak: /Users/dev/proj/a.ts\n"),  # dev stays a real-looking login (issue 257)
+        ("src/a.py", "p = '/Users/u/proj/a.ts'\n"),
         ("hooks/run.sh", "cd /Users/u/proj\n"),
     ],
 )
