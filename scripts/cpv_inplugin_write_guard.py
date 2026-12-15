@@ -335,6 +335,41 @@ def _skip_cmdsub(line: str, i: int) -> int:
     return i
 
 
+# Issue #281 — in Markdown PROSE a `>` between plain words is a separator (a vitest
+# breadcrumb ``suite name > index.ts builds the window``), not a redirect. Cleared ONLY
+# when, in a prose line outside every fence: the text before the `>` (back to the last
+# `;` `&` `|`) is two or more plain words (letters, apostrophes, hyphens, trailing
+# punctuation only: no path, quote, `$`, backtick or digit), none of them a command that
+# produces output; and the destination is followed by more prose words. A one-word
+# producer (``gen > run.sh``), a path (``./gen.sh > run.sh``), a known producer
+# (``echo x > run.sh``), a quoted or substituted left side, and a destination that
+# ends the line or the command all keep firing.
+_PROSE_PRODUCER_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:echo|printf|cat|tee|sed|awk|curl|wget|python3?|node|bun|deno|jq|sort|uniq|ls|date|git|npm|npx|pnpm|yarn"
+    r"|uv|cargo|go|make|sh|bash|zsh|env|printenv|head|tail|cut|tr|grep|rg|find|xargs|dd|cp|base64|openssl|gpg|diff"
+    r"|tar|unzip|perl|ruby|php|lua|pwsh|powershell|cmd|type|yes|seq|rev|fold|nl|paste|column|expand|install)\b",
+    re.IGNORECASE,
+)
+_PROSE_PLAIN_WORD_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z][A-Za-z'-]*[:,.;]?")
+
+
+def _prose_gt_is_separator(line: str, gt_at: int, dest_end: int) -> bool:
+    """True iff the `>` at ``gt_at`` of the Markdown prose ``line`` is a breadcrumb
+    separator (proof in the comment above); ``dest_end`` ends the destination token."""
+    gt = line.find(">", gt_at)
+    if gt < 0:
+        return False
+    left = re.split(r"[;&|]", line[:gt])[-1].split()
+    # Only the last three words decide plainness: a breadcrumb may follow a long log line, and a
+    # parenthesised word ("(the control)") is still plain. A quote, path, `$` or digit among them is not.
+    if len(left) < 2 or any(_PROSE_PLAIN_WORD_RE.fullmatch(w.strip("()")) is None for w in left[-3:]):
+        return False
+    if any(_PROSE_PRODUCER_RE.fullmatch(w.strip("():,.;")) for w in left[-6:]):
+        return False
+    after = line[dest_end:]
+    return re.match(r"\s+[A-Za-z]", after) is not None
+
+
 def _dest_token(line: str, match: re.Match[str], group: int = 1) -> str:
     """The full destination token for ``match`` group ``group``.
 
@@ -2109,6 +2144,9 @@ def _regex_path_findings(
         for pat in _SHELL_WRITE_PATTERNS:
             mo = pat.search(line)
             if mo is None:
+                continue
+            # Issue #281: a prose breadcrumb separator is not a redirect (proof at _prose_gt_is_separator).
+            if ctx.prose and pat is _SHELL_WRITE_PATTERNS[0] and _prose_gt_is_separator(line, mo.start(), mo.end(1)):
                 continue
             dst = _dest_token(line, mo)
             written.add(_bare(dst))
