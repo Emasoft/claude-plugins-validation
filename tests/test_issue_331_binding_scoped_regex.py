@@ -92,8 +92,12 @@ def test_persistence_controls_still_fire(src: str) -> None:
     assert _hits(src, "PERSISTENCE"), src
 
 
-def test_option_name_table_row_is_not_privilege_escalation() -> None:
-    src = 'const W: Record<string, string[]> = {\n  doas: ["--set-uid", "--user"],\n  sudo: ["--setuid", "--setgid", "-u"],\n};\n'
+_OPTS = 'const W: Record<string, string[]> = {\n  doas: ["--set-uid", "--user"],\n  sudo: ["--setuid", "--setgid", "-u"],\n};\n'
+_MEMBER = "export function takes(w: string, o: string) { return (W[w] ?? []).includes(o); }\n"
+
+
+def test_option_name_table_only_membership_tested_is_not_privilege_escalation() -> None:
+    src = _OPTS + _MEMBER
     assert not _hits(src, "PRIVILEGE_ESC"), _hits(src, "PRIVILEGE_ESC")
 
 
@@ -103,10 +107,33 @@ def test_option_name_table_row_is_not_privilege_escalation() -> None:
         'spawn("sudo", ["--setuid", "root"]);\n',
         'const a = ["--setuid", userInput];\n',
         'chmod(f, "u+s");\nsetuid(0);\n',
+        # the table is never tested: stored, not consumed
+        _OPTS,
+        # the table is handed to a process call on another line
+        _OPTS + _MEMBER + 'spawn("sudo", W.sudo);\n',
+        # the table is spread into an argument list
+        _OPTS + _MEMBER + 'spawn("x", [...W.sudo]);\n',
+        # exported table
+        "export " + _OPTS + _MEMBER,
     ],
 )
 def test_privilege_controls_still_fire(src: str) -> None:
     assert _hits(src, "PRIVILEGE_ESC"), src
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        # an element of the table passed to a call
+        _TABLE + _LOOP + "run(DENY[0][1]);\n",
+        # the regex slot copied to a local and used
+        _TABLE + "for (const [n, rx] of DENY) { let r = rx; use(r); }\n",
+        # a same-named parameter handed to an exec call
+        _TABLE + _LOOP + "function f(DENY: string[]) { return exec(DENY[0]); }\n",
+    ],
+)
+def test_aliasing_and_shadowing_controls_still_fire(src: str) -> None:
+    assert _hits(src, "CMD_INJECTION"), src
 
 
 def test_issue_330_quote_regex_elsewhere_does_not_put_the_file_in_doubt() -> None:

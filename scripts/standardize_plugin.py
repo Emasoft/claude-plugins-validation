@@ -1905,7 +1905,9 @@ def _resolved_cpv_ref() -> str:
         return "master"
 
 
-def _repin_workflow_text(content: str, resolved: str) -> tuple[str, set[str]]:
+def _repin_workflow_text(
+    content: str, resolved: str, kept: set[str] | None = None
+) -> tuple[str, set[str]]:
     """Rewrite every STALE CPV ref in ``content`` to ``@{resolved}``.
 
     Returns ``(new_content, stale_refs)`` where ``stale_refs`` is the set of the
@@ -1914,13 +1916,37 @@ def _repin_workflow_text(content: str, resolved: str) -> tuple[str, set[str]]:
     a correctly-pinned workflow comes back byte-identical with an empty set.
     Kept as a free function (not an in-loop closure) so the per-file replacement
     binds ``resolved`` cleanly and is unit-testable on raw text.
+
+    Never DOWNGRADES (issue #325): an invalid ref naming a CPV version NEWER than
+    ``resolved`` (a scaffold pinned to v5.33.1 while the resolver reports the
+    older installed v5.31.0) is left exactly as written. It is not in
+    ``stale_refs``; it is added to ``kept`` when that set is given, so the caller
+    can report it. Only the literal CPV tag shapes are parsed: the plugin-tag
+    form, the single-dash form and the bare semver, each with an optional
+    pre-release. Any other invalid ref, such as ``evil--v99.0.0`` or a branch
+    name, is still re-pinned.
     """
     stale_refs: set[str] = set()
+    version_re = re.compile(
+        r"^(?:claude-plugins-validation-{1,2})?v?(\d+)\.(\d+)\.(\d+)"
+        r"((?:[-+][0-9A-Za-z.+-]+)?)$"
+    )
+    resolved_match = version_re.match(resolved)
+
+    def _version_key(m: re.Match[str]) -> tuple[int, int, int, int]:
+        # A release outranks its own pre-release: 5.31.0 is newer than 5.31.0-rc.1.
+        return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
 
     def _replace(m: re.Match[str]) -> str:
         ref = m.group("ref")
         if _cpv_ref_is_valid(ref):
             return m.group(0)
+        pinned_match = version_re.match(ref)
+        if pinned_match is not None and resolved_match is not None:
+            if _version_key(pinned_match) > _version_key(resolved_match):
+                if kept is not None:
+                    kept.add(ref)
+                return m.group(0)
         stale_refs.add(ref)
         return f"{m.group('prefix')}{resolved}"
 
@@ -1952,10 +1978,17 @@ def repin_stale_cpv_ref(plugin_path: Path, dry_run: bool = False) -> list[str]:
             content = wf.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
-        new_content, stale_refs = _repin_workflow_text(content, resolved)
+        kept: set[str] = set()
+        new_content, stale_refs = _repin_workflow_text(content, resolved, kept)
+        rel = wf.relative_to(plugin_path)
+        if kept:
+            kept_list = ", ".join(f"@{r}" for r in sorted(kept))
+            notes.append(
+                f"left newer invalid CPV ref ({kept_list}) in {rel}: "
+                f"not downgraded to @{resolved}; the CPV validator still flags it"
+            )
         if not stale_refs:
             continue
-        rel = wf.relative_to(plugin_path)
         stale_list = ", ".join(f"@{r}" for r in sorted(stale_refs))
         if dry_run:
             notes.append(f"[dry-run] would re-pin stale CPV ref ({stale_list}) → @{resolved} in {rel}")

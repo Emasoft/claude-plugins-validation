@@ -532,6 +532,20 @@ def validate_rules_directory(
     lang = _dominant_language(char_counts)
     total_chars = sum(char_counts.values())
 
+    # Issue 309: report how much of the total comes from rules/ subfolders.
+    # INFO only: every file stays counted in the budget (nothing is skipped), so a
+    # loaded subfolder that pushes the total over budget still warns below.
+    subfolder_flags = [len(p.relative_to(rules_dir).parts) > 1 for p in rule_files]
+    if any(subfolder_flags):
+        top_text = "\n".join(c for c, sub in zip(all_content, subfolder_flags) if not sub)
+        sub_text = "\n".join(c for c, sub in zip(all_content, subfolder_flags) if sub)
+        top_tokens, _ = estimate_tokens(top_text)
+        sub_tokens, _ = estimate_tokens(sub_text)
+        report.info(
+            f"Rules token split: top-level ~{top_tokens:,} estimated tokens, "
+            f"rules/ subfolders ~{sub_tokens:,} estimated tokens (both counted in the budget)"
+        )
+
     if estimated_tokens > MAX_RULES_TOKENS:
         report.warning(
             f"Total rules content is ~{estimated_tokens:,} estimated tokens "
