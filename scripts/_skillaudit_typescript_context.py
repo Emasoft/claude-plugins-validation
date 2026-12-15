@@ -2307,7 +2307,7 @@ def _binding_only_consumed_by_match(code: str, name: str, decl_line_start: int, 
         return False
     regex_vars: list[str] = []
     allowed: set[int] = set()
-    for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code):
+    for m in re.finditer(rf"(?<![\w$])(?<![^.]\.){re.escape(name)}(?![\w$])", code):
         if decl_line_start <= m.start() < decl_line_end:
             continue
         tail = code[m.end() :]
@@ -2326,14 +2326,14 @@ def _binding_only_consumed_by_match(code: str, name: str, decl_line_start: int, 
             if re.match(r"\s*\.\s*map\s*\(\s*\(\s*\[\s*[A-Za-z_$][\w$]*\s*\]\s*\)\s*=>", tail):
                 allowed.add(m.start())
                 continue
-    for m in re.finditer(rf"(?<![\w$.]){re.escape(name)}(?![\w$])", code):
+    for m in re.finditer(rf"(?<![\w$])(?<![^.]\.){re.escape(name)}(?![\w$])", code):
         if decl_line_start <= m.start() < decl_line_end or m.start() in allowed:
             continue
         return False
     if not allowed:  # a binding never matched against is stored, not consumed: no proof
         return False
     for var in regex_vars:
-        for m in re.finditer(rf"(?<![\w$.]){re.escape(var)}(?![\w$])", code):
+        for m in re.finditer(rf"(?<![\w$])(?<![^.]\.){re.escape(var)}(?![\w$])", code):
             before = code[max(0, m.start() - 120) : m.start()]
             if re.search(r"for\s*\(\s*(?:const|let)\s*\[\s*[A-Za-z_$][\w$]*\s*,\s*$", before):
                 continue
@@ -2406,6 +2406,50 @@ def _line_is_option_name_table_row(line: str) -> bool:
     whose every element is an option-shaped string (issue #329). Nothing is called on
     the line, so an exec sink, a call parenthesis or any other text keeps the finding."""
     return _OPTION_NAME_TABLE_ROW_RE.match(line) is not None and not _line_has_exec_sink(line)
+
+
+_OPTION_TABLE_DECL_RE: Final[re.Pattern[str]] = re.compile(r"^\s*const\s+(?P<name>[A-Za-z_$][\w$]*)\b[^=\n]*=\s*\{\s*$")
+
+
+def _option_table_only_membership_tested(source: str, line_idx: int) -> bool:
+    """True iff the option-name row at ``line_idx`` sits in a non-exported ``const NAME = {``
+    table whose every other reference is a membership test (``NAME[k].includes(`` /
+    ``NAME.key.has(`` / ``.indexOf(`` / ``k in NAME``), with at least one such test.
+    A table that is spread, passed, indexed into a call or exported keeps the finding."""
+    facts = _source_facts(source)
+    name = None
+    decl = -1
+    for up in range(line_idx - 1, -1, -1):
+        row = facts.lines[up]
+        if re.match(r"^\s*\}", row):
+            return False
+        m = _OPTION_TABLE_DECL_RE.match(row)
+        if m is not None:
+            name, decl = m.group("name"), up
+            break
+    code = _code_text_without_comments(source)
+    if name is None or code is None or re.match(r"^\s*export\b", facts.lines[decl]):
+        return False
+    if re.search(rf"\bexport\s*\{{[^}}]*\b{re.escape(name)}\b|\bexport\s+default\s+{re.escape(name)}\b", code):
+        return False
+    lo, hi = facts.offsets[decl], facts.offsets[decl] + len(facts.lines[decl])
+    close = decl + 1
+    while close < len(facts.lines) and not re.match(r"^\s*\}", facts.lines[close]):
+        close += 1
+    body_hi = facts.offsets[close] + len(facts.lines[close]) if close < len(facts.lines) else len(code)
+    tested = 0
+    for m in re.finditer(rf"(?<![\w$])(?<![^.]\.){re.escape(name)}(?![\w$])", code):
+        if lo <= m.start() < body_hi:
+            continue
+        tail = code[m.end() :]
+        before = code[max(0, m.start() - 40) : m.start()]
+        if re.match(r"\s*(?:\[[^\]\n]+\]|\.[\w$]+)\s*(?:\?\?\s*\[\s*\]\s*\)?)?\s*\??\.\s*(?:includes|has|indexOf)\s*\(", tail) or re.search(
+            r"(?:\"[^\"\n]*\"|'[^'\n]*'|[\w$]+)\s+in\s*$", before
+        ):
+            tested += 1
+            continue
+        return False
+    return tested > 0
 
 
 # Issue #314 — CRED_ENV_READ on non-credential configuration and key matching.
@@ -5265,7 +5309,12 @@ def classify(
 
     # Issue #329 — a line that is only a table row of option-shaped string literals
     # (``sudo: ["--setuid", "-u"],``) names options, it does not run them.
-    if rule_id == "PRIVILEGE_ESC" and _line_is_option_name_table_row(line):
+    if (
+        rule_id == "PRIVILEGE_ESC"
+        and _line_is_option_name_table_row(line)
+        and not _lexer_may_misread_strings(source)
+        and _option_table_only_membership_tested(source, line_idx)
+    ):
         return "safe_literal"
 
     # r04 obra FP iter1 (2026-05-27) — SHELL_EXEC pattern matched on
