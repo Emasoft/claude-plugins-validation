@@ -198,7 +198,7 @@ def test_submodule_variant_wires_its_stage_into_main() -> None:
     calls = [
         ln.strip()
         for ln in main_body.splitlines()
-        if ln.startswith("    stage_")
+        if ln.lstrip().startswith("stage_")  # 313: nested under the --prepare else, any indentation
     ]
     assert "stage_submodule_release(root, new_ver, args.dry_run)" in calls
     assert calls.index("stage_submodule_release(root, new_ver, args.dry_run)") < calls.index(
