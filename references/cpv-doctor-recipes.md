@@ -231,7 +231,7 @@ Do NOT render menus. Do NOT mutate `~/.claude/` beyond the iron-rule fix categor
 
 ## 4. Report markdown template
 
-Write ALL findings (validator + D1..D9) to ONE report at `$MAIN_ROOT/reports_dev/cpv-plugin-diagnoser-agent/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md` (`$MAIN_ROOT` = `git worktree list | head -n1 | awk '{print $1}'`):
+Write ALL findings (validator + D1..D9) to ONE report at `$MAIN_ROOT/reports_dev/cpv-plugin-diagnoser-agent/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md` (`$MAIN_ROOT` = `git worktree list --porcelain | sed -n '1s/^worktree //p'`):
 
 ```markdown
 # CPV Doctor report — <target>

@@ -278,7 +278,7 @@ Run `validate_marketplace.py --strict` against the repo and confirm zero
 architecture warnings in the report:
 
 ```bash
-MAIN_ROOT="$(git worktree list | head -n1 | awk '{print $1}')"
+MAIN_ROOT="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
 mkdir -p "$MAIN_ROOT/reports_dev/cpv-migrate-marketplace-architecture"
 uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" marketplace . --strict \
   2>&1 | tee "$MAIN_ROOT/reports_dev/cpv-migrate-marketplace-architecture/$(date +%Y%m%d_%H%M%S%z)-layout-b-verify.log"

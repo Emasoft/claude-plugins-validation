@@ -108,7 +108,7 @@ $MAIN_ROOT/reports_dev/cpv/{timestamp}-{slug}.md
 ```
 
 Per `~/.claude/rules/agent-reports-location.md`, resolve `$MAIN_ROOT` via
-`git worktree list | head -n1 | awk '{print $1}'`; the timestamp is local
+`git worktree list --porcelain | sed -n '1s/^worktree //p'`; the timestamp is local
 time + GMT offset via `date +%Y%m%d_%H%M%S%z` (compact `±HHMM`, never UTC,
 never `±HH:MM`), and comes first so the folder lex-sorts chronologically.
 `{slug}` is a short task-descriptive summary.

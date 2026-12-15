@@ -1603,7 +1603,7 @@ run_all_checks() {
   cd "$plugin_root" || { echo "ERR: cannot cd to $plugin_root"; return 2; }
 
   local ts; ts="$(date +%Y%m%d_%H%M%S%z)"
-  local main_root; main_root="$(git worktree list 2>/dev/null | head -n1 | awk '{print $1}')"
+  local main_root; main_root="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
   [ -z "$main_root" ] && main_root="$plugin_root"
   local out_dir="$main_root/reports_dev/canonical-pipeline-migration"
   mkdir -p "$out_dir"

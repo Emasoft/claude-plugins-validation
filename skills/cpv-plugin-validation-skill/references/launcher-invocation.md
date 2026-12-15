@@ -22,7 +22,7 @@ up an isolated environment before importing the actual validator module.
 
 ```bash
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  MAIN_ROOT="$(git worktree list | head -n1 | awk '{print $1}')"
+  MAIN_ROOT="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
 else
   MAIN_ROOT="${CLAUDE_PROJECT_DIR:-$PWD}"
 fi

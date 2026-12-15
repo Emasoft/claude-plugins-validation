@@ -91,7 +91,7 @@ $MAIN_ROOT/reports_dev/cpv-spark-agent/{timestamp}-{slug}.md
 ```
 
 Per `~/.claude/rules/agent-reports-location.md`, resolve `$MAIN_ROOT` via
-`git worktree list | head -n1 | awk '{print $1}'` so worktree sessions
+`git worktree list --porcelain | sed -n '1s/^worktree //p'` so worktree sessions
 still write to the main repo root. The timestamp MUST be local time +
 GMT offset via `date +%Y%m%d_%H%M%S%z` (compact `±HHMM` form, never
 `±HH:MM`). The timestamp comes FIRST (so the folder lex-sorts

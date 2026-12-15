@@ -1070,7 +1070,7 @@ _EVENT_NAMES = frozenset(
     prompt.section prompt.submit prompt.suggest session.append session.attach session.authorize
     session.compact session.cwd session.detach session.end session.id session.identity session.info
     session.machine session.measure session.messages session.model session.receive session.redact
-    session.repo session.root session.send session.start session.stop session.surface session.surfaces
+    session.repo session.root session.send session.start session.state session.stop session.surface session.surfaces
     session.turns session.usage session.version settings.read skill.prompt state.get state.set
     store.delete store.get store.keys store.set telemetry.log telemetry.mark theme.clear theme.set
     tool.call tool.check tool.describe tool.judge tool.list tool.offer tool.register tool.run turn.abort
