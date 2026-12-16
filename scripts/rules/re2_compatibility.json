@@ -2,7 +2,7 @@
   "_schema_version": 1,
   "_generated_at": "2026-12-08T17:02:00.489987Z",
   "_source": "scripts/rules/skillaudit_patterns.json",
-  "_source_sha256": "b849f774b965ed0a175e26c4554ecc161b0ea14025af7297ce39142b08607dca",
+  "_source_sha256": "e20316ceab6f9f9b6b929f80d2544fa734417f0bfb0512f0384c65df52fc70a6",
   "_re2_version": "unknown",
   "_audit_mode": "re2_available",
   "_summary": {
