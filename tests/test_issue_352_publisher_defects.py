@@ -242,3 +242,98 @@ def test_item1_tilde_hooks_path_lists_hooks_of_the_expanded_dir(emitted, monkeyp
     assert emitted.install_hook(repo) == 1
     assert "pre-commit" in capsys.readouterr().out
     assert _git(repo, "config", "--get", "core.hooksPath") == "~/x"
+
+
+# ── Item 2: a first publish cannot list the plugin before the push creates its commits ──
+
+
+class _Run:
+    def __init__(self, rc: int, out: str = "", err: str = "") -> None:
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def _stub_gh_api(monkeypatch, emitted, result: _Run) -> None:
+    monkeypatch.setattr(emitted.shutil, "which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(emitted, "_refuse_cwd_hit", lambda name, path: path)
+    monkeypatch.setattr(emitted.subprocess, "run", lambda *a, **k: result)
+
+
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        (_Run(0, "[{}]"), False),
+        (_Run(1, "", "gh: Git Repository is empty. (HTTP 409)"), True),
+        (_Run(1, "", "gh: Not Found (HTTP 404)"), True),
+        (_Run(1, "", "error connecting to api.github.com"), False),
+        (_Run(1, "", "gh: Bad credentials (HTTP 401)"), False),
+    ],
+)
+def test_item2_only_an_empty_or_missing_repository_counts_as_a_first_publish(monkeypatch, emitted, result, expected):
+    _stub_gh_api(monkeypatch, emitted, result)
+    assert emitted._plugin_repo_has_no_commits("o/r") is expected
+
+
+def test_item2_no_gh_cli_is_not_a_first_publish(monkeypatch, emitted):
+    monkeypatch.setattr(emitted.shutil, "which", lambda name: None)
+    monkeypatch.setattr(emitted, "_refuse_cwd_hit", lambda name, path: path)
+    assert emitted._plugin_repo_has_no_commits("o/r") is False
+
+
+def _wire_layout_a(monkeypatch, emitted, tmp_path, *, listed: bool, empty: bool) -> None:
+    wf = tmp_path / "notify-marketplace.yml"
+    wf.write_text("name: notify\n", encoding="utf-8")
+    details = {"notify_workflow": str(wf), "mkt_owner": "mo", "mkt_repo": "mr"}
+    monkeypatch.setattr(emitted, "_detect_layout", lambda root: ("A", details))
+    monkeypatch.setattr(emitted.shutil, "which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(emitted, "_gh_secret_exists", lambda root, name: True)
+    monkeypatch.setattr(emitted, "_current_repo_slug", lambda root: "po/pr")
+    monkeypatch.setattr(emitted, "_read_plugin_name", lambda root: "pname")
+    monkeypatch.setattr(emitted, "_fetch_remote_marketplace_json", lambda o, r: {"plugins": []})
+    monkeypatch.setattr(emitted, "_plugin_in_remote_marketplace", lambda j, n, s: listed)
+    monkeypatch.setattr(emitted, "_plugin_repo_has_no_commits", lambda slug: empty)
+    monkeypatch.setattr(emitted, "_remote_has_receiver_workflow", lambda o, r: True)
+    emitted._DEFERRED_LISTING.clear()
+
+
+def test_item2_a_first_publish_defers_the_listing_and_records_the_entry(monkeypatch, emitted, tmp_path):
+    _wire_layout_a(monkeypatch, emitted, tmp_path, listed=False, empty=True)
+    emitted.stage_marketplace_registration(tmp_path)
+    assert emitted._DEFERRED_LISTING["name"] == "pname"
+    assert '"repo": "po/pr"' in emitted._DEFERRED_LISTING["entry"]
+    emitted._DEFERRED_LISTING.clear()
+
+
+def test_item2_an_unlisted_plugin_whose_repo_has_commits_stays_blocked(monkeypatch, emitted, tmp_path):
+    _wire_layout_a(monkeypatch, emitted, tmp_path, listed=False, empty=False)
+    with pytest.raises(SystemExit) as exc:
+        emitted.stage_marketplace_registration(tmp_path)
+    assert exc.value.code == 1
+    assert not emitted._DEFERRED_LISTING
+
+
+def test_item2_a_listed_plugin_defers_nothing(monkeypatch, emitted, tmp_path):
+    _wire_layout_a(monkeypatch, emitted, tmp_path, listed=True, empty=True)
+    emitted.stage_marketplace_registration(tmp_path)
+    assert not emitted._DEFERRED_LISTING
+
+
+def test_item2_after_the_release_a_missing_listing_fails_the_run(monkeypatch, emitted, tmp_path):
+    _wire_layout_a(monkeypatch, emitted, tmp_path, listed=False, empty=True)
+    emitted.stage_marketplace_registration(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        emitted._verify_deferred_listing(tmp_path, dry_run=False)
+    assert exc.value.code == 1
+    emitted._DEFERRED_LISTING.clear()
+
+
+def test_item2_after_the_release_a_present_listing_passes(monkeypatch, emitted, tmp_path):
+    _wire_layout_a(monkeypatch, emitted, tmp_path, listed=False, empty=True)
+    emitted.stage_marketplace_registration(tmp_path)
+    monkeypatch.setattr(emitted, "_plugin_in_remote_marketplace", lambda j, n, s: True)
+    emitted._verify_deferred_listing(tmp_path, dry_run=False)
+    emitted._DEFERRED_LISTING.clear()
+
+
+def test_item2_the_post_release_check_is_a_no_op_when_nothing_was_deferred(emitted, tmp_path):
+    emitted._DEFERRED_LISTING.clear()
+    emitted._verify_deferred_listing(tmp_path, dry_run=False)

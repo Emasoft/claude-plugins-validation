@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T14:25:23+00:00",
+  "computed_at": "2026-12-16T14:47:22+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:0a11095684f893ce85bbbd88539fe90bb821ed636acc4effd0c3b091f85b7a55",
@@ -397,7 +397,7 @@
     "scripts/detect_language.py": "sha256:c3292c8a3ef91aa906c5ea80a9fa6c20b1e8cb624be499106467440e96809f0c",
     "scripts/detect_lockfiles.py": "sha256:17c03bd5d381395f6348a7a2b8c2d4df99422cabdd600b98fe7be0b01ebb6971",
     "scripts/generate_marketplace_repo.py": "sha256:88f12da635e9c86ae5c8e44aed2d3908c6730631c10b716b611e846ab1b41528",
-    "scripts/generate_plugin_repo.py": "sha256:f1981a53132baf3ebafd648ecdf6e21178f11e66631795291230a14640b98d63",
+    "scripts/generate_plugin_repo.py": "sha256:276e6ea02e487ce8391094f14d84f976be761f5508f4bfdb32312903b3051866",
     "scripts/gitignore_filter.py": "sha256:b86b00b0c980b6498191afcf3a15fba0ec3d33d8be532b8814d5ab37a7598269",
     "scripts/manage_doctor.py": "sha256:7acf4dbbb2a78daea5ec12587fd19fb176c698ee75d5ab10063b34955d8c8dc4",
     "scripts/manage_github_validate.py": "sha256:36534ed24c53922e3a94301a77dab7fa5bf3deaa3032094d672e2b6e58c41404",
@@ -2064,7 +2064,7 @@
     "tests/test_issue_347_349_comment_line_prose.py": "sha256:ac0ca5ae5d1a36db215820a310e46804ffd8cf9d393148dee303868001bfa3bd",
     "tests/test_issue_34_db_conn_googlefonts.py": "sha256:d7be8088a360b59190b9cef261f9753fc6626ffe1e3ebc2ae21aad13b505b21d",
     "tests/test_issue_350_marketplace_pat_fix_line.py": "sha256:3fe4b2f37920ac5b598c753dbd615fb475195089f4668342eb16b1b527543954",
-    "tests/test_issue_352_publisher_defects.py": "sha256:beca31cddab3f8c0529cd9066eb7e69096895fa56dc1110ea0f6ed94092bd2c0",
+    "tests/test_issue_352_publisher_defects.py": "sha256:e3788d184f45ed1be25af9c39287e71c48a2ee1023fd862cc5a8b89adc1ad70e",
     "tests/test_issue_35_md_link_traversal.py": "sha256:66d9eb75b270e945040b190301518227560f406734098b31e40b9da1b16ce05a",
     "tests/test_issue_36_workflow_xml_fps.py": "sha256:8c6419997a6e92ad63f7559275578ac52a79ca1c995fddb0a26e7b33467bfa70",
     "tests/test_issue_37_gitignore_walkers.py": "sha256:d0e922315b8ce739c7a399258ae49f804b527a0b82877101cf865b5df90c1bdd",

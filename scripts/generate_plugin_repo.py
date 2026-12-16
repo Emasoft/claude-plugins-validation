@@ -4350,6 +4350,46 @@ def _fetch_remote_marketplace_json(owner: str, repo: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+# Issue 352: filled by stage 9 when this is a first publish (the repository has no commits yet).
+_DEFERRED_LISTING: dict[str, str] = {}
+
+
+def _plugin_repo_has_no_commits(slug: str) -> bool:
+    """True only when GitHub says the repository is empty or does not exist yet (409 or 404).
+
+    Any other failure (no network, auth, rate limit) is not proof, so it returns False and the
+    caller keeps the listing check blocking: a cannot-check never relaxes a gate."""
+    gh = shutil.which("gh")
+    gh = _refuse_cwd_hit("gh", gh)
+    if gh is None:
+        return False
+    r = subprocess.run([gh, "api", f"repos/{slug}/commits?per_page=1"], capture_output=True, text=True, timeout=60)
+    if r.returncode == 0:
+        return False
+    err = (r.stderr + r.stdout).lower()
+    return "git repository is empty" in err or "not found" in err
+
+
+def _verify_deferred_listing(root: Path, dry_run: bool) -> None:
+    """After the release of a first publish: the marketplace listing must exist now (issue 352).
+
+    A no-op unless stage 9 deferred the check. The release is already public here, so a
+    missing listing ends the run with an error that names the exact entry to add; it is never
+    silently accepted."""
+    if not _DEFERRED_LISTING or dry_run:
+        return
+    info = _DEFERRED_LISTING
+    cprint(f"\n{BOLD}Marketplace listing (deferred from stage 9)...{NC}")
+    mkt_json = _fetch_remote_marketplace_json(info["owner"], info["repo"])
+    if mkt_json is not None and _plugin_in_remote_marketplace(mkt_json, info["name"], info["slug"]):
+        cprint(f"  {GREEN}Plugin is listed in {info['owner']}/{info['repo']} marketplace.json{NC}")
+        return
+    cprint(f"  {RED}ERROR: released, but '{info['name']}' is not listed in {info['owner']}/{info['repo']} marketplace.json.{NC}")
+    cprint(f"  {RED}  Add this entry, then the marketplace receives the next release:{NC}")
+    cprint(f"  {RED}  {info['entry']}{NC}")
+    sys.exit(1)
+
+
 # Aggregate bound for the per-workflow-file receiver probe below (audit row 19).
 # Each `gh api` call was individually bounded at 60s with NO overall ceiling, so
 # a marketplace with many workflow files could spend minutes inside what the
@@ -4490,10 +4530,24 @@ def stage_marketplace_registration(root: Path) -> None:
         plugin_name = _read_plugin_name(root)
         slug = _current_repo_slug(root)
         if not _plugin_in_remote_marketplace(mkt_json, plugin_name, slug):
-            cprint(f"  {RED}BLOCKED: plugin '{plugin_name}' not registered in {mkt_owner}/{mkt_repo} marketplace.json.{NC}")
-            cprint(f"  {RED}  Add an entry: {{\"name\": \"{plugin_name}\", \"source\": {{\"source\": \"github\", \"repo\": \"{slug}\"}}}}{NC}")
-            sys.exit(1)
-        cprint(f"  {GREEN}Plugin registered in remote marketplace.json{NC}")
+            # Why: issue 352 -- a first publish cannot satisfy this check before the push: a listing
+            # that points at a repository with no commits is itself broken, and the push is what
+            # creates the commits. Only a repository that has none yet defers the check; the entry
+            # is verified again after the release (_verify_deferred_listing), which ends the
+            # run with an error if it is still missing. Any other cause stays BLOCKED.
+            entry = f"{{\"name\": \"{plugin_name}\", \"source\": {{\"source\": \"github\", \"repo\": \"{slug}\"}}}}"
+            if slug and _plugin_repo_has_no_commits(slug):
+                _DEFERRED_LISTING.update(owner=mkt_owner, repo=mkt_repo, name=plugin_name, slug=slug, entry=entry)
+                cprint(f"  {YELLOW}First publish: {slug} has no commits yet, so the listing cannot precede the push.{NC}")
+                cprint(f"  {YELLOW}  After the release, add this entry to {mkt_owner}/{mkt_repo} marketplace.json:{NC}")
+                cprint(f"  {YELLOW}  {entry}{NC}")
+                cprint(f"  {YELLOW}  The run checks the listing again after the release and fails if it is missing.{NC}")
+            else:
+                cprint(f"  {RED}BLOCKED: plugin '{plugin_name}' not registered in {mkt_owner}/{mkt_repo} marketplace.json.{NC}")
+                cprint(f"  {RED}  Add an entry: {entry}{NC}")
+                sys.exit(1)
+        else:
+            cprint(f"  {GREEN}Plugin registered in remote marketplace.json{NC}")
         if not _remote_has_receiver_workflow(mkt_owner, mkt_repo):
             cprint(f"  {RED}BLOCKED: remote marketplace {mkt_owner}/{mkt_repo} has no workflow with repository_dispatch trigger.{NC}")
             cprint(f"  {RED}  See cpv-setup-marketplace-auto-notification skill.{NC}")
@@ -5780,6 +5834,8 @@ def stage_release_reviewed(root: Path, dry_run: bool) -> str:
             cprint(f"  {YELLOW}Could NOT verify {_t} on remote. Check with: "
                    f"git ls-remote --tags {publish_remote} '*{_t}'{NC}")
     return new_ver
+
+
 def stage_gh_release(root: Path, new_ver: str, dry_run: bool) -> None:
     """Step 15: Create GitHub release via gh CLI.
 
@@ -6632,6 +6688,8 @@ def main() -> int:
     # release, so the only proof is installing it (ai-maestro#62 R2).
     stage_install_smoke(root, new_ver, args.dry_run)
 
+    # Issue 352: a first publish defers the marketplace listing to here, where the repository has commits.
+    _verify_deferred_listing(root, args.dry_run)
     cprint(f"\n{GREEN}{BOLD}Published {new_ver} successfully!{NC}")
     return 0
 
