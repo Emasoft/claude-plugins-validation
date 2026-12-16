@@ -2,6 +2,22 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.3] - 2026-12-16
+
+### Bug Fixes
+
+- **security:** Integer-guarded exec template and typed exec member in TS are not findings (issue 299)
+- **skillaudit:** The issue 299 integer guard must dominate the exec call
+- **skillaudit:** A guarded integer must not clear static shell text in the exec template (issue 299)
+- **skillaudit:** Static text beside a guarded integer excludes globs and quotes too (issue 299)
+
+### Miscellaneous Tasks
+
+- Re-derive the test-file row of CLAUDE.md (797) and refresh both manifests for the issue 299 fixes
+- Refresh both integrity manifests after the issue 299 dominance fix
+- Refresh both integrity manifests after the issue 299 static-text fix
+- Refresh both integrity manifests after the issue 299 character-class fix
+
 ## [5.38.2] - 2026-12-16
 
 ### Bug Fixes
