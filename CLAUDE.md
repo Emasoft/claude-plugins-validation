@@ -38,6 +38,16 @@ Owner order, 2026-12-16 (verbatim): "write in the CLAUDE.md the rule to regularl
 - Close an issue only after the fix is released, naming the card, the commit and the release in the comment, and say "appears fixed" until the reporter confirms. Decline a report only with a reasoned comment that names the evidence, and never decline in a way that quietly weakens a rule.
 - Write to GitHub only as the owner identity, begin every post with the self-identification line, and never write a bare at-sign name.
 
+## Scanning: delegate it to the LLM Externalizer, never to token-burning subagents
+
+Owner order, 2026-12-16 (verbatim): "always use the llm-externalizer to scan the code to find issues, bugs, errors, outdated code, outdated instructions, and code that does not conform to certain specs. Never let the subagents waste tokens in tasks that the llm-externalizer can delegate to free or cheap external models."
+
+- Scan with the LLM Externalizer CLI (`llm-ext`) to find issues, bugs, errors, outdated code, outdated instructions and code that does not conform to a spec, for example `llm-ext scan folder <dir>` or `llm-ext scan impl`. Use the free profile first (`--profile free`), and run `--estimate` first on a paid profile.
+- Run such a scan by default whenever a task covers more than a few files, before the agent reads that code itself, and before every release.
+- A subagent never spends tokens on read-only analysis that `llm-ext` can hand to a free or cheap external model: scanning, summarizing, comparing code against a spec, finding outdated text. A subagent gets only work that needs edits, tests or judgment, with the exact file and line ranges taken from the scan report.
+- A scan result is a lead, not proof: read the flagged lines with `tldr` before acting on them. Never send a file that may hold keys, tokens or personal data to an outside model.
+- Scan reports go to `reports_dev/llm-externalizer/` by default; only a final, sanitized report is kept in `reports/`.
+
 ## What CPV is
 
 A Claude Code **plugin validator**: it validates plugins / skills / agents /
