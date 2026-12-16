@@ -4671,6 +4671,34 @@ def js_regex_redos_matches(line: str) -> list[str]:
     ]
 
 
+_REGEX_SOURCE_SPLICE_RE: Final[re.Pattern[str]] = re.compile(r"\.\s*(?:source|toString)\b")
+
+
+def _redos_match_in_proven_linear_regex(line: str, match: str, source: str = "") -> bool:
+    """True iff a catalog REGEX_DOS ``match`` on the JS/TS ``line`` sits inside a regex that the
+    automaton proof clears, and EVERY regex on the line is cleared too. Any doubt (a regex that
+    does not parse, a ``${}`` template, a match outside a regex span) returns False so the
+    finding keeps firing (issue #344)."""
+    if not match or _REGEX_SOURCE_SPLICE_RE.search(source):
+        # A regex re-read as text (``.source`` / ``toString``) anywhere in the file can be
+        # spliced into another pattern, so its own linearity proves nothing.
+        return False
+    found, ok = js_line_regexes(line)
+    if not ok or not found or js_regex_redos_matches(line):
+        return False
+    start = 0
+    seen = False
+    while True:
+        at = line.find(match, start)
+        if at < 0:
+            break
+        seen = True
+        if not any(s0 <= at and at + len(match) <= s1 for s0, s1, *_rest in found):
+            return False
+        start = at + 1
+    return seen
+
+
 # Split a first-argument expression into its string-literal parts (contents)
 # and verify every gap between them is provably-inert filler. A single quote /
 # double quote / backtick opens a literal; ``+`` and identifiers live between.
@@ -5379,6 +5407,12 @@ def classify(
         prev_line = lines[line_idx - 1] if line_idx > 0 else ""
         next_line = lines[line_idx + 1] if line_idx + 1 < len(lines) else ""
         if _is_anchored_repeat_in_unrepeated_groups(line, prev_line, next_line):
+            return "safe_literal"
+        # issue #344 — the catalog pattern only sees a repeated group; the automaton proof
+        # below reads the whole regex. Cleared only when EVERY regex on the line parses and is
+        # proven linear and the match lies inside one of them (the scanner reports one match
+        # per line, so a safe regex must not hide a catastrophic neighbour).
+        if _redos_match_in_proven_linear_regex(line, match, source):
             return "safe_literal"
 
     # issue #91 FP — REGEX_DOS on a dynamically-built ``new RegExp(...)`` whose
