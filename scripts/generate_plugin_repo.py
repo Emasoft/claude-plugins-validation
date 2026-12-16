@@ -4792,6 +4792,25 @@ def _release_snapshot_problem(root: Path, sha: str, tags: list[str]) -> str:
     return ""
 
 
+def _pinned_push_refs(root: Path, sha: str, tags: list[str]) -> list[str] | None:
+    """Push arguments that publish the release by object id (issue #283), or None when one cannot be built.
+
+    `HEAD` and a tag name can move between the last check and the push; an object id cannot.
+    The branch argument is `<sha>:refs/heads/<current branch>`; each tag is `<tag object>:refs/tags/<tag>`.
+    A detached HEAD or an unreadable ref returns None: the caller refuses instead of guessing.
+    """
+    branch = _current_branch(root)
+    if not branch:
+        return None
+    refs = [f"{sha}:refs/heads/{branch}"]
+    for _t in tags:
+        obj = _git_value(root, ["rev-parse", "--verify", f"refs/tags/{_t}"])
+        if not obj:
+            return None
+        refs.append(f"{obj}:refs/tags/{_t}")
+    return refs
+
+
 def _local_tag_exists(root: Path, tag: str) -> bool:
     """True iff `tag` already exists in the local git repo."""
     try:
@@ -5404,7 +5423,14 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     if _problem:
         cprint(f"  {RED}Refusing to push (boundary: before push): {_problem}{NC}")
         sys.exit(1)
-    cprint(f"  {BLUE}$ git push --atomic {publish_remote} {' '.join(push_refs)}{NC}")
+    # Issue #283: push by object id, not by the movable names HEAD and the tag names, so a
+    # ref that moves after the check above cannot select a different candidate. The branch
+    # argument is <release commit>:refs/heads/<branch>; each tag is its own object id.
+    _pinned_refs = _pinned_push_refs(root, _release_sha, [tag, *([dep_tag] if dep_tag else [])])
+    if _pinned_refs is None:
+        cprint(f"  {RED}Refusing to push: cannot resolve the branch or a release tag to an object id.{NC}")
+        sys.exit(1)
+    cprint(f"  {BLUE}$ git push --atomic {publish_remote} {' '.join(_pinned_refs)}{NC}")
     # capture_output MUST stay True (the default): the transient classifier
     # reads result.stderr, and with capture_output=False stderr is None, so
     # every failure classified as permanent and the release push could never
@@ -5419,7 +5445,7 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     # reached the terminal.
     try:
         _push_res = git_with_retry(
-            _resolve_argv0(["git", "push", "--atomic", publish_remote, *push_refs]),
+            _resolve_argv0(["git", "push", "--atomic", publish_remote, *_pinned_refs]),
             cwd=str(root),
             # issue #224: the pre-push gate runs inside this call's wall clock.
             timeout=_PUSH_TIMEOUT_SEC,
