@@ -164,7 +164,9 @@ def test_publish_py_uses_atomic_push():
     atomicity guarantee itself is unchanged.
     """
     py = gen_publish_py(_params())
-    assert '"git", "push", "--atomic", publish_remote, *push_refs' in py
+    assert '"git", "push", "--atomic", publish_remote, *_pinned_refs' in py  # issue 283: object ids, not HEAD/tag names
+    # The unpinned form must not come back: HEAD and tag names move between check and push.
+    assert '"git", "push", "--atomic", publish_remote, *push_refs' not in py
     assert 'push_refs = ["HEAD", tag]' in py
     # The dependency tag must ride in the SAME push — never a separate one, or a
     # release could ship with the plain tag and not the dependency tag.
