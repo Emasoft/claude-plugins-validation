@@ -3117,6 +3117,43 @@ def _git_tracked_only(root: Path, candidates: list[Path]) -> list[Path] | None:
     return [s for s in candidates if s.relative_to(root).as_posix() in tracked]
 
 
+def _is_mod(root: Path) -> bool:
+    """True when hooks/hooks.json declares a non-empty "modules" list (a mod)."""
+    hooks_json = root / "hooks" / "hooks.json"
+    try:
+        data = json.loads(hooks_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    modules = data.get("modules") if isinstance(data, dict) else None
+    return isinstance(modules, list) and len(modules) > 0
+
+
+def _mod_test_gate(root: Path) -> int:
+    """Run `claude plugin test` for a mod; 0 = pass or not a mod, else BLOCK.
+
+    A mod is tested by Claude Code itself (`*.test.ts` / `*.test.tsx` run in the
+    hook environment); pytest cannot see them. Issue #318 item 4: without this
+    a mod could release with failing or missing mod tests. A missing claude CLI
+    or a mod with no test file BLOCKS - there is no skip.
+    """
+    if not _is_mod(root):
+        return 0
+    cprint(f"  {BOLD}Mod detected: running `claude plugin test`...{NC}")
+    if not any(root.rglob("*.test.ts")) and not any(root.rglob("*.test.tsx")):
+        cprint(f"  {RED}BLOCKED: mod ships no *.test.ts or *.test.tsx file.{NC}")
+        return 1
+    if shutil.which("claude") is None:
+        cprint(f"  {RED}BLOCKED: the claude CLI is not on PATH; it is needed to test a mod.{NC}")
+        return 1
+    r = run(["claude", "plugin", "test", str(root)], cwd=root, check=False,
+            timeout=_test_suite_timeout())
+    if r.returncode != 0:
+        cprint(f"  {RED}BLOCKED: claude plugin test failed (exit {r.returncode}).{NC}")
+        return 1
+    cprint(f"  {GREEN}Mod tests passed.{NC}")
+    return 0
+
+
 def run_gate(root: Path) -> int:
     """Quality gate. Blocks on any quality issue; returns 0 if clean.
 
@@ -3609,6 +3646,8 @@ def run_gate(root: Path) -> int:
     if te != 0:
         cprint(f"  {RED}BLOCKED: Tests failed{NC}")
         return 1
+    if _mod_test_gate(root) != 0:
+        return 1
     cprint(f"  {GREEN}Tests passed.{NC}")
 
     # Gate 4b: Linux fork-parity probe. Body lives in `_fork_parity_probe`
@@ -3904,6 +3943,9 @@ def stage_tests(root: Path) -> None:
     if r.returncode != 0:
         cprint(f"  {RED}BLOCKED: tests failed (exit {r.returncode}).{NC}")
         sys.exit(r.returncode)
+    mod_rc = _mod_test_gate(root)
+    if mod_rc != 0:
+        sys.exit(mod_rc)
     cprint(f"  {GREEN}Tests passed.{NC}")
 
 
