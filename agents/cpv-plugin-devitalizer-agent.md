@@ -20,6 +20,8 @@ description: |
   [DONE] devitalized 18 detector-signature findings. Report: ...
   </example>
 maxTurns: 200
+model: sonnet
+effort: high
 skills:
   - cpv-the-skills-menu
 ---

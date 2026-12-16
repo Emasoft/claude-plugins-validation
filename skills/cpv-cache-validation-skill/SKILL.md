@@ -20,8 +20,8 @@ or fork the cached prompt into many distinct keys.
 cache miss costs tokens/latency but never makes a plugin invalid).
 `validate_plugin` CALLS this scanner as a SEPARATE step (its own report + a
 one-line pointer in the main report); this skill + `cpv-cache-optimize` act
-on the findings. CA-04 covers a `model:` frontmatter on ANY component
-(agents, commands, skills); `model: inherit` is exempt.
+on the findings. CA-04 covers a `model:` frontmatter on a command or skill (an
+agent is exempt: a non-fork subagent has its own prompt cache); `model: inherit` is exempt.
 
 Per-rule severity, catch description, and fix-recipe pointer live in
 references/ca-rules.md. Full TOC of every

@@ -6486,18 +6486,19 @@ register_rule(
 register_rule(
     RuleSchema(
         rule_id="CA-04",
-        name="No `model:` pin on any component — inherit the session model",
+        name="No `model:` pin on a command or skill — inherit the session model",
         category="cache",
         severity="WARNING",
         description=(
-            "A `model:` frontmatter on any component (agent/command/skill) forces an "
-            "in-line model switch that fragments the prompt cache. Omit it to inherit the "
-            "session model; `model: inherit` is exempt."
+            "A `model:` frontmatter on a command or skill forces an in-line model switch "
+            "that fragments the prompt cache. Omit it to inherit the session model; "
+            "`model: inherit` is exempt. An agent is exempt: a non-fork subagent has its own "
+            "prompt cache, so its pin (and its `effort:`) cannot cool the session's."
         ),
         references=("ussumant/cache-audit Rule 4",),
         fp_guards=(
             "`model: inherit` is exempt — it uses the session model, no switch",
-            "Applies to agents AND commands AND skills (v2.102.0 broadening)",
+            "Agents are exempt (owner order 2026-12-16; narrowed from v2.102.0 'any component')",
         ),
     )
 )

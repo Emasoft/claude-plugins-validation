@@ -262,16 +262,15 @@ class TestCA04:
         ca04 = [r for r in report.results if "CA-04" in r.message]
         assert ca04 == []
 
-    def test_agent_with_model_field_fires_ca04(self, tmp_path: Path) -> None:
-        """v2.102.0: a `model:` pin on an agent fragments the cache too — CA-04 fires (WARNING)."""
+    def test_agent_with_model_field_is_exempt(self, tmp_path: Path) -> None:
+        """Owner order 2026-12-16: a non-fork subagent has its own prompt cache, so its pin cannot cool the session's. No CA-04."""
         plugin = _make_plugin(tmp_path)
         (plugin / "agents").mkdir()
-        (plugin / "agents" / "writer.md").write_text("---\nname: writer\ndescription: x\nmodel: opus\n---\n\nbody\n")
+        (plugin / "agents" / "writer.md").write_text(
+            "---\nname: writer\ndescription: x\nmodel: opus\neffort: high\n---\n\nbody\n"
+        )
         report = scan_plugin_for_cache(plugin)
-        ca04 = [r for r in report.results if "CA-04" in r.message]
-        assert ca04, "CA-04 must fire for a model: pin on an agent (v2.102.0 broadening)"
-        assert all(r.level == "WARNING" for r in ca04)
-        assert "agent" in ca04[0].message
+        assert [r for r in report.results if "CA-04" in r.message] == []
 
     def test_command_with_model_field_fires_ca04(self, tmp_path: Path) -> None:
         """A `model:` pin on a command fires CA-04 (WARNING) too."""
@@ -438,6 +437,63 @@ class TestCA07:
         report = scan_plugin_for_cache(plugin)
         ca07 = [r for r in report.results if "CA-07" in r.message and "command" in r.message]
         assert ca07
+
+    def test_fork_that_runs_a_pinned_plugin_agent_does_not_fire(self, tmp_path: Path) -> None:
+        """A fork whose `agent:` is an agent of THIS plugin that pins a model is deliberate: no CA-07."""
+        plugin = _make_plugin(tmp_path)
+        (plugin / "agents").mkdir()
+        (plugin / "agents" / "expert-agent.md").write_text(
+            "---\nname: expert-agent\ndescription: x\nmodel: sonnet\neffort: medium\n---\n\nbody\n"
+        )
+        (plugin / "skills" / "run-expert").mkdir(parents=True)
+        (plugin / "skills" / "run-expert" / "SKILL.md").write_text(
+            "---\nname: run-expert\ndescription: x\ncontext: fork\nagent: my-plugin:expert-agent\n---\n\nbody\n"
+        )
+        report = scan_plugin_for_cache(plugin)
+        assert [r for r in report.results if "CA-07" in r.message] == []
+
+    def test_fork_with_no_agent_still_fires(self, tmp_path: Path) -> None:
+        plugin = _make_plugin(tmp_path)
+        (plugin / "skills" / "forky").mkdir(parents=True)
+        (plugin / "skills" / "forky" / "SKILL.md").write_text(
+            "---\nname: forky\ndescription: x\ncontext: fork\n---\n\nbody\n"
+        )
+        report = scan_plugin_for_cache(plugin)
+        assert [r for r in report.results if "CA-07" in r.message]
+
+    def test_fork_with_a_builtin_or_unknown_agent_still_fires(self, tmp_path: Path) -> None:
+        plugin = _make_plugin(tmp_path)
+        (plugin / "skills" / "explorer").mkdir(parents=True)
+        (plugin / "skills" / "explorer" / "SKILL.md").write_text(
+            "---\nname: explorer\ndescription: x\ncontext: fork\nagent: Explore\n---\n\nbody\n"
+        )
+        report = scan_plugin_for_cache(plugin)
+        assert [r for r in report.results if "CA-07" in r.message]
+
+    def test_fork_with_a_plugin_agent_that_pins_no_model_still_fires(self, tmp_path: Path) -> None:
+        plugin = _make_plugin(tmp_path)
+        (plugin / "agents").mkdir()
+        (plugin / "agents" / "loose-agent.md").write_text("---\nname: loose-agent\ndescription: x\n---\n\nbody\n")
+        (plugin / "agents" / "inherit-agent.md").write_text(
+            "---\nname: inherit-agent\ndescription: x\nmodel: inherit\n---\n\nbody\n"
+        )
+        for name in ("loose-agent", "inherit-agent"):
+            (plugin / "skills" / f"run-{name}").mkdir(parents=True)
+            (plugin / "skills" / f"run-{name}" / "SKILL.md").write_text(
+                f"---\nname: run-{name}\ndescription: x\ncontext: fork\nagent: {name}\n---\n\nbody\n"
+            )
+        report = scan_plugin_for_cache(plugin)
+        assert len([r for r in report.results if "CA-07" in r.message]) == 2
+
+    def test_agent_name_cannot_escape_the_agents_folder(self, tmp_path: Path) -> None:
+        plugin = _make_plugin(tmp_path)
+        (plugin / "outside.md").write_text("---\nname: outside\ndescription: x\nmodel: opus\n---\n\nbody\n")
+        (plugin / "skills" / "sneaky").mkdir(parents=True)
+        (plugin / "skills" / "sneaky" / "SKILL.md").write_text(
+            "---\nname: sneaky\ndescription: x\ncontext: fork\nagent: ../outside\n---\n\nbody\n"
+        )
+        report = scan_plugin_for_cache(plugin)
+        assert [r for r in report.results if "CA-07" in r.message]
 
     def test_no_context_field_does_not_fire(self, tmp_path: Path) -> None:
         plugin = _make_plugin(tmp_path)

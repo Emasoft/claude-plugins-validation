@@ -14,6 +14,8 @@ description: |
   single report under $MAIN_ROOT/reports_dev/cpv-plugin-diagnoser-agent/. Free-form
   "Ask the doctor" mode routes the user's description to a diagnostic dialog.
 maxTurns: 100
+model: sonnet
+effort: medium
 skills:
   - cpv-the-skills-menu
 ---

@@ -4714,6 +4714,54 @@ def migrate_agents_to_skills_menu(plugin_path: Path, dry_run: bool = False) -> i
     return migrated
 
 
+def _want_skills_menu(args: argparse.Namespace) -> bool:
+    """Whether this run implements the skills menu (and so its expert-agent roster).
+
+    The user chooses (owner order 2026-12-16): ``--skills-menu`` selects the canon for
+    publishing AND the skills menu AND the roster; ``--no-skills-menu`` selects publishing only,
+    even under ``--force-templates``. With neither flag the long-standing behaviour is kept: the
+    menu migration runs only under ``--force-templates``, the canon UPGRADE verb.
+    """
+    if args.no_skills_menu:
+        return False
+    return bool(args.skills_menu or args.force_templates)
+
+
+def ensure_expert_roster(plugin_path: Path, dry_run: bool = False) -> int:
+    """Create or update the expert-agent roster in the plugin's skills menu.
+
+    Calls the same ``cpv_agent_roster.sync`` the two skills use, so the canon, the menu creation
+    skill and the roster skill can never disagree. Model, effort and spawn name come from each
+    agent's frontmatter. The prose columns (stage, use cases, not for) need the expert agent
+    ``cpv-skills-menu-agent``: a new row carries the stage ``unclassified``, and this function
+    reports every such row so the caller finishes it with ``/cpv-add-expert-agents-to-skill-menu``.
+
+    Returns the number of roster changes made (or that would be made on a dry run).
+    """
+    import cpv_agent_roster
+
+    menu, changes = cpv_agent_roster.sync(plugin_path, dry_run=dry_run)
+    if menu is None:
+        print(f"  {YELLOW}No skills menu to hold the roster:{NC} {changes[0]}")
+        return 0
+    if not changes:
+        print(f"  {GREEN}Roster already in step (or the plugin has no agents).{NC}")
+        return 0
+    verb = "would apply" if dry_run else "applied"
+    for change in changes:
+        print(f"  {GREEN}{verb}{NC} {change}")
+    if not dry_run:
+        todo = [p for p in cpv_agent_roster.check(plugin_path) if "placeholder" in p]
+        for item in todo:
+            print(f"  {YELLOW}needs prose from cpv-skills-menu-agent:{NC} {item}")
+        if todo:
+            print(
+                f"  {YELLOW}Finish with /cpv-add-expert-agents-to-skill-menu {plugin_path}{NC} "
+                f"(fills stage, use cases and not-for for each row)."
+            )
+    return len(changes)
+
+
 def fix_missing_files(
     plugin_path: Path,
     results: list[AuditItem],
@@ -5227,8 +5275,29 @@ Examples (always invoke via the launcher):
             "Auto-enabled when --force-templates is passed."
         ),
     )
+    parser.add_argument(
+        "--skills-menu",
+        action="store_true",
+        help=(
+            "Implement the canon for BOTH the publishing pipeline and the skills menu: migrate every agent "
+            "to cpv-the-skills-menu, create the menu if absent, and add or update its expert-agent roster "
+            "(stage, use cases, exact spawn name, model and effort from each agent's frontmatter). "
+            "Always all three together. Implies --fix. Without --force-templates it does not overwrite "
+            "publishing templates."
+        ),
+    )
+    parser.add_argument(
+        "--no-skills-menu",
+        action="store_true",
+        help=(
+            "Implement the canon for publishing ONLY: touch neither the skills menu, nor the agents, nor "
+            "the roster, even under --force-templates (which otherwise migrates agents to the menu)."
+        ),
+    )
 
     args = parser.parse_args()
+    if args.skills_menu and args.no_skills_menu:
+        parser.error("--skills-menu and --no-skills-menu exclude each other")
     plugin_path: Path = args.plugin_path.resolve()
 
     # Validate plugin path exists
@@ -5254,7 +5323,7 @@ Examples (always invoke via the launcher):
         save_report_to_file(results, plugin_path, args.report.resolve())
 
     # Fix mode — generate missing files. --force-templates implies --fix.
-    if args.fix or args.force_templates:
+    if args.fix or args.force_templates or args.skills_menu:
         mode_label = " (dry-run)" if args.dry_run else ""
         if args.force_templates:
             mode_label += " [FORCE TEMPLATES]"
@@ -5275,11 +5344,14 @@ Examples (always invoke via the launcher):
             moved = move_legacy_pipeline_scripts(plugin_path, dry_run=args.dry_run)
             if not moved:
                 print(f"  {GREEN}No legacy pipeline scripts found.{NC}")
-        # cpv-the-skills-menu canon migration — ONLY under --force-templates (the
-        # canon UPGRADE verb). Plain --fix never touches an agent. Migrates every
-        # agent's frontmatter skills: → [cpv-the-skills-menu] + body instruction, and
-        # creates skills/cpv-the-skills-menu/SKILL.md if absent.
-        if args.force_templates:
+        # cpv-the-skills-menu canon migration + expert-agent roster. The USER CHOOSES (owner
+        # order 2026-12-16): --skills-menu = publishing canon + skills menu + roster, always all
+        # three; --no-skills-menu = publishing canon only, also under --force-templates; with
+        # neither flag the old behaviour stays (menu migration only under --force-templates, the
+        # canon UPGRADE verb). Plain --fix never touches an agent. The migration rewrites every
+        # agent's frontmatter skills: → [cpv-the-skills-menu] + body instruction and creates
+        # skills/cpv-the-skills-menu/SKILL.md if absent; the roster step then lists every agent.
+        if _want_skills_menu(args):
             print(f"\n{BOLD}cpv-the-skills-menu migration{NC}{mode_label}")
             n_migrated = migrate_agents_to_skills_menu(plugin_path, dry_run=args.dry_run)
             # The "all already migrated" success line is only truthful when the
@@ -5290,6 +5362,9 @@ Examples (always invoke via the launcher):
             _catalog_usable = scan_plugin_skills_inventory(plugin_path) or _menu_catalog.exists()
             if n_migrated == 0 and _catalog_usable:
                 print(f"  {GREEN}All agents already on cpv-the-skills-menu (or none to migrate).{NC}")
+            if _catalog_usable:
+                print(f"\n{BOLD}Expert-agent roster{NC}{mode_label}")
+                ensure_expert_roster(plugin_path, dry_run=args.dry_run)
         if created and not args.dry_run:
             # Re-run audit after fixes to show updated status
             print(f"\n{BOLD}Post-fix audit:{NC}")

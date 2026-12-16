@@ -18,6 +18,8 @@ description: |
   [DONE] 1 runtime-read, 1 hardened, 1 flagged (rotate + purge). Report: ...
   </example>
 maxTurns: 200
+model: sonnet
+effort: high
 skills:
   - cpv-the-skills-menu
 ---

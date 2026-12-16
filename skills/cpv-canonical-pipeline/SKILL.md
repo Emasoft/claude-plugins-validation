@@ -80,6 +80,7 @@ A fully configured plugin repository with:
 | Error | Resolution |
 |-------|------------|
 | Missing required file | Run `standardize_plugin.py --fix` to generate missing files |
+| Canon requested | Ask the user: publishing only (`--no-skills-menu`) or publishing plus the skills menu and its expert-agent roster (`--skills-menu`, always both together) |
 | Pre-push hook not blocking | Run `publish.py --install-hook` to reinstall |
 | CI failing on `uv sync` | Use `uv sync --extra dev` for ruff/pytest/mypy |
 | Marketplace notification fails | Check `MARKETPLACE_PAT` secret and owner/repo placeholders |

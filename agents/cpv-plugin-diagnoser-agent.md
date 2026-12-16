@@ -9,6 +9,8 @@ description: |
   follow-up menu so the user can pick: full upgrade / CRITICAL only /
   register marketplace / sync cache / end.
 maxTurns: 80
+model: sonnet
+effort: medium
 skills:
   - cpv-the-skills-menu
   - cpv-diagnose-plugin-architecture

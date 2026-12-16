@@ -6,6 +6,8 @@ description: >
   plugin health, search for plugins by type, manage marketplaces, or perform bulk plugin
   operations.
 maxTurns: 50
+model: sonnet
+effort: medium
 skills:
   - cpv-the-skills-menu
 ---

@@ -6,6 +6,8 @@ description: >
   green before declaring done. Use when user wants to create a new plugin, scaffold a repo,
   or set up a new marketplace hub.
 maxTurns: 50
+model: sonnet
+effort: medium
 skills:
   - cpv-the-skills-menu
 ---

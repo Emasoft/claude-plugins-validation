@@ -29,8 +29,8 @@ Exit codes (standard CPV severity-coded):
 `validate_plugin` CALLS this scanner (it does not merge its logic): the cache
 findings are written to a SEPARATE report and surfaced as a one-line pointer
 in the main validation report, so cache warnings never enter the main verdict.
-CA-04 covers a `model:` frontmatter on ANY component (agents, commands AND
-skills) — `model: inherit` is exempt.
+CA-04 covers a `model:` frontmatter on a command or skill — `model: inherit` is exempt.
+An agent is exempt: a non-fork subagent has its own prompt cache.
 """
 
 from __future__ import annotations
@@ -447,7 +447,7 @@ def scan_hook_for_tool_mutation(
 
 
 # =============================================================================
-# CA-04 — `model:` frontmatter on ANY component forces an in-line model switch
+# CA-04 — `model:` frontmatter on a command or skill forces an in-line model switch
 # =============================================================================
 
 
@@ -462,6 +462,13 @@ def _collect_component_for_model_override(
 ) -> list[ValidationResult]:
     """Per-component CA-04 collector — returns the findings list."""
     out: list[ValidationResult] = []
+    # A non-fork subagent runs in its OWN conversation with its OWN prompt cache (Claude Code
+    # docs, sub-agents and prompt-caching: the parent's cache is unaffected), so an agent that
+    # pins a model cannot cool the session's warm prefix. Only a command or skill runs inline in
+    # the session's conversation, where a pin forces the switch. Agents may pin model and effort:
+    # the roster in the skills menu (cpv_agent_roster.py) reads them from the frontmatter.
+    if component_kind == "agent":
+        return out
     try:
         content = md_file.read_text(encoding="utf-8", errors="ignore")
     except OSError:
@@ -508,7 +515,7 @@ def scan_component_for_model_override(
 ) -> int:
     """Flag a component .md whose frontmatter declares a `model:` override.
 
-    Applies to agents, commands AND skills alike. Pinning a component to a
+    Applies to commands and skills; an agent is exempt (see the collector). Pinning a component to a
     specific model forces an in-line model switch when that component runs:
     each model keeps a SEPARATE prompt cache, so the pinned component pays a
     cold-cache miss on every dispatch instead of reusing the session's warm
@@ -525,6 +532,32 @@ def scan_component_for_model_override(
     for r in findings:
         report.results.append(r)
     return len(findings)
+
+
+_AGENT_FIELD_RE = re.compile(r"^agent:\s*(.+)$", re.MULTILINE)
+
+
+def _fork_runs_a_pinned_plugin_agent(front: str, plugin_root: Path) -> bool:
+    """True iff the skill's ``agent:`` names an agent shipped in THIS plugin that pins a ``model:``.
+
+    Such a fork is deliberate, not an accidental cold re-prime: the skill exists to run that expert in its
+    own conversation, with its own prompt cache and the model and effort its frontmatter pins (owner order
+    2026-12-16, the expert-agent roster). A fork with no ``agent:``, with a built-in or unknown agent, or
+    with a plugin agent that pins no model, is still flagged.
+    """
+    m = _AGENT_FIELD_RE.search(front)
+    if not m:
+        return False
+    name = m.group(1).strip().strip("'").strip('"').rsplit(":", 1)[-1]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        return False
+    try:
+        text = (plugin_root / "agents" / f"{name}.md").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    agent_fm = _FRONTMATTER_RE.match(text.replace("\r\n", "\n"))
+    pin = _MODEL_FIELD_RE.search(agent_fm.group(1)) if agent_fm else None
+    return pin is not None and pin.group(1).strip().strip("'").strip('"').lower() not in ("", "inherit")
 
 
 # =============================================================================
@@ -558,6 +591,8 @@ def _collect_component_for_context_fork(
         return out
     value = m.group(1).strip().strip("'").strip('"').lower()
     if value not in ("fork", "branch"):
+        return out
+    if _fork_runs_a_pinned_plugin_agent(fm.group(1), plugin_root):
         return out
     rel = str(md_file.relative_to(plugin_root)) if md_file.is_relative_to(plugin_root) else str(md_file)
     out.append(
@@ -804,7 +839,7 @@ def _collect_hook_files(plugin_root: Path) -> list[tuple[str, Path]]:
 #
 # The cache validator's per-file work is split across FIVE distinct logics
 # (CA-01 static prefix, CA-02/03/05 per-hook, CA-04 model override on
-# agents/commands/skills, CA-06 fork-unsafe hook, CA-07 context fork on
+# commands/skills, CA-06 fork-unsafe hook, CA-07 context fork on
 # skills/commands). Each per-file scan is independent — it reads ONE file,
 # applies its regex/frontmatter check, and returns findings. No scanner
 # shares mutable state with any other.
@@ -955,8 +990,8 @@ def _build_cache_work_units(plugin_root: Path) -> list[_CacheWorkUnit]:
             )
         )
 
-    # CA-04 — agents (no CA-07: an agent IS the forked subagent so the
-    # `context:` field doesn't apply); CA-04+CA-07 — commands; CA-04+CA-07 —
+    # agents (no CA-04: a non-fork subagent has its own cache; no CA-07: an agent IS the
+    # forked subagent so the `context:` field doesn't apply); CA-04+CA-07 — commands; CA-04+CA-07 —
     # skills. We walk in the same order the legacy loop did
     # (("agents", "agent"), ("commands", "command"), then skills) so the
     # merged finding sequence matches the serial baseline.
@@ -1046,8 +1081,8 @@ def scan_plugin_for_cache(plugin_root: Path) -> ValidationReport:
             scan_hook_for_unbounded_output(script, event, report, plugin_root)
             scan_hook_for_fork_unsafe(script, event, report, plugin_root)
 
-        # CA-04 — `model:` frontmatter on ANY component (agents, commands,
-        # skills). A pinned model forces an in-line switch that fragments
+        # CA-04 — `model:` frontmatter on commands and skills (agents are exempt, see
+        # the collector). A pinned model forces an in-line switch that fragments
         # the prompt cache; `model: inherit` is exempt (handled inside the
         # scanner). CA-07 — `context: fork`/`branch` on skills + commands
         # (agents have no `context:` field — an agent IS the forked
@@ -1145,8 +1180,9 @@ Checks performed (every finding is a WARNING — non-blocking):
   CA-01 Static prompt prefix — no dynamic data in CLAUDE.md / agents / skills.
   CA-02 Hook scripts must not mutate cached-prefix files (CLAUDE.md, settings.json).
   CA-03 Hook scripts must not toggle tool allow/deny lists mid-session.
-  CA-04 Components (agents/commands/skills) must not pin `model:` in frontmatter
-        (forces an in-line model switch; `model: inherit` is exempt).
+  CA-04 Commands and skills must not pin `model:` in frontmatter (forces an in-line
+        model switch; `model: inherit` is exempt). Agents are exempt: a non-fork
+        subagent has its own cache, so its pin cannot cool the parent's.
   CA-05 Hook scripts should not emit unbounded git/find/ls/cat output.
   CA-06 Compaction & subagent hooks must preserve the cached prefix.
   CA-07 Avoid `context: fork`/`branch` on skills/commands unless a fresh

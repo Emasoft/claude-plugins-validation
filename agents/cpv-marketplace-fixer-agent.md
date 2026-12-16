@@ -15,6 +15,8 @@ description: |
   Renders NO First Contact menu of its own — the /cpv-main-menu flow owns all
   menu rendering/dispatch and hands this agent the resolved fix workflow.
 maxTurns: 200
+model: sonnet
+effort: high
 skills:
   - cpv-the-skills-menu
 ---

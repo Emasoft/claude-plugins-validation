@@ -6,7 +6,7 @@
 - [CA-01 — Static prefix violation in cached content](#ca-01--static-prefix-violation-in-cached-content)
 - [CA-02 — Hook writes to cached files (CLAUDE.md / settings.json)](#ca-02--hook-writes-to-cached-files-claudemd--settingsjson)
 - [CA-03 — Hook flips MCP server enabled/disabled or permission allow/deny](#ca-03--hook-flips-mcp-server-enableddisabled-or-permission-allowdeny)
-- [CA-04 — `model:` frontmatter forces an in-line model switch (any component)](#ca-04--model-frontmatter-forces-an-in-line-model-switch-any-component)
+- [CA-04 — `model:` frontmatter forces an in-line model switch (command or skill)](#ca-04--model-frontmatter-forces-an-in-line-model-switch-command-or-skill)
 - [CA-05 — Hook script runs unbounded output commands](#ca-05--hook-script-runs-unbounded-output-commands)
 - [CA-06 — Compaction/SubagentStart hook does not preserve cached prefix](#ca-06--compactionsubagentstart-hook-does-not-preserve-cached-prefix)
 - [CA-07 — `context: fork`/`branch` re-primes the cache from cold](#ca-07--context-forkbranch-re-primes-the-cache-from-cold)
@@ -87,25 +87,27 @@ This skill renders the current time when invoked. See SessionStart hook output.
 2. Use `permissionMode` on the agent/skill instead of mutating `permissions.allow` at runtime
 3. If conditional enabling is genuinely needed, use the `if:` field on the hook entry to gate the hook itself rather than flipping state
 
-## CA-04 — `model:` frontmatter forces an in-line model switch (any component)
+## CA-04 — `model:` frontmatter forces an in-line model switch (command or skill)
 
 | Field | Value |
 |---|---|
 | **Severity** | WARNING |
 | **Validator** | `validate_cache.py` |
-| **Triggered by** | A `model:` field in the frontmatter of ANY component — agent (`agents/*.md`), command (`commands/*.md`), or skill (`skills/*/SKILL.md`). `model: inherit` is exempt (it uses the session model, so it triggers no switch). |
-| **Why it matters** | Each model keeps a SEPARATE prompt cache. Pinning a component to a model forces an in-line model switch when it runs, so the pinned component pays a cold-cache miss on every dispatch instead of reusing the session's warm prefix. A miss costs ~10x token-rate vs a hit — but it never makes a plugin invalid, so this is a WARNING. |
+| **Triggered by** | A `model:` field in the frontmatter of a command (`commands/*.md`) or a skill (`skills/*/SKILL.md`). `model: inherit` is exempt (it uses the session model, so it triggers no switch). An agent (`agents/*.md`) is exempt: see below. |
+| **Why it matters** | Each model keeps a SEPARATE prompt cache. Pinning a command or skill to a model forces an in-line model switch when it runs, so it pays a cold-cache miss on every dispatch instead of reusing the session's warm prefix. A miss costs ~10x token-rate vs a hit — but it never makes a plugin invalid, so this is a WARNING. |
+
+### Why agents are exempt
+
+A non-fork subagent runs in its own conversation with its own system prompt and its own prompt cache; the parent's cache is unaffected (Claude Code docs, sub-agents and prompt-caching). An agent that pins `model:` and `effort:` therefore costs the session nothing. CPV pins every agent to the minimum model and effort judged enough for its job, and the skills-menu roster copies those pins (`scripts/cpv_agent_roster.py`).
 
 ### Fix
 
-1. Remove the `model:` frontmatter line so the component inherits the session model and keeps the cache warm. This is the right fix in almost every case.
+1. Remove the `model:` frontmatter line so the command or skill inherits the session model and keeps the cache warm. This is the right fix in almost every case.
 2. If you must name the model explicitly, use `model: inherit` — it documents intent without forcing a switch (and is exempt from CA-04).
-3. Only keep a concrete `model:` pin when the component genuinely cannot work on the session model (e.g. a 1M-context analysis that needs a specific model). Accept the cache cost knowingly; it is a WARNING, not a blocker.
-
-> Pre-v2.102.0 guidance said "refactor a model-pinned skill into an agent." That no longer applies: CA-04 now flags `model:` on agents AND commands too, because the cache cost is identical wherever the pin lives. The fix is to drop the pin (or use `inherit`), not to move it.
+3. If the work genuinely needs a specific model, put it in an agent and pin `model:` and `effort:` there; the command or skill then spawns that agent (a skill can use `context: fork` with `agent: <that agent>`, which CA-07 also exempts when the agent ships in the same plugin and pins a model).
 
 ```yaml
-# WRONG — forces a cold-cache miss on every dispatch (agent, command OR skill)
+# WRONG — forces a cold-cache miss on every dispatch (command OR skill)
 ---
 name: heavy-analysis-skill
 model: opus
@@ -121,6 +123,14 @@ description: Deep semantic analysis.
 ---
 name: heavy-analysis-skill
 model: inherit
+---
+
+# ALSO FINE — an agent pins its own model and effort (its own cache)
+---
+name: heavy-analysis-agent
+description: Deep semantic analysis.
+model: opus
+effort: high
 ---
 ```
 

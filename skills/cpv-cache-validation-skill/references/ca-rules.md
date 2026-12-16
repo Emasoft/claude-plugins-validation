@@ -69,16 +69,17 @@ permission rotation.
 ## CA-04
 
 **Severity:** WARNING.
-**Catches:** A `model:` frontmatter on ANY component — `agents/*.md`,
-`commands/*.md`, or `skills/*/SKILL.md` — that forces an in-line model
-switch. Each model keeps a separate cache, so a pinned component pays a
-cold-cache miss on every dispatch instead of reusing the session's warm
-prefix. `model: inherit` is exempt (it uses the session model, no switch).
+**Catches:** A `model:` frontmatter on a command (`commands/*.md`) or a
+skill (`skills/*/SKILL.md`) that forces an in-line model switch. Each model
+keeps a separate cache, so a pinned component pays a cold-cache miss on every
+dispatch instead of reusing the session's warm prefix. `model: inherit` is
+exempt (it uses the session model, no switch). An agent (`agents/*.md`) is
+exempt: a non-fork subagent runs in its own conversation with its own prompt
+cache, so its `model:` and `effort:` pin cannot cool the session's.
 
 **Fix recipe:** `cache-fixes.md#ca-04`. Drop the `model:` line so the
-component inherits the session model (or use `model: inherit`). Do NOT
-move the pin to an agent — as of v2.102.0 agents AND commands are flagged
-too, because the cache cost is identical wherever the pin lives.
+command or skill inherits the session model (or use `model: inherit`). If the
+work needs a specific model, move it into an agent and pin the model there.
 
 ## CA-05
 
