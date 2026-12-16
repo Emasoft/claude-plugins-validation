@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import bisect
 import functools
+import json
 import re
 import warnings
 from collections.abc import Callable
@@ -4983,6 +4984,59 @@ def _resolve_const_string(name: str, source: str, depth: int) -> str | None:
     return _js_unescape_backslashes(m.group(1) if m.group(1) is not None else m.group(2))
 
 
+_REGEXP_CALL_NAME_RE: Final[re.Pattern[str]] = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(")
+_REGEXP_CONST_TERNARY_RE: Final[re.Pattern[str]] = re.compile(
+    r"""\(\s*[\w$.\s!]+\?\s*(?:([A-Za-z_$][\w$]*)\s*:\s*(?:""|\x27\x27)|(?:""|\x27\x27)\s*:\s*([A-Za-z_$][\w$]*))\s*\)"""
+)
+_ESCAPE_BODY_WINDOW: Final[int] = 400
+
+
+def _is_regex_escape_function(name: str, source: str) -> bool:
+    """True iff ``name`` is defined ONCE in ``source`` as a function whose body replaces every regex
+    metacharacter with a backslash-prefixed copy (a ``.replace`` over the metacharacter class with ``$&``), so its
+    result can carry no quantifier or group."""
+    ident = re.escape(name)
+    defs = list(re.finditer(rf"(?<![\w$.])(?:function\s+{ident}\b|(?:const|let|var)\s+{ident}\s*=)", source))
+    if len(defs) != 1:
+        return False
+    body = source[defs[0].end() : defs[0].end() + _ESCAPE_BODY_WINDOW]
+    return bool(re.search(r"\.replace(?:All)?\s*\(", body)) and "\\$&" in body and "[.*+?^" in body
+
+
+def _normalize_escaped_regexp_arg(arg: str, source: str) -> str | None:
+    """``arg`` with each call of a proven escape function replaced by an opaque identifier and each
+    ``(cond ? CONST : "")`` replaced by the string value of the linear constant. ``None`` when a ternary
+    constant cannot be resolved or has a catastrophic shape; anything else is left for the plain-filler check."""
+    out = arg
+    pos = 0
+    while True:
+        m = _REGEXP_CALL_NAME_RE.search(out, pos)
+        if m is None:
+            break
+        if not _is_regex_escape_function(m.group(1), source):
+            pos = m.end()
+            continue
+        depth = 1
+        j = m.end()
+        while j < len(out) and depth:
+            depth += {"(": 1, ")": -1}.get(out[j], 0)
+            j += 1
+        if depth:
+            return None
+        out = out[: m.start()] + " ESCAPED " + out[j:]
+        pos = m.start() + len(" ESCAPED ")
+    while True:
+        t = _REGEXP_CONST_TERNARY_RE.search(out)
+        if t is None:
+            break
+        name = t.group(1) or t.group(2)
+        value = _resolve_const_string(name, source, 0)
+        if value is None or _regex_has_catastrophic_shape(value, delimiter_anchored_ok=True):
+            return None
+        out = out[: t.start()] + json.dumps(value) + out[t.end() :]
+    return out
+
+
 def _new_regexp_is_provably_linear(line: str, source: str = "") -> bool:
     r"""True iff a ``new RegExp(...)`` / ``RegExp(...)`` call on ``line`` is a
     provably-LINEAR dynamically-built regex (issue #91): first arg is string
@@ -4995,6 +5049,10 @@ def _new_regexp_is_provably_linear(line: str, source: str = "") -> bool:
     call spills onto. ``source`` is the whole file, used to resolve
     ``${NAME}`` template interpolations against ``const NAME = "…"``."""
     arg = _new_regexp_call_first_arg(line)
+    if arg is None:
+        return False
+    # issue #345 — an escaped dynamic part and a constant ternary are provably inert; judge the rest.
+    arg = _normalize_escaped_regexp_arg(arg, source)
     if arg is None:
         return False
     # A user/request source anywhere in the pattern expression → attacker can
