@@ -43,6 +43,17 @@ def test_a_parenthetical_in_a_design_card_is_still_a_mention(tmp_path: Path) -> 
     assert _findings(tmp_path, text, "design/tasks/card.md") == []
 
 
+def test_the_instruction_folder_list_is_a_heuristic_on_whole_path_segments(tmp_path: Path) -> None:
+    # Only a whole folder segment counts: a file name that merely contains the word is not an
+    # instruction surface, so the parenthetical stays a mention there. A data folder that happens
+    # to be named like an instruction folder fires (fail closed).
+    text = "Create the helper (cat > run.sh <<'EOF'), then paste the body of the script.\n"
+    for rel in ("src/skills_notes.md", "docs/guide.md", "design/specs/a.md"):
+        assert _findings(tmp_path, text, rel) == [], rel
+    for rel in ("data/rules/x.md", "data/agents/x.md"):
+        assert _findings(tmp_path, text, rel) != [], rel
+
+
 def test_a_prose_line_that_ends_with_the_opener_keeps_firing(tmp_path: Path) -> None:
     text = "Write the helper with cat > run.sh <<'EOF'\n#!/bin/sh\necho hi\nEOF\n"
     assert _findings(tmp_path, text, "skills/x/SKILL.md") != []
