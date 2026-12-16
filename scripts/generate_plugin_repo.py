@@ -3117,15 +3117,36 @@ def _git_tracked_only(root: Path, candidates: list[Path]) -> list[Path] | None:
     return [s for s in candidates if s.relative_to(root).as_posix() in tracked]
 
 
-def _is_mod(root: Path) -> bool:
-    """True when hooks/hooks.json declares a non-empty "modules" list (a mod)."""
+# Own bound for `claude plugin test`: independent of the pytest budget so that
+# the pytest-timeout migrator keeps recognising old publish.py files by shape.
+_MOD_TEST_TIMEOUT_S = 1800.0
+_MOD_TEST_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", ".claude", "reports", "reports_dev", "dist", "build"})
+
+
+def _is_mod(root: Path) -> bool | None:
+    """True for a mod (hooks/hooks.json lists "modules"), False for a plain plugin.
+
+    None means hooks/hooks.json exists but cannot be read or parsed: the caller
+    BLOCKS, because a broken manifest must not silently skip the mod gate.
+    """
     hooks_json = root / "hooks" / "hooks.json"
+    if not hooks_json.is_file():
+        return False
     try:
         data = json.loads(hooks_json.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return None
     modules = data.get("modules") if isinstance(data, dict) else None
     return isinstance(modules, list) and len(modules) > 0
+
+
+def _has_mod_test_file(root: Path) -> bool:
+    """True when the mod itself ships a *.test.ts / *.test.tsx (vendor dirs pruned)."""
+    for _dir, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in _MOD_TEST_SKIP_DIRS]
+        if any(f.endswith((".test.ts", ".test.tsx")) for f in files):
+            return True
+    return False
 
 
 def _mod_test_gate(root: Path) -> int:
@@ -3133,20 +3154,30 @@ def _mod_test_gate(root: Path) -> int:
 
     A mod is tested by Claude Code itself (`*.test.ts` / `*.test.tsx` run in the
     hook environment); pytest cannot see them. Issue #318 item 4: without this
-    a mod could release with failing or missing mod tests. A missing claude CLI
-    or a mod with no test file BLOCKS - there is no skip.
+    a mod could release with failing or missing mod tests. A missing claude CLI,
+    an unreadable hooks.json or a mod with no test file BLOCKS - there is no skip.
+    This gate runs where publish.py runs (the maintainer machine, via the
+    pre-push hook and the publish flow); CI runs its own pytest shards.
     """
-    if not _is_mod(root):
+    mod = _is_mod(root)
+    if mod is None:
+        cprint(f"  {RED}BLOCKED: hooks/hooks.json is unreadable or not valid JSON.{NC}")
+        return 1
+    if not mod:
         return 0
     cprint(f"  {BOLD}Mod detected: running `claude plugin test`...{NC}")
-    if not any(root.rglob("*.test.ts")) and not any(root.rglob("*.test.tsx")):
+    if not _has_mod_test_file(root):
         cprint(f"  {RED}BLOCKED: mod ships no *.test.ts or *.test.tsx file.{NC}")
         return 1
     if shutil.which("claude") is None:
         cprint(f"  {RED}BLOCKED: the claude CLI is not on PATH; it is needed to test a mod.{NC}")
         return 1
-    r = run(["claude", "plugin", "test", str(root)], cwd=root, check=False,
-            timeout=_test_suite_timeout())
+    try:
+        r = run(["claude", "plugin", "test", str(root)], cwd=root, check=False,
+                timeout=_MOD_TEST_TIMEOUT_S)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        cprint(f"  {RED}BLOCKED: claude plugin test did not finish: {exc}{NC}")
+        return 1
     if r.returncode != 0:
         cprint(f"  {RED}BLOCKED: claude plugin test failed (exit {r.returncode}).{NC}")
         return 1

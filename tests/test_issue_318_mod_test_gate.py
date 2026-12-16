@@ -42,13 +42,21 @@ _PARAMS = PluginParams(
 
 def _load(calls: list[list[str]], exit_code: int, which: str | None) -> dict[str, Any]:
     tree = ast.parse(gen_publish_py(_PARAMS))
-    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_is_mod", "_mod_test_gate"}]
-    assert len(keep) == 2, "emitted publish.py lost the mod test gate"
+    wanted = {"_MOD_TEST_TIMEOUT_S", "_MOD_TEST_SKIP_DIRS", "_is_mod", "_has_mod_test_file", "_mod_test_gate"}
+    keep = [
+        n
+        for n in tree.body
+        if (isinstance(n, ast.FunctionDef) and n.name in wanted)
+        or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
+    ]
+    assert len(keep) == 5, "emitted publish.py lost the mod test gate"
     # Import the two emitted functions as a real module (no exec/eval); the
     # names they use are then replaced on the module, which they read at call time.
     workdir = Path(tempfile.mkdtemp(prefix="emitted-mod-gate-"))
     atexit.register(shutil.rmtree, workdir, True)
-    source = "import json\nimport shutil\nfrom pathlib import Path\n\n" + "\n\n".join(ast.unparse(n) for n in keep)
+    source = "import json\nimport os\nimport shutil\nimport subprocess\nfrom pathlib import Path\n\n" + "\n\n".join(
+        ast.unparse(n) for n in keep
+    )
     module_file = workdir / "emitted_mod_gate.py"
     module_file.write_text(source, encoding="utf-8")
     spec = importlib.util.spec_from_file_location("emitted_mod_gate", module_file)
@@ -58,6 +66,8 @@ def _load(calls: list[list[str]], exit_code: int, which: str | None) -> dict[str
 
     def fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
+        if exit_code < 0:
+            raise subprocess.TimeoutExpired(cmd, 1)
         return subprocess.CompletedProcess(cmd, exit_code)
 
     namespace = vars(mod)
@@ -124,9 +134,44 @@ def test_mod_with_passing_tests_passes(tmp_path: Path) -> None:
     assert calls == [["claude", "plugin", "test", str(root)]]
 
 
+def test_vendored_test_file_does_not_count(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    ns = _load(calls, 0, "/bin/claude")
+    root = _plugin(tmp_path, mod=True, with_test=False)
+    vendored = root / "node_modules" / "dep"
+    vendored.mkdir(parents=True)
+    (vendored / "x.test.ts").write_text("// t\n", encoding="utf-8")
+    assert ns["_mod_test_gate"](root) == 1
+    assert calls == []
+
+
+def test_malformed_hooks_json_is_blocked_not_skipped(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    ns = _load(calls, 0, "/bin/claude")
+    (tmp_path / "hooks").mkdir()
+    (tmp_path / "hooks" / "hooks.json").write_text("{not json", encoding="utf-8")
+    assert ns["_is_mod"](tmp_path) is None
+    assert ns["_mod_test_gate"](tmp_path) == 1
+    assert calls == []
+
+
+def test_timeout_is_a_block_not_a_traceback(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    ns = _load(calls, -1, "/bin/claude")
+    root = _plugin(tmp_path, mod=True, with_test=True)
+    assert ns["_mod_test_gate"](root) == 1
+
+
 def test_both_test_stages_call_the_gate() -> None:
-    src = gen_publish_py(_PARAMS)
-    assert src.count("_mod_test_gate(root)") >= 2
+    tree = ast.parse(gen_publish_py(_PARAMS))
+    for stage in ("run_gate", "stage_tests"):
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == stage)
+        called = [
+            c
+            for c in ast.walk(fn)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "_mod_test_gate"
+        ]
+        assert called, f"{stage} no longer calls _mod_test_gate"
 
 
 @pytest.mark.skipif(shutil.which("claude") is None, reason="claude CLI not installed")
