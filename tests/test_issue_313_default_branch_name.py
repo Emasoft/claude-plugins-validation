@@ -75,3 +75,14 @@ def test_release_reviewed_refuses_main_when_the_default_is_trunk(emitted, monkey
     with pytest.raises(SystemExit) as exc:
         emitted.stage_release_reviewed(rerun_repo, False)
     assert exc.value.code == 1
+
+
+def test_a_second_prepare_on_the_same_branch_is_a_clean_no_op(emitted, rerun_repo, capsys) -> None:
+    _git(rerun_repo, "checkout", "-q", "-b", "release/0.3.0")
+    (rerun_repo / "a.txt").write_text("bump 0.3.0\n")
+    emitted.stage_prepare_commit(rerun_repo, "0.3.0", False)
+    head = _git(rerun_repo, "rev-parse", "HEAD").strip()
+    capsys.readouterr()
+    emitted.stage_prepare_commit(rerun_repo, "0.3.0", False)
+    assert _git(rerun_repo, "rev-parse", "HEAD").strip() == head, "a second commit was made"
+    assert "already prepared" in capsys.readouterr().out

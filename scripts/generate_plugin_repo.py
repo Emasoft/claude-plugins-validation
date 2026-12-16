@@ -5467,6 +5467,13 @@ def stage_prepare_commit(root: Path, new_ver: str, dry_run: bool) -> None:
     for _gen in (".claude-plugin/plugin.json", "CHANGELOG.md", "README.md", "pyproject.toml", "uv.lock"):
         if (root / _gen).exists():
             run(["git", "add", "--", _gen], cwd=root)
+    # A second --prepare on a branch that already carries the bump has nothing to
+    # commit; `git commit` would exit 1 and abort. Stop cleanly instead (issue #313 review).
+    if subprocess.run(
+        [_exe("git"), "diff", "--cached", "--quiet"], cwd=str(root), check=False, timeout=30
+    ).returncode == 0:
+        cprint(f"  {GREEN}{new_ver} is already prepared on branch {branch}: nothing to commit.{NC}")
+        return
     _agent_slug = (_plugin_name(root) or "").replace("@", "")
     _commit_args = ["commit", "-m", expected_subject]
     if _agent_slug:
