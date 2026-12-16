@@ -5381,7 +5381,20 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
             _commit_args += ["-m", f"Agent: {_agent_slug}"]
         else:
             cprint(f"  {YELLOW}plugin.json name unreadable — commit carries no Agent: trailer (G1.1).{NC}")
+        # Issue #283: the tree staged for this commit, recorded before any commit hook runs.
+        # A hook that stages more or less during `git commit` changes what is released, so
+        # the commit's tree must equal it; otherwise nothing is tagged or pushed.
+        _staged_tree = _git_value(root, ["write-tree"])
         run_program("git", _commit_args, cwd=root)
+        _committed_tree = _git_value(root, ["rev-parse", "--verify", "HEAD^{tree}"])
+        if not _staged_tree or _staged_tree != _committed_tree:
+            cprint(f"  {RED}Refusing to tag or push (boundary: commit): the commit tree "
+                   f"({_committed_tree[:8] or 'unreadable'}) is not the tree staged for it "
+                   f"({_staged_tree[:8] or 'unreadable'}); a commit hook changed the index.{NC}")
+            if _staged_tree and _committed_tree:
+                for _p in _git_value(root, ["diff", "--name-only", _staged_tree, "HEAD"]).splitlines()[:20]:
+                    cprint(f"  {RED}    differs: {_p}{NC}")
+            sys.exit(1)
 
     # Both tags route through _ensure_tag_at_head (audit row 7). "Exists locally
     # -> skip" pushed a PREVIOUS attempt's tag after an interrupted publish, so

@@ -99,3 +99,44 @@ def test_stage14_pushes_object_ids_not_head(emitted, monkeypatch, rerun_repo) ->
     push = next(a for a in argvs if "push" in a)
     assert "HEAD" not in push and "v0.4.0" not in push
     assert any(":refs/heads/" in r for r in push) and any(":refs/tags/v0.4.0" in r for r in push)
+
+
+def test_a_commit_hook_that_changes_the_index_stops_the_release_before_tagging(
+    emitted, monkeypatch, rerun_repo, capsys
+) -> None:
+    _stub_stage14(emitted, monkeypatch)
+    pushed: list[object] = []
+    monkeypatch.setattr(emitted, "git_with_retry", lambda *a, **kw: pushed.append(a))
+    # A global core.hooksPath would hide this repository's own hooks folder: pin it locally.
+    _git(rerun_repo, "config", "core.hooksPath", str(rerun_repo / ".git" / "hooks"))
+    hook = rerun_repo / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\necho injected > injected_by_hook.txt\ngit add injected_by_hook.txt\n")
+    hook.chmod(0o755)
+    (rerun_repo / "a.txt").write_text("bump 0.4.0\n")
+    _git(rerun_repo, "add", "a.txt")
+    with pytest.raises(SystemExit) as exc:
+        emitted.stage_commit_and_push(rerun_repo, "0.4.0", False)
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "boundary: commit" in out and "injected_by_hook.txt" in out
+    assert "injected" not in out.replace("injected_by_hook.txt", "")  # paths only, never contents
+    assert not emitted._local_tag_exists(rerun_repo, "v0.4.0")
+    assert pushed == []
+
+
+def test_a_clean_commit_passes_the_commit_boundary_and_pushes(emitted, monkeypatch, rerun_repo) -> None:
+    _stub_stage14(emitted, monkeypatch)
+    argvs: list[list[str]] = []
+
+    def capture(argv, **_kw):
+        argvs.append(list(argv))
+        from types import SimpleNamespace
+
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(emitted, "git_with_retry", capture)
+    (rerun_repo / "a.txt").write_text("bump 0.4.0\n")
+    _git(rerun_repo, "add", "a.txt")
+    emitted.stage_commit_and_push(rerun_repo, "0.4.0", False)
+    assert any("push" in a for a in argvs)
+    assert emitted._local_tag_exists(rerun_repo, "v0.4.0")
