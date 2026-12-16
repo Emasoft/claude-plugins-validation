@@ -2,6 +2,27 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.5] - 2026-12-16
+
+### Bug Fixes
+
+- **skillaudit:** A flag name inside a quoted RegExp argument is not a request source (issue 356)
+- **skillaudit:** A RegExp split around an identifier is judged as a whole, not per fragment (issue 360)
+- **skillaudit:** A home glob of one plain source file in the plugin cache is not credential discovery (issue 358)
+
+### Documentation
+
+- Re-derive CLAUDE.md test-file count (801) for the issues 356-360 branch
+
+### Miscellaneous Tasks
+
+- Refresh both integrity manifests after the issues 356, 358 and 360 fixes
+- Refresh both integrity manifests after the issue 360 alternation tests
+
+### Testing
+
+- An alternation split across an identifier and quantified still fires (issue 360)
+
 ## [5.38.4] - 2026-12-16
 
 ### Bug Fixes
