@@ -177,8 +177,12 @@ def _roster_home(menu: Path) -> Path | None:
 
 
 def _reference_text(table: str) -> str:
+    # The Table of Contents section is what the validator requires of every reference file (progressive
+    # discovery); a file written without it fails the plugin's own strict scan.
     return (
-        "# Expert agents by stage\n\n## How to spawn an expert\n\n" + INTRO + "\n\n## Roster\n\n"
+        "# Expert agents by stage\n\n## Table of Contents\n\n"
+        "- [How to spawn an expert](#how-to-spawn-an-expert)\n- [Roster](#roster)\n\n"
+        "## How to spawn an expert\n\n" + INTRO + "\n\n## Roster\n\n"
         + START + "\n" + table + "\n" + END + "\n"
     )
 

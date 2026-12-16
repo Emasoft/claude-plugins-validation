@@ -1,5 +1,10 @@
 # Expert agents by stage
 
+## Table of Contents
+
+- [How to spawn an expert](#how-to-spawn-an-expert)
+- [Roster](#roster)
+
 ## How to spawn an expert
 
 Any main agent can spawn every agent below with the Agent tool: set `subagent_type` to the exact string in the last column. Spawning by name applies the model and effort pinned in the agent's own frontmatter (the Model and Effort columns). They are the minimum judged enough to do that agent's job without errors, read from its work, not measured live; run `/cpv-evaluate-agent-variants` to measure them. Pass a `model` override only to escalate after a failure, never to save cost on a harder job. Choose by Stage and Use cases, and read Not for before you spawn.

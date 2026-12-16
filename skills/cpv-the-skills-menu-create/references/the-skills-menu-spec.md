@@ -537,7 +537,7 @@ Two parts. The table lives in `<menu skill>/references/expert-agents.md` (a skil
 <!-- cpv-agents-start -->
 | Stage | Agent | Use cases | Not for | Model | Effort | Spawn with (exact `subagent_type`) |
 |---|---|---|---|---|---|---|
-| Validate | `my-validator-agent` | Run the validator and return the verdict | Fixing findings | haiku | low | `Agent(subagent_type="<plugin>:my-validator-agent")` |
+| Validate | `cpv-plugin-validator-agent` | Run the validator and return the verdict | Fixing findings | haiku | low | `Agent(subagent_type="claude-plugins-validation:cpv-plugin-validator-agent")` |
 <!-- cpv-agents-end -->
 ```
 

@@ -84,7 +84,9 @@ class TestRosterScript:
         _agent(root, "b-agent", model=None, effort=None)
         menu, changes = roster.sync(root)
         assert menu is not None and "created references/expert-agents.md" in changes
-        text = _ref_text(root)
+        assert roster.START in text and roster.END in text
+        # The validator requires a Table of Contents section in every reference file.
+        assert "## Table of Contents" in text and "(#roster)" in text
         assert roster.START in text and roster.END in text
         assert "| unclassified | `a-agent` | Does work. | — | haiku | low | `Agent(subagent_type=\"demo:a-agent\")` |" in text
         assert "`b-agent` | Does work. | — | inherit | default |" in text
