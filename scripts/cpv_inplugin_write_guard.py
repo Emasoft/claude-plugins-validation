@@ -470,6 +470,23 @@ def _prose_sentence_follows_heredoc_after(line: str, start: int) -> bool:
     return mo is not None and _prose_sentence_follows_heredoc(line, mo.start())
 
 
+# A line that is one quoted string and nothing else: an element of a table of example values (issue 338).
+_LONE_STRING_LINE_RE: Final[re.Pattern[str]] = re.compile(
+    r"""^\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)\s*,?\s*(?://.*)?$"""
+)
+_JS_EXTENSIONS: Final[tuple[str, ...]] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def _is_js_test_path(rel_path: str) -> bool:
+    """True for a JS/TS file that is a test by name or folder (``*.test.ts``, ``*.spec.js``, ``tests/``)."""
+    low = rel_path.lower().replace("\\", "/")
+    if not low.endswith(_JS_EXTENSIONS):
+        return False
+    parts = low.split("/")
+    name = parts[-1]
+    return ".test." in name or ".spec." in name or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
+
+
 # ────────────────────────────────────────────────────────────────────────
 # Resolution glue
 # ────────────────────────────────────────────────────────────────────────
@@ -1972,6 +1989,7 @@ def _regex_path_findings(
     js_comments = _js_line_comment_lines(lines, rel_path) if skip_js_comments else frozenset()
     # Issue #248: one linear pre-pass, never a per-chmod rescan (O(n), not O(n²)).
     md_scan = _md_chmod_prepass(lines, contexts) if rel_path.lower().endswith((".md", ".markdown")) else None
+    test_js = _is_js_test_path(rel_path)
     md_top: dict[str, frozenset[str] | None] = {}
     root_n = Path(os.path.normpath(plugin_root))
     # Issue #324: one pre-pass, only when the file names a release download at all.
@@ -2021,6 +2039,11 @@ def _regex_path_findings(
 
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or idx in js_comments:
+            continue
+        # Issue 338: in a JS/TS test file a line that is only one quoted string (an element of a table of
+        # example commands) is data handed to the code under test, not a command the file runs. A call that
+        # runs the text, such as exec("..."), is not a lone literal and is still judged.
+        if test_js and _LONE_STRING_LINE_RE.match(line):
             continue
         # Copy carve-out FIRST — a verbatim copy is always ALLOWED, even when
         # its destination is in-plugin (that is the rule's whole point).

@@ -4704,6 +4704,19 @@ def _exec_words_all_quoted(line: str, match: str) -> bool:
     return True
 
 
+_SSRF_BINDING_RE: Final[re.Pattern[str]] = re.compile(r"(?:url|uri|endpoint|target|redirect)\s*=", re.IGNORECASE)
+_NETWORK_SINK_RE: Final[re.Pattern[str]] = re.compile(
+    r"\bfetch\s*\(|\baxios\b|\bgot\s*\(|\bhttps?\.(?:get|request)\b|\bXMLHttpRequest\b|\bWebSocket\b|"
+    r"\bnew\s+URL\s*\(|\burl\.parse\b|\.net\.|\brequest\s*\(|node:https?\b|[\"'](?:https?|undici|node-fetch|ky)[\"']"
+)
+
+
+def _source_has_network_sink(source: str) -> bool:
+    """True iff some non-comment line of ``source`` can open a network request (issue #334): a call to fetch,
+    axios, http.get, new URL, a socket or an engine network call, or an import of an HTTP client."""
+    return any(not _is_js_comment_line(ln) and _NETWORK_SINK_RE.search(ln) for ln in source.splitlines())
+
+
 _CRONTAB_COMPARE_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?:[!=]==?\s*|\bcase\s+)(["\x27])crontab\1|(["\x27])crontab\2\s*[!=]==?""", re.IGNORECASE
 )
@@ -5555,6 +5568,11 @@ def classify(
     # issue #333 — a table of command names: every fork/spawn/exec word of the match is a whole quoted
     # string literal ("exec"), so the line lists names and calls nothing. A call, or one bare word, fires.
     if rule_id == "RESOURCE_ABUSE" and _EXEC_WORD_LIST_RE.match(match) and _exec_words_all_quoted(line, match):
+        return "safe_literal"
+    # issue #334 — an assignment to a variable named target/url/endpoint whose value comes from a call that
+    # takes the tool input is not request forgery in a file that has no network call at all: nothing can
+    # send the value anywhere. A file with any fetch, HTTP client import or socket still fires.
+    if rule_id == "SSRF_ADVANCED" and _SSRF_BINDING_RE.match(match) and not _source_has_network_sink(source):
         return "safe_literal"
 
     # r07 jarrodwatts FP iter1 (2026-05-28) — TOOL_SHADOW pattern fires
