@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T11:50:16+00:00",
+  "computed_at": "2026-12-16T11:50:50+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:f3bfbca588e5cebb09321db82a0cf1f7fdd8aebee30821492c5b757e84d48f27",
@@ -2285,7 +2285,7 @@
     "tests/test_skillaudit_typescript_context.py": "sha256:64502222d382392363b8f8f7470b6b0080ea79082d9453a2fba7a240b2bfad16",
     "tests/test_skillaudit_v299_calibration.py": "sha256:1a0d208e42aa91c7310760ac65e78e896517351eadda5282c0a84be7f867fea6",
     "tests/test_skillaudit_yaml_context.py": "sha256:502e10d316c25477745851401921b377863afe1d3efe8c0300fc8b06e9a4a0ff",
-    "tests/test_skills_menu_roster.py": "sha256:015bdb8f86f6c0c441c5fe24b26c9bca063c9eb9fe8def9d97e6f535674ef269",
+    "tests/test_skills_menu_roster.py": "sha256:2f76e3c7c76176dd6babb6aabc59aa0fb23bfd558131322a0932d2c59f4cd0c6",
     "tests/test_skillsmenu_canon_standardize.py": "sha256:ca43b847c70383bef9204543e638335d98caf526776d08bd9c88e70483b8ce54",
     "tests/test_skillspector_port_phase1.py": "sha256:52bac2f75f1f54c5e14c9a8e6d3d6f8c645ccd732883f01cb65322a75dccaab2",
     "tests/test_skillspector_port_phase2.py": "sha256:fa52b1d73aca3c70b560fc59c4983cedd94066c3c3c503f97d6e9165a1b98647",
