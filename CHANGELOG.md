@@ -2,6 +2,21 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.4] - 2026-12-16
+
+### Bug Fixes
+
+- **canon:** Reword a template comment so the generated publisher passes its own cspell gate (issue 283)
+
+### Features
+
+- **canon:** The generated publisher validates the exact committed release candidate before the push (issue 283)
+
+### Miscellaneous Tasks
+
+- Refresh both integrity manifests after the issue 283 validation step
+- Refresh both integrity manifests after the cspell comment reword
+
 ## [5.38.3] - 2026-12-16
 
 ### Bug Fixes
