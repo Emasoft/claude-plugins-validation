@@ -2288,9 +2288,10 @@ _GUARD_LOOKBACK_LINES: Final[int] = 8
 _GUARD_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"\s*(?:\{\s*)?(?:throw|return)\b")
 _GUARD_NEXT_LINE_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:throw|return)\b")
 _GUARD_STATEMENT_RE: Final[re.Pattern[str]] = re.compile(r"^\s*if\s*\(")
-# Static template text a guarded integer may sit in: words, digits, spaces and plain punctuation.
-# No shell metacharacter ($ ` ; | & < > ( ) { } backslash), so no substitution or chaining.
-_GUARDED_STATIC_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9 _=.,:\x27\"*/%-]*")
+# Static template text a guarded integer may sit in: words, digits, spaces and a few plain
+# punctuation marks. Nothing that chains, substitutes, redirects, globs or quotes: no $ ` ; | & < >
+# ( ) { } [ ] * ? ~ ! # quote or backslash character, so the text is one inert word run.
+_GUARDED_STATIC_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9 _=.,:/%-]*")
 
 
 def _indent_of(line: str) -> str:
