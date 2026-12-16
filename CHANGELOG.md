@@ -2,6 +2,22 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.37.0] - 2026-12-16
+
+### Bug Fixes
+
+- **canon:** The release push names object ids, not HEAD and tag names (issue 283)
+- **canon:** The release stops when a commit hook changes the staged tree (issue 283)
+- **publish:** CPV own publish.py is clean under the canonical bandit config (issue 297 item 3)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests
+
+### Testing
+
+- **canon:** The atomic-push test expects the pinned object-id push (issue 283)
+
 ## [5.36.0] - 2026-12-16
 
 ### Bug Fixes
