@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T17:13:15+00:00",
+  "computed_at": "2026-12-16T17:19:32+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:c9aa1c3b1ab77ca896d76d04de17e3bc3bef72eb6d448d7623495a52537d89dc",
@@ -276,7 +276,7 @@
     "scripts/_skillaudit_python_context.py": "sha256:9672cbd5e6b7c724183f3bd8d0d8d3bfe12cc9046f84647ff461db6c695cbef9",
     "scripts/_skillaudit_rust_context.py": "sha256:3089d7cb314aa3124c7735013a62747f787b5140ff67057c392d77c5b768ea35",
     "scripts/_skillaudit_shell_context.py": "sha256:f563229389851703f885ed8fedf34a3a260dee0e361a2e7c44fe3761377d46a9",
-    "scripts/_skillaudit_typescript_context.py": "sha256:129ff0030986e41c23b0269e80ebc6c5f6d72178c38177e7b59b89edee7f52e3",
+    "scripts/_skillaudit_typescript_context.py": "sha256:365537bd6e8cfb47a9ffb4c758453004e6dbd818b7d6ab72ad05327cb1d96d5d",
     "scripts/_skillaudit_yaml_context.py": "sha256:6ac65540af512e841433f6d0ffa323a0db8ddc1dd8a155950cf32d460c4584c1",
     "scripts/add_component.py": "sha256:1214f34a2dad34abb220f44ad07a7d3e5b7872d2cc2b31bd18025bf489f95f70",
     "scripts/add_dependencies.py": "sha256:00873de881e0a930a74645f12041e243a509455297555d9734f7ef2303589241",
@@ -2009,7 +2009,7 @@
     "tests/test_issue_298_scratch_dir_anchoring.py": "sha256:56c94505ef5c85934cfbc18f5cf5b391323a9077301960caa6f75e64e32c276e",
     "tests/test_issue_299_c2_gate_parity_security.py": "sha256:12511fb2728da9378af3212ac196d3594569f4c2aae99cc487f110add32f6c15",
     "tests/test_issue_299_c4_skipped_status.py": "sha256:038db53cddab4306cd4dbffacfb14bc6024760601c51f2912d50b83565477ed6",
-    "tests/test_issue_299_guarded_template_and_ts_exec.py": "sha256:ec534dc5a133b3c778a96ac0dbb4a62edc45f692cec5f3a45b110fcb7b228250",
+    "tests/test_issue_299_guarded_template_and_ts_exec.py": "sha256:ff8aab1d3f7bc739e6207f0d0f283b33235c7f399ded0e41d3a4dfb376e45c17",
     "tests/test_issue_303_data_installer_bundle.py": "sha256:c57088f2925b177158b8b9871760245f9572c6a462e40bd4e096c11341170532",
     "tests/test_issue_304_translated_readme_badges.py": "sha256:6adc665b7c1da5719fdcb9a5149bff0611a94ddbdf0c9b2b67ce210d69a4f830",
     "tests/test_issue_305_data_installer_mod.py": "sha256:9dfd223d01176de11a07744ccce4488a2b2854a11de1936279bf564c61b9055d",
