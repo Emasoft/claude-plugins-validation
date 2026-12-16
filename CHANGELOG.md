@@ -2,6 +2,18 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.0] - 2026-12-16
+
+### Bug Fixes
+
+- **canon:** The missing-MARKETPLACE_PAT fix line names only a helper the repo has (issue 350)
+- **skillaudit:** REGEX_DOS clears a catalog match the automaton proof proves linear (issue 344)
+- **skillaudit:** FS_WRITE no longer fires on a quoted crontab comparison operand (issue 346)
+- **skillaudit:** REGEX_DOS clears new RegExp over an escaped dynamic part and a constant ternary (issue 345)
+- **skillaudit:** PRIVILEGE_ESC and RESOURCE_ABUSE clear two comment-line prose shapes (issues 347 and 349)
+- **skillaudit:** Tighten the sudo prose word list; re-derive the test-file count
+- **skillaudit:** Keep only words that cannot start a command in the sudo prose list; re-derive the scripts row
+
 ## [5.37.0] - 2026-12-16
 
 ### Bug Fixes
