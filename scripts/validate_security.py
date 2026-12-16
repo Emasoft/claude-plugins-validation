@@ -3342,6 +3342,23 @@ def _is_shell_regex_source_line(line: str) -> bool:
     return bool(_SHELL_PATTERN_HINTS_RE.search(line))
 
 
+def _pipe_match_inside_js_regex_literal(line: str, match_start: int) -> bool:
+    """True iff ``match_start`` lies inside a regex literal on a JS/TS line (issue 330).
+
+    In ``/(?:\\||;|&&)\\s*(?:bash|sh|zsh)\\b/.test(segment)`` the bars are alternation and the
+    shell names are alternatives: the literal matches text, it runs nothing. The pipe-to-shell
+    rules read ``|sh`` as a shell pipe, so they must not fire on it. The spans come from the
+    lexer the skill audit already uses (strings, templates and ``//`` comments are skipped, and
+    a division is not a regex opener). A line the lexer is unsure about gives ``None`` and keeps
+    firing, so a pipe in a string, a template or a bare shell line is still reported."""
+    from _skillaudit_typescript_context import _js_regex_literal_spans
+
+    spans = _js_regex_literal_spans(line)
+    if not spans:
+        return False
+    return any(open_at < match_start < body_end for open_at, body_end, _end in spans)
+
+
 def _match_inside_quoted_span(line: str, m_start: int, m_end: int) -> bool:
     """GENERAL: True iff the byte range `[m_start, m_end)` lies inside a
     paired-quote span (`"…"` or `'…'`) on the same line.
@@ -4549,6 +4566,12 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     #   sed "s|bash.*plugins/|bash ~/...|"      # sed pattern
                     # Predicate: when the pipe match is contained inside
                     # a quoted-string span on the line.
+                    # Issue 330: inside a regex literal of a JS/TS file the bar is alternation
+                    # (`/(?:\||;|&&)\s*(?:bash|sh|zsh)\b/.test(s)`), not a shell pipe.
+                    if is_js_ts_file(file_path, content) and _pipe_match_inside_js_regex_literal(
+                        line, pipe_match.start()
+                    ):
+                        continue
                     if _match_inside_quoted_span(line, pipe_match.start(), pipe_match.end()):
                         continue
                     report.critical(f"{msg}: {line.strip()[:80]}", file_path, line_num)
