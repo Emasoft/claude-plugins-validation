@@ -122,20 +122,17 @@ def test_item4_absolute_path_wrapper_around_the_hook_path_is_not_a_push(emitted,
     assert emitted._push_in_flight([(1, cmdline)]) is False
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: unquoted ps argv splits a spaced hook path, and the card rule does not detect it",
+@pytest.mark.parametrize(
+    "cmdline",
+    [
+        "/Users/me/My Drive/proj/.git/hooks/pre-push origin url",
+        "sh /Users/me/My Drive/proj/.git/hooks/pre-push origin url",
+    ],
 )
-def test_item4_known_gap_spaced_hook_path_is_a_push(emitted):
-    assert emitted._push_in_flight([(1, "/Users/me/My Drive/proj/.git/hooks/pre-push origin url")]) is True
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: unquoted ps argv splits a spaced hook path, and the card rule does not detect it",
-)
-def test_item4_known_gap_spaced_sh_hook_path_is_a_push(emitted):
-    assert emitted._push_in_flight([(1, "sh /Users/me/My Drive/proj/.git/hooks/pre-push origin url")]) is True
+def test_item4_spaced_git_hooks_path_is_a_push(emitted, cmdline):
+    # ps prints argv unquoted, so a spaced path splits into words; the standard hook location is
+    # matched as text, which fails closed.
+    assert emitted._push_in_flight([(1, cmdline)]) is True
 
 
 # ── Item 3: a git-cliff failure names its fallback instead of silently picking patch ──

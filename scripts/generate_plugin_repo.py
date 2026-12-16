@@ -2539,7 +2539,6 @@ def install_hook(root: Path, allow_override: bool = False) -> int:
     dest = hooks_dir / "pre-push"
     shutil.copy2(source, dest)
     dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    cprint(f"  {GREEN}Installed: git-hooks/pre-push -> .git/hooks/pre-push{NC}")
     # Refuse to re-point an existing core.hooksPath (issue #352): git would stop running
     # every hook in the directory it names, silently, on every later push. The effective
     # value is read first; `git config --get` exits 1 when no value is set.
@@ -2567,6 +2566,7 @@ def install_hook(root: Path, allow_override: bool = False) -> int:
             return 1
         cprint(f"  {YELLOW}WARNING: overriding core.hooksPath {prev_value} ({prev_dir}); "
                f"these hooks stop running: {listing}{NC}")
+    cprint(f"  {GREEN}Installed: git-hooks/pre-push -> .git/hooks/pre-push{NC}")
     # Also set core.hooksPath so git finds hooks in git-hooks/ directly.
     # The return code IS checked (audit row 15): the old code printed success
     # unconditionally, so a failed config write reported "installed" and every
@@ -2776,7 +2776,7 @@ def _release_reviewed_in_flight(root: Path, ancestry: list | None = None) -> boo
 
 
 # Global git options that take their value as the NEXT word when written without
-# an equals sign (`git -C /x push`). Any other word starting with a dash is a flag.
+# an equals sign (the option "-C" followed by a directory). Any other word starting with a dash is a flag.
 _GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 _HOOK_SHELLS = {"sh", "bash", "dash", "zsh"}
 
@@ -2798,11 +2798,15 @@ def _cmdline_is_push(cmdline: str) -> bool:
     * the hook process itself: the first word, or the word after ``sh``,
       ``bash``, ``dash`` or ``zsh``, has basename ``pre-push``.
 
-    Two kinds of line are matched as text instead, which fails closed: a line
-    shlex cannot parse, and a line with a backslash (a Windows path, whose
-    separators POSIX shlex would eat). A hook path with spaces is not detected:
-    ps prints argv unquoted, so the path splits into words.
+    Three kinds of line are matched as text instead, which fails closed: a line
+    shlex cannot parse, a line with a backslash (a Windows path, whose separators
+    POSIX shlex would eat), and the standard hook location .git/hooks/pre-push,
+    whose path may hold spaces that ps prints unquoted and shlex then splits.
     """
+    # The standard hook location, matched as text: ps prints argv unquoted, so a path with spaces
+    # splits into words that the word rules below cannot rejoin. Failing closed is the safe side.
+    if re.search(r"/\.git/hooks/pre-push(?:\s|$)", cmdline):
+        return True
     if "\\" in cmdline:
         return bool(re.search(r"\bgit\b.*\bpush\b", cmdline))
     try:
