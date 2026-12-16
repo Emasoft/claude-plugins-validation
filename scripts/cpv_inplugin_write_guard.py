@@ -450,10 +450,12 @@ def _heredoc_body_after(lines: list[str], opener_idx: int) -> str | None:
     return None  # unterminated → fail-safe (no body)
 
 
-# After the delimiter token of a heredoc opener, only closing characters and then sentence
-# punctuation (a comma, or a full stop followed by a space or the end of the line) mean the text
-# is a sentence naming the command, not a shell line (issue 317).
-_AFTER_HEREDOC_SENTENCE_RE: Final[re.Pattern[str]] = re.compile(r"""[)"'`\]]*(?:,|\.(?:\s|$))""")
+# After the delimiter token of a heredoc opener, a closing parenthesis and then sentence
+# punctuation (a comma, or a full stop followed by a space or the end of the line) mean the
+# opener sits inside a parenthetical example, not on a shell line (issue 317). At least one
+# closing parenthesis is required: "write cat > f <<'EOF', then paste" is an instruction and
+# keeps firing.
+_AFTER_HEREDOC_SENTENCE_RE: Final[re.Pattern[str]] = re.compile(r"""\)+(?:,|\.(?:\s|$))""")
 
 
 def _prose_sentence_follows_heredoc(line: str, opener_at: int) -> bool:

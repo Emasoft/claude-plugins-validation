@@ -50,3 +50,13 @@ def test_a_fenced_opener_with_a_trailing_comma_still_fires(tmp_path: Path) -> No
     # The sentence-punctuation rule applies to prose only; a fence is shell and is judged as before.
     text = "```bash\ncat > run.sh <<'EOF', x\n#!/bin/sh\nEOF\n```\n"
     assert _findings(tmp_path, text, "skills/x/SKILL.md") != []
+
+
+def test_an_instruction_with_a_comma_right_after_the_opener_keeps_firing(tmp_path: Path) -> None:
+    text = "Write cat > run.sh <<'EOF', then paste the body of the script.\n"
+    assert _findings(tmp_path, text, "skills/x/SKILL.md") != []
+
+
+def test_an_instruction_in_a_code_span_with_a_comma_keeps_firing(tmp_path: Path) -> None:
+    text = "Run `cat > run.sh <<'EOF'`, then paste the body.\n"
+    assert _findings(tmp_path, text, "skills/x/SKILL.md") != []
