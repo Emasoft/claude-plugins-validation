@@ -5007,7 +5007,7 @@ def _validate_committed_candidate(root: Path, sha: str) -> int:
                            timeout=_GIT_TIMEOUT_S)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-        # A failed `worktree remove` would leave a dangling entry under .git/worktrees; prune it.
+        # A failed `worktree remove` would leave a dangling linked-checkout entry in the git metadata; prune it.
         subprocess.run([_exe("git"), "worktree", "prune"], cwd=str(root), capture_output=True,
                        text=True, check=False, timeout=_GIT_TIMEOUT_S)
     if verdict is None:
