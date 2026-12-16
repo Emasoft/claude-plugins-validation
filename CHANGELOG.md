@@ -2,6 +2,71 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.35.0] - 2026-12-16
+
+### Bug Fixes
+
+- **gitignore:** Stop ignoring tracked reports/ in CPV's own repo (issue 270, TRDD-NSHBTU38)
+- **skillaudit:** A slash in a // comment or a string is not a regex opener (issue 317, TRDD-HD5KWYMD)
+- **skillaudit:** Keep doubt when a quote is unclosed on the line (issue 317, TRDD-HD5KWYMD)
+- **skillaudit:** Lex a regex literal as one token so a quote in it is not doubt (issue 317, TRDD-HD5KWYMD)
+- **publish:** Rename tsha so the generated publish.py passes its own cspell gate; update two stale SKIPPED assertions
+- **publish:** Run the 283 snapshot check directly before the push
+- **skillaudit:** An apostrophe in a comment is not doubt for the lexer guard (issue 317)
+- **publish:** Fold the 313 modes into main's pipeline and require a CHANGELOG section to release a reviewed tip
+- Main-root lookup uses worktree list --porcelain, and mods event table gains session.state (issues 326, 327)
+- **skillaudit:** Clear regex consts and rows only matched against, and option-name table rows (issues 329, 331, 332)
+- **rc164:** A prose breadcrumb separator is not a shell redirect (issue 281)
+- **abs-path:** A made-up home account in a Markdown document is not a leaked path (issue 322 item 3)
+- **abs-path:** Drop dev from the Markdown placeholder accounts (issue 257 pins it as a real login)
+- **standardize:** --fix never re-pins a newer CPV ref down to an older release (issue 325)
+- **skillaudit:** Option-table clear needs membership-only use; spread of a clearable binding no longer hides (329, 331)
+- **lint:** Clear the CI lint failures on the 5.35.0 candidate
+- **self:** Clear the CPV self-validation warnings and write the never-bypass and issue-intake rules
+
+### Documentation
+
+- Re-derive the CLAUDE.md test-file count (775) after the 283 and 317 test files
+- Event table provenance names the one 2.1.347 name, widen the 326 detector (issues 326, 327)
+- **claude-md:** Add the rule to scan with the LLM Externalizer and keep subagents off token-heavy analysis
+
+### Features
+
+- **ci-preflight:** Report a linter not opted into as SKIPPED, never PASS (issue 299 C4, TRDD-PAU79KUU)
+- **publish:** Stage 14 names earlier unpushed bump commits (issue 301 defect 3)
+- **publish:** Refuse the push when HEAD, a tag or a tracked file moved after tagging (issue 283, part)
+- **publish:** --prepare and --release-reviewed modes for the generated publisher (issue 313)
+- **rules:** INFO line splits the rules token total into top-level and subfolder parts (issue 309, partial)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests after the .gitignore change (issue 270, TRDD-NSHBTU38)
+- Regenerate self-hash manifests after the lexer change
+- Regenerate self-hash manifests after the stage 14 note, snapshot check and cspell fix (full suite 20557 passed on 42bd3a44)
+- Regenerate self-hash manifests after moving the 283 snapshot check
+- Regenerate self-hash manifests after the comment-apostrophe fix
+- Regenerate self-hash manifests after the guard test commit
+- Regenerate self-hash manifests after the CLAUDE.md count fix
+- Regenerate self-hash manifests after the 313 modes
+- Regenerate self-hash manifests after the 313 restructure
+- Test-file count 778 and regenerated self-hash manifests after merging lane-536
+- Test-file count 782 and regenerated self-hash manifests after the second lane-536 merge
+- **hashes:** Regenerate self-hash manifests after the lint fix
+- **hashes:** Regenerate self-hash manifests after the self-validation fixes
+- **hashes:** Regenerate self-hash manifests after the CLAUDE.md scanning rule
+- **hashes:** Regenerate self-hash manifests after the command-name test
+
+### Testing
+
+- Cover every not-enabled linter site for the SKIPPED status (issue 299 C4, TRDD-PAU79KUU)
+- **skillaudit:** Guard and clear level tests for the unclosed-quote path (issue 317, TRDD-HD5KWYMD)
+- **skillaudit:** Positive control for the tested-regex clear (issue 317, TRDD-HD5KWYMD)
+- **skillaudit:** Lexer and span scanner disagreement keeps doubt; benign shapes clear (issue 317)
+- **skillaudit:** Comment-apostrophe guard tests cover slashes in strings and a real unclosed quote (issue 317)
+- Submodule stage pin accepts the commit stage nested under the --prepare else (313)
+- Pin issue 330 (quote regex elsewhere must not block the .test() clear)
+- **cpv-agent:** A command file takes its name from the file stem, not a name field
+
 ## [5.34.0] - 2026-12-12
 
 ### Bug Fixes
