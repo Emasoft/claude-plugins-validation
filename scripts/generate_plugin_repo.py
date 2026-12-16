@@ -5410,7 +5410,7 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
             cprint(f"  {YELLOW}  Check with: git ls-remote --tags {publish_remote} '*{_verify_tag}'{NC}")
 
 
-_DEFAULT_BRANCH_NAMES = ("main", "master")
+_DEFAULT_BRANCH_NAMES = ("main", "master")  # fallback only, when the remote default is unknown
 
 
 def _current_branch(root: Path) -> str:
@@ -5437,12 +5437,25 @@ def _git_value(root: Path, args: list[str]) -> str:
     return r.stdout.rstrip("\n") if r.returncode == 0 else ""
 
 
+def _default_branch_names(root: Path, remote: str) -> tuple[str, ...]:
+    """The remote's real default branch (from refs/remotes/<remote>/HEAD), else main/master.
+
+    Issue #313 review: a repo whose default branch is neither main nor master (trunk,
+    develop) must still be refused by --prepare and accepted by --release-reviewed.
+    """
+    ref = _git_value(root, ["symbolic-ref", "--short", "-q", f"refs/remotes/{remote}/HEAD"])
+    prefix = f"{remote}/"
+    if ref.startswith(prefix) and len(ref) > len(prefix):
+        return (ref[len(prefix):],)
+    return _DEFAULT_BRANCH_NAMES
+
+
 def stage_prepare_commit(root: Path, new_ver: str, dry_run: bool) -> None:
     """--prepare (issue #313): commit the version bump, badges and changelog on a
     FEATURE branch and stop. No tag, no push: the commit is meant for a pull request.
     Refuses on the default branch and on a detached HEAD."""
     branch = _current_branch(root)
-    if not branch or branch in _DEFAULT_BRANCH_NAMES:
+    if not branch or branch in _default_branch_names(root, _publish_remote(root)):
         cprint(f"{RED}--prepare commits release metadata for review, so it needs a feature "
                f"branch; HEAD is on '{branch or 'a detached commit'}'. Create a branch first.{NC}")
         sys.exit(1)
@@ -5470,8 +5483,9 @@ def stage_release_reviewed(root: Path, dry_run: bool) -> str:
     snapshot, pushes ONLY the two tags. Returns the version being released."""
     publish_remote = _publish_remote(root)
     branch = _current_branch(root)
-    if branch not in _DEFAULT_BRANCH_NAMES:
-        cprint(f"{RED}--release-reviewed runs on the default branch ({'/'.join(_DEFAULT_BRANCH_NAMES)}); "
+    default_names = _default_branch_names(root, publish_remote)
+    if branch not in default_names:
+        cprint(f"{RED}--release-reviewed runs on the default branch ({'/'.join(default_names)}); "
                f"HEAD is on '{branch or 'a detached commit'}'.{NC}")
         sys.exit(1)
     fetched = run_program("git", ["fetch", "--quiet", publish_remote, branch], cwd=root,
