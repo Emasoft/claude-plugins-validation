@@ -5202,6 +5202,42 @@ def _normalize_escaped_regexp_arg(arg: str, source: str) -> str | None:
     return out
 
 
+def _regexp_group_scan(text: str) -> tuple[bool, bool]:
+    """``(balanced, quantified_placeholder)`` for a regex source ``text``: whether its
+    parentheses balance (escapes and ``[...]`` classes skipped), and whether a group that holds
+    the assembly placeholder (an unknown identifier value) is itself quantified by ``+``, ``*``
+    or ``{``. Issue 360: a literal fragment such as ``"^( "`` is not a whole regex, so it is
+    judged inside the assembled skeleton only; but a quantified group around an unknown value
+    (``"(" + X + ")+"``) stays a finding, because the value may carry a quantifier."""
+    stack: list[bool] = []
+    in_class = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = ch != "]"
+        elif ch == "[":
+            in_class = True
+        elif ch == "(":
+            stack.append(False)
+        elif ch == ")":
+            if not stack:
+                return False, False
+            holds = stack.pop()
+            if holds and text[i + 1 : i + 2] in ("+", "*", "{"):
+                return True, True
+            if stack and holds:
+                stack[-1] = True
+        elif ch == _REGEXP_ASSEMBLY_PLACEHOLDER and stack:
+            stack[-1] = True
+        i += 1
+    return not stack, False
+
+
 def _new_regexp_is_provably_linear(line: str, source: str = "") -> bool:
     r"""True iff a ``new RegExp(...)`` / ``RegExp(...)`` call on ``line`` is a
     provably-LINEAR dynamically-built regex (issue #91): first arg is string
@@ -5268,8 +5304,12 @@ def _new_regexp_is_provably_linear(line: str, source: str = "") -> bool:
         # pattern is an unknown identifier — not provably linear → fire.
         return False
 
-    # (a) Each individual literal part must be non-catastrophic …
+    # (a) Each individual literal part must be non-catastrophic. Issue 360: a part whose parentheses
+    # do not balance is a fragment (``"^( "``, ``" )"``) that an identifier gap completes, not a whole
+    # regex; its shape is judged inside the assembled skeleton (b) alone.
     for raw in literal_parts:
+        if not _regexp_group_scan(raw)[0]:
+            continue
         if _regex_has_catastrophic_shape(raw, delimiter_anchored_ok=True):
             return False
     # … and (b) the ASSEMBLED skeleton (literals joined directly, with a neutral
@@ -5278,6 +5318,10 @@ def _new_regexp_is_provably_linear(line: str, source: str = "") -> bool:
     # identifier gap OR two directly-adjacent literals — is caught.
     skeleton = "".join(skeleton_chunks)
     if _regex_has_catastrophic_shape(skeleton, delimiter_anchored_ok=True):
+        return False
+    # (c) A group that holds an unknown identifier value and is itself quantified (``"(" + X + ")+"``)
+    # is never provable: the value may carry a quantifier of its own.
+    if _regexp_group_scan(skeleton)[1]:
         return False
     return True
 
