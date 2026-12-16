@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T07:12:56+00:00",
+  "computed_at": "2026-12-16T07:14:35+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:f3bfbca588e5cebb09321db82a0cf1f7fdd8aebee30821492c5b757e84d48f27",
@@ -275,7 +275,7 @@
     "scripts/_skillaudit_python_context.py": "sha256:9672cbd5e6b7c724183f3bd8d0d8d3bfe12cc9046f84647ff461db6c695cbef9",
     "scripts/_skillaudit_rust_context.py": "sha256:3089d7cb314aa3124c7735013a62747f787b5140ff67057c392d77c5b768ea35",
     "scripts/_skillaudit_shell_context.py": "sha256:f563229389851703f885ed8fedf34a3a260dee0e361a2e7c44fe3761377d46a9",
-    "scripts/_skillaudit_typescript_context.py": "sha256:4b84eafa7e841ddb1f9db2d8cc2fb8ac7d5e5453aa5eedf482d4082df4c8ae9e",
+    "scripts/_skillaudit_typescript_context.py": "sha256:2181f851a68681bd04b1936a504c406b8d077a6fbc57026392f2ec40a2e6151f",
     "scripts/_skillaudit_yaml_context.py": "sha256:6ac65540af512e841433f6d0ffa323a0db8ddc1dd8a155950cf32d460c4584c1",
     "scripts/add_component.py": "sha256:1214f34a2dad34abb220f44ad07a7d3e5b7872d2cc2b31bd18025bf489f95f70",
     "scripts/add_dependencies.py": "sha256:00873de881e0a930a74645f12041e243a509455297555d9734f7ef2303589241",
@@ -2050,6 +2050,7 @@
     "tests/test_issue_32_skillaudit_catalog_in_wheel.py": "sha256:65d6657e605a6452d0baff8c0d910f473cc1a93cd261e1bc24e5af8bed25b9eb",
     "tests/test_issue_331_binding_scoped_regex.py": "sha256:8d7c0d653bc41cf0bb57f2ba6af107c82142b8085995d91dfb615b0a869207c1",
     "tests/test_issue_33_fp_calibration.py": "sha256:7b98ac0e1c0137fbe5186189de58919e8784ea929b15ba2827042ea547ef8bf6",
+    "tests/test_issue_344_redos_proven_linear.py": "sha256:68b8dd984c671dc411f3a76391d1acd274b0268006f7164fbe7c1d057d6c2757",
     "tests/test_issue_34_db_conn_googlefonts.py": "sha256:d7be8088a360b59190b9cef261f9753fc6626ffe1e3ebc2ae21aad13b505b21d",
     "tests/test_issue_350_marketplace_pat_fix_line.py": "sha256:3fe4b2f37920ac5b598c753dbd615fb475195089f4668342eb16b1b527543954",
     "tests/test_issue_35_md_link_traversal.py": "sha256:66d9eb75b270e945040b190301518227560f406734098b31e40b9da1b16ce05a",

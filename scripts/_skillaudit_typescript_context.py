@@ -4671,6 +4671,19 @@ def js_regex_redos_matches(line: str) -> list[str]:
     ]
 
 
+_CRONTAB_COMPARE_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?:[!=]==?\s*|\bcase\s+)(["\x27])crontab\1|(["\x27])crontab\2\s*[!=]==?""", re.IGNORECASE
+)
+
+
+def _crontab_only_compared(line: str) -> bool:
+    """True iff every ``crontab`` on ``line`` is a quoted operand of ``===``, ``!==``, ``==``, ``!=`` or a
+    ``case`` label (issue #346): a string comparison that names the command, not a write to a crontab."""
+    if not _CRONTAB_COMPARE_RE.search(line):
+        return False
+    return "crontab" not in _CRONTAB_COMPARE_RE.sub("", line).lower()
+
+
 _REGEX_SOURCE_SPLICE_RE: Final[re.Pattern[str]] = re.compile(r"\.\s*(?:source|toString)\b")
 
 
@@ -5524,6 +5537,10 @@ def classify(
     # in test files writing temp test binaries / fixtures. Test
     # scaffolding routinely writes scratch files.
     if rule_id == "FS_WRITE" and is_test and _line_is_test_fixture_write(line):
+        return "safe_literal"
+    # issue #346 — the bare word crontab as the quoted operand of a comparison (a guard that
+    # DETECTS the command) writes nothing. Cleared only when no other crontab remains on the line.
+    if rule_id == "FS_WRITE" and match.lower() == "crontab" and _crontab_only_compared(line):
         return "safe_literal"
 
     # r10-final FP iter (2026-05-28) — REGEX_DOS in test files. Tests
