@@ -2263,6 +2263,67 @@ def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
     return found
 
 
+# Issue 299 — CMD_INJECTION on ``db.exec(`PRAGMA busy_timeout = ${t}`)`` right after
+# ``if (!Number.isInteger(t) || t < 0) throw ...``. A number cannot carry shell or SQL syntax.
+# Proof, every part required: the line is ONE single-argument ``exec``/``execSync`` call whose
+# only argument is one template literal and nothing else follows the call; every ``${...}``
+# holds a plain identifier; for each, the nearest guard ``if (!Number.isInteger|isSafeInteger|
+# isFinite(NAME) ...)`` within the same function (a function header stops the search) ends in
+# ``throw``/``return`` on its own line or the next, and NAME is not assigned between the guard
+# and the call. Anything else (mixed, unguarded, concatenated, extra arguments) stays a finding.
+_EXEC_TEMPLATE_LINE_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*(?:(?:await|return)\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)*(?:execSync|exec)\s*\(\s*"
+    r"`((?:[^`\\]|\\.)*)`\s*\)\s*;?\s*(?://.*)?$"
+)
+_FUNCTION_HEADER_RE: Final[re.Pattern[str]] = re.compile(
+    r"\bfunction\b|=>|^\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^()]*\)\s*(?::\s*[^{;]+)?\{\s*$"
+)
+_GUARD_LOOKBACK_LINES: Final[int] = 8
+_GUARD_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"\)\s*(?:\{\s*)?(?:throw|return)\b")
+_GUARD_NEXT_LINE_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:throw|return)\b")
+
+
+def _identifier_is_integer_guarded(lines: list[str], line_idx: int, name: str) -> bool:
+    esc = re.escape(name)
+    guard = re.compile(r"\bif\s*\(\s*!\s*Number\.(?:isInteger|isSafeInteger|isFinite)\s*\(\s*" + esc + r"\s*\)")
+    assign = re.compile(r"(?<![\w$.])" + esc + r"\s*(?:\*\*|<<|>>>?|\?\?|&&|\|\||[-+*/%&|^])?=(?![=>])")
+    guard_at = -1
+    for i in range(line_idx - 1, max(0, line_idx - _GUARD_LOOKBACK_LINES) - 1, -1):
+        if _FUNCTION_HEADER_RE.search(lines[i]):
+            break
+        if guard.search(lines[i]):
+            guard_at = i
+            break
+    if guard_at < 0:
+        return False
+    gm = guard.search(lines[guard_at])
+    assert gm is not None
+    stops = _GUARD_STOPS_RE.search(lines[guard_at], gm.end() - 1) is not None
+    if not stops and guard_at + 1 < line_idx:
+        stops = _GUARD_NEXT_LINE_STOPS_RE.match(lines[guard_at + 1]) is not None
+    if not stops:
+        return False
+    return not any(assign.search(lines[i]) for i in range(guard_at + 1, line_idx))
+
+
+def _cmd_injection_template_is_integer_guarded(source: str, line_idx: int) -> bool:
+    """True iff the CMD_INJECTION match on line ``line_idx`` is a single-argument exec of one
+    template literal whose every interpolation is an integer-guarded identifier (proof above)."""
+    lines = _source_facts(source).lines
+    m = _EXEC_TEMPLATE_LINE_RE.match(lines[line_idx])
+    if m is None:
+        return False
+    body = m.group(1)
+    names = _TEMPLATE_INTERPOLATION_RE.findall(body)
+    if not names or "${" in _TEMPLATE_INTERPOLATION_RE.sub("", body):
+        return False
+    for raw in names:
+        name = raw.strip()
+        if _PLAIN_IDENTIFIER_RE.fullmatch(name) is None or not _identifier_is_integer_guarded(lines, line_idx, name):
+            return False
+    return True
+
+
 # Issue #331 / #332 — binding-scoped consumption. A regex literal that is stored in a
 # non-exported const (alone, or as the regex slot of one row of a const array of
 # ``[name, /re/]`` rows) and whose binding is only ever consumed by ``.test(`` /
@@ -5426,6 +5487,15 @@ def classify(
         rule_id == "CMD_INJECTION"
         and not _lexer_may_misread_strings(source)
         and _cmd_injection_only_in_tested_regex(source, line_idx)
+    ):
+        return "safe_literal"
+
+    # Issue 299 — an exec of one template literal whose every interpolation is an
+    # identifier proven an integer by a throwing guard in the same function.
+    if (
+        rule_id == "CMD_INJECTION"
+        and not _lexer_may_misread_strings(source)
+        and _cmd_injection_template_is_integer_guarded(source, line_idx)
     ):
         return "safe_literal"
 

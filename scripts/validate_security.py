@@ -4614,9 +4614,13 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     # RC-123 is NOT skipped for JS/TS in general: a JS
                     # `child_process` `exec(userInput)` call raises no other finding
                     # in this scanner, so that scope call is left to the owner.
+                    # Issue 299 — the same declaration shape in an ordinary `.ts`/`.tsx` file:
+                    # a parameter typed `{ exec(sql: string): void }` or an interface member
+                    # `exec(sql: string): void;` declares a type. A typed first parameter cannot
+                    # be a call argument, so skipping it hides no real call; `exec(payload)` fires.
                     if (
                         ("RC-122" in msg or "RC-123" in msg)
-                        and file_lower.endswith((".d.ts", ".d.mts", ".d.cts"))
+                        and file_lower.endswith((".ts", ".tsx", ".mts", ".cts"))
                         and _dts_eval_exec_is_declaration(line, eval_match.start(), eval_match.end())
                     ):
                         continue
