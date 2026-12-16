@@ -370,6 +370,24 @@ def _ensure_gh_auth(owner: str, repo: str) -> None:
         sys.exit(1)
 
 
+def _exe(name: str) -> str:
+    """Return the PATH-resolved path of an external tool (bandit B607 clean, same as the canon).
+
+    A subprocess call whose first argv element is a bare name trips bandit B607; calling
+    through this helper keeps the literal out of the call. On Windows a hit in the current
+    directory is refused (the canon `_refuse_cwd_hit` rule). A tool that is absent returns
+    the bare name, so the caller fails exactly as it did before.
+    """
+    found = shutil.which(name)
+    if found is None or sys.platform != "win32":
+        return found or name
+    if os.path.isabs(found) and Path(found).resolve().parent != Path.cwd().resolve():
+        return found
+    print(f"  {RED}BLOCKED: `{name}` resolved to {os.path.abspath(found)}, in the current "
+          f"directory. Run publish.py from a directory that holds no tool executables.{NC}")
+    sys.exit(1)
+
+
 def _print_result(result: subprocess.CompletedProcess[str], cmd: list[str], check: bool) -> None:
     if result.stdout.strip():
         print(result.stdout.strip())
@@ -468,7 +486,7 @@ def _compute_release_anchor(plugin_root: Path) -> str:
     # subprocess directly, not run(): the anchor must name the REAL HEAD even
     # where a caller (or a test) has replaced run() for Gate 1's other git calls.
     head = subprocess.run(
-        ["git", "-C", str(plugin_root), "rev-parse", "--verify", "HEAD^{commit}"],
+        [_exe("git"), "-C", str(plugin_root), "rev-parse", "--verify", "HEAD^{commit}"],
         capture_output=True,
         text=True,
         check=True,
@@ -1357,7 +1375,7 @@ def _plugin_in_remote_marketplace(mkt_json: dict, plugin_name: str, expected_rep
 def _current_repo_slug(plugin_root: Path) -> str | None:
     """Return the owner/repo slug for the current git origin, or None."""
     result = subprocess.run(
-        ["git", "remote", "get-url", "origin"],
+        [_exe("git"), "remote", "get-url", "origin"],
         cwd=plugin_root,
         capture_output=True,
         text=True,
@@ -1495,7 +1513,7 @@ def _verify_self_hash_manifest(plugin_root: Path, manifest_path: Path) -> list[s
 
     # 2. Completeness: every git-tracked file must have a manifest entry.
     tracked = subprocess.run(
-        ["git", "-C", str(plugin_root), "ls-files", "-z"],
+        [_exe("git"), "-C", str(plugin_root), "ls-files", "-z"],
         capture_output=True,
         timeout=30,
         check=False,
@@ -1646,7 +1664,7 @@ def _snapshot_browser_pids() -> set[int]:
     """
     try:
         snap = subprocess.run(
-            ["ps", "-eo", "pid,command"],
+            [_exe("ps"), "-eo", "pid,command"],
             capture_output=True,
             text=True,
             check=False,
@@ -2698,7 +2716,7 @@ def _read_remote_version(plugin_root: Path) -> str | None:
     for ref in ("origin/master", "origin/main", "origin/HEAD"):
         try:
             result = subprocess.run(
-                ["git", "show", f"{ref}:.claude-plugin/plugin.json"],
+                [_exe("git"), "show", f"{ref}:.claude-plugin/plugin.json"],
                 capture_output=True,
                 text=True,
                 cwd=str(plugin_root),
@@ -3031,7 +3049,7 @@ def _resolve_owner_repo(plugin_root: Path) -> tuple[str, str]:
     THIS specific repo, not just "any gh auth status passes".
     """
     result = subprocess.run(
-        ["git", "config", "--get", "remote.origin.url"],
+        [_exe("git"), "config", "--get", "remote.origin.url"],
         cwd=plugin_root,
         capture_output=True,
         text=True,
@@ -3058,7 +3076,7 @@ def _resolve_owner_repo(plugin_root: Path) -> tuple[str, str]:
 def _git_porcelain_clean(plugin_root: Path) -> bool:
     """True when `git status --porcelain` returns no lines (working tree clean)."""
     result = subprocess.run(
-        ["git", "status", "--porcelain"],
+        [_exe("git"), "status", "--porcelain"],
         capture_output=True,
         text=True,
         cwd=str(plugin_root),
@@ -3071,7 +3089,7 @@ def _git_porcelain_clean(plugin_root: Path) -> bool:
 def _head_commit_message(plugin_root: Path) -> str:
     """Return the subject line of HEAD's commit message, or an empty string."""
     result = subprocess.run(
-        ["git", "log", "-1", "--pretty=%s"],
+        [_exe("git"), "log", "-1", "--pretty=%s"],
         capture_output=True,
         text=True,
         cwd=str(plugin_root),
@@ -3084,7 +3102,7 @@ def _head_commit_message(plugin_root: Path) -> str:
 def _local_tag_exists(plugin_root: Path, tag_name: str) -> bool:
     """True when `git tag` lists ``tag_name`` locally."""
     result = subprocess.run(
-        ["git", "tag", "-l", tag_name],
+        [_exe("git"), "tag", "-l", tag_name],
         capture_output=True,
         text=True,
         cwd=str(plugin_root),
@@ -3200,7 +3218,7 @@ def _remote_tag_state(plugin_root: Path, tag_name: str) -> bool | None:
     """
     try:
         result = subprocess.run(
-            ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag_name}"],
+            [_exe("git"), "ls-remote", "--tags", "origin", f"refs/tags/{tag_name}"],
             capture_output=True,
             text=True,
             cwd=str(plugin_root),
@@ -3275,7 +3293,7 @@ def _ensure_submodules_pushed(plugin_root: Path) -> None:
     # will see post-push.
     try:
         status_result = subprocess.run(
-            ["git", "submodule", "status"],
+            [_exe("git"), "submodule", "status"],
             cwd=str(plugin_root),
             capture_output=True,
             text=True,
@@ -3333,7 +3351,7 @@ def _ensure_submodules_pushed(plugin_root: Path) -> None:
             continue
         try:
             contains = subprocess.run(
-                ["git", "-C", str(sub_root), "branch", "-r", "--contains", sub_sha],
+                [_exe("git"), "-C", str(sub_root), "branch", "-r", "--contains", sub_sha],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -3415,7 +3433,7 @@ def stage_release_changes(plugin_root: Path) -> None:
 
     # Surface whatever is left untracked instead of silently absorbing it.
     res = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["git", "status", "--porcelain"],
+        [_exe("git"), "status", "--porcelain"],
         cwd=plugin_root,
         capture_output=True,
         text=True,
@@ -4448,7 +4466,7 @@ def _resolve_marketplace_name(plugin_root: Path) -> str | None:
                 with _open_https_only(req, 10) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
             except Exception:  # noqa: BLE001 - unreachable manifest → SKIP, not a guess
-                continue
+                data = None  # unreachable manifest: no name from this branch, try the next one
             name = data.get("name") if isinstance(data, dict) else None
             if isinstance(name, str) and name:
                 return name
@@ -4821,7 +4839,7 @@ def _resolve_ci_run_successors(
                 continue
             try:
                 ancestry = subprocess.run(
-                    ["git", "merge-base", "--is-ancestor", sha, candidate_sha],
+                    [_exe("git"), "merge-base", "--is-ancestor", sha, candidate_sha],
                     cwd=plugin_root,
                     capture_output=True,
                     timeout=30,
@@ -4881,7 +4899,7 @@ def stage_verify_ci_green(
 
     try:
         head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+            [_exe("git"), "rev-parse", "HEAD"],
             cwd=plugin_root,
             capture_output=True,
             text=True,

@@ -29,6 +29,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import publish  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _bare_tool_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests fake subprocess and match argv by the bare tool name; publish._exe resolves PATH."""
+    monkeypatch.setattr(publish, "_exe", lambda name: name)
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 

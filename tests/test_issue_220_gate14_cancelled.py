@@ -33,6 +33,12 @@ import generate_plugin_repo as gpr  # noqa: E402
 import publish  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _bare_tool_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests fake subprocess and match argv by the bare tool name; publish._exe resolves PATH."""
+    monkeypatch.setattr(publish, "_exe", lambda name: name)
+
+
 def _extract_classify_ci_runs(source: str):
     """Compile ONLY the `classify_ci_runs` top-level function out of `source`.
 
