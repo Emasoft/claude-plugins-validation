@@ -4382,7 +4382,14 @@ def stage_marketplace_registration(root: Path) -> None:
             sys.exit(1)
         if not pat_state:
             cprint(f"  {RED}BLOCKED: MARKETPLACE_PAT secret not configured on this plugin repo.{NC}")
-            cprint(f"  {RED}  Fix: uv run python scripts/set_marketplace_pat.py {_current_repo_slug(root) or 'OWNER/REPO'}{NC}")
+            # Why: issue #350 — the helper script ships with CPV itself, not with every scaffolded
+            # plugin, so naming it unconditionally printed a command that exits 2 (No such file).
+            # Name it only when this repo has it; otherwise print a command that works anywhere gh does.
+            _slug = _current_repo_slug(root) or "OWNER/REPO"
+            if (root / "scripts" / "set_marketplace_pat.py").is_file():
+                cprint(f"  {RED}  Fix: uv run python scripts/set_marketplace_pat.py {_slug}{NC}")
+            else:
+                cprint(f"  {RED}  Fix: printf %s \"$MARKETPLACE_PAT\" | gh secret set MARKETPLACE_PAT --repo {_slug}{NC}")
             sys.exit(1)
         cprint(f"  {GREEN}MARKETPLACE_PAT secret configured{NC}")
         mkt_json = _fetch_remote_marketplace_json(mkt_owner, mkt_repo)
