@@ -98,7 +98,7 @@ This skill renders the current time when invoked. See SessionStart hook output.
 
 ### Why agents are exempt
 
-A non-fork subagent runs in its own conversation with its own system prompt and its own prompt cache; the parent's cache is unaffected (Claude Code docs, sub-agents and prompt-caching). An agent that pins `model:` and `effort:` therefore costs the session nothing. CPV pins every agent to the minimum model and effort judged enough for its job, and the skills-menu roster copies those pins (`scripts/cpv_agent_roster.py`).
+A non-fork subagent runs in its own conversation with its own system prompt and its own prompt cache; the parent's cache is unaffected (Claude Code docs, sub-agents and prompt-caching). An agent that pins `model:` and `effort:` therefore costs the session nothing. CPV pins every agent to the minimum model and effort judged enough for its job, and the skills-menu roster copies those pins (`${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py`).
 
 ### Fix
 

@@ -34,7 +34,7 @@ You build and maintain the skills menu of one plugin: the `skills/<prefix>-the-s
 
 ## The roster rules
 
-1. The roster is the table between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->` in the file `expert-agents.md` in the `references` folder of the menu skill, `cpv-the-skills-menu` (the menu's `SKILL.md` keeps a short linking section: a skill body is limited to about 5000 tokens). `scripts/cpv_agent_roster.py` owns four columns: Agent (the exact name), Model, Effort and the last one, the exact `subagent_type` to spawn with. They are copied from each agent's own frontmatter and the plugin name. NEVER edit them by hand. To change a model or effort, change the agent's frontmatter, then run `--write`.
+1. The roster is the table between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->` in the file `expert-agents.md` in the `references` folder of the menu skill, `cpv-the-skills-menu` (the menu's `SKILL.md` keeps a short linking section: a skill body is limited to about 5000 tokens). `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py` owns four columns: Agent (the exact name), Model, Effort and the last one, the exact `subagent_type` to spawn with. They are copied from each agent's own frontmatter and the plugin name. NEVER edit them by hand. To change a model or effort, change the agent's frontmatter, then run `--write`.
 2. You own three prose columns: Stage, Use cases, Not for. A new agent arrives with the stage `unclassified`; read its file (frontmatter description and the first sections of the body) and fill all three. Use cases are what a main agent would say when it needs this agent. Not for names the neighbouring agent to use instead.
 3. Stage is a short label from this list, or a new one when none fits: Create and publish, Validate, Diagnose, Fix, Secure, Evaluate, Manage, General. Order rows by stage, so the menu reads as a workflow.
 4. A pin that looks wrong is not yours to change in the menu. Tell the caller which agent, what you saw, and that `/cpv-evaluate-agent-variants` measures model and effort instead of judging them.
@@ -42,7 +42,7 @@ You build and maintain the skills menu of one plugin: the `skills/<prefix>-the-s
 
 ## Steps
 
-1. Resolve the plugin root and run `uvx --python '>=3.12' --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py" --plugin <root> --check`. Exit 0 means in step.
+1. Resolve the plugin root and run `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py" --plugin <root> --check`. Exit 0 means in step.
 2. When it reports drift, run the same command with `--write`.
 3. For every row left at `unclassified`, fill Stage, Use cases and Not for in the table.
 4. Run `--check` again. It must exit 0 with no placeholder left.

@@ -6490,10 +6490,8 @@ register_rule(
         category="cache",
         severity="WARNING",
         description=(
-            "A `model:` frontmatter on a command or skill forces an in-line model switch "
-            "that fragments the prompt cache. Omit it to inherit the session model; "
-            "`model: inherit` is exempt. An agent is exempt: a non-fork subagent has its own "
-            "prompt cache, so its pin (and its `effort:`) cannot cool the session's."
+            "A `model:` on a command or skill forces a model switch that fragments the prompt cache; "
+            "omit it or use `inherit`. An agent is exempt: a non-fork subagent has its own cache."
         ),
         references=("ussumant/cache-audit Rule 4",),
         fp_guards=(

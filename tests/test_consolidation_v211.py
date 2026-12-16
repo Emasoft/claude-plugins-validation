@@ -440,6 +440,10 @@ class TestSkillAgentArchitecture:
             # convention (they are wired into cpv-the-skills-menu, not orphans). NOT drift.
             "cpv-create-mono-agent",
             "cpv-create-micro-agents-workflow",
+            # Owner order 2026-12-16 (card YRNHO0K2): "make it callable by the user" -- the skill
+            # that adds the expert-agent roster to a plugin's skills menu is a direct slash command
+            # (`/cpv-add-expert-agents-to-skill-menu`), forking to its own expert agent. NOT drift.
+            "cpv-add-expert-agents-to-skill-menu",
         }
         for skill_md in SKILLS_DIR.glob("*/SKILL.md"):
             fm = _parse_frontmatter(skill_md)

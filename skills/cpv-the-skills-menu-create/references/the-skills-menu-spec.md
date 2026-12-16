@@ -547,7 +547,7 @@ One row per file in `<plugin-root>/agents/`, in stage order (Create and publish,
 
 | Column | Written by | Source |
 |---|---|---|
-| Agent, Model, Effort, Spawn | `scripts/cpv_agent_roster.py --write` | the agent's own frontmatter (`name`, `model`, `effort`) and the plugin name from `plugin.json`; an agent with no pin shows `inherit` / `default` |
+| Agent, Model, Effort, Spawn | `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py --write` | the agent's own frontmatter (`name`, `model`, `effort`) and the plugin name from `plugin.json`; an agent with no pin shows `inherit` / `default` |
 | Stage, Use cases, Not for | the expert agent `cpv-skills-menu-agent` | the agent file; a new row arrives as `unclassified` and is never left that way |
 
 The script never overwrites a prose cell, drops the row of an agent that no longer exists, and appends a row for each new agent in name order. `--check` exits 1 on a missing or extra row, a Model, Effort or Spawn cell that differs from the frontmatter, and a row still at `unclassified`.

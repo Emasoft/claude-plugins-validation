@@ -14,7 +14,7 @@ argument-hint: "<plugin path> [--check]"
 
 A plugin's skills menu (`skills/<prefix>-the-skills-menu/SKILL.md`) tells every main agent which skills the plugin has. This skill adds the same for the plugin's expert agents: a section in the menu that links the file `expert-agents.md` in the `references` folder of the menu skill, where one table, between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->`, has a row per agent: Stage, Agent, Use cases, Not for, Model, Effort, and the exact `subagent_type` string to spawn it with.
 
-Model and effort are copied from each agent's own frontmatter by `scripts/cpv_agent_roster.py`, never typed by hand, so the menu cannot promise a model the agent does not pin. Stage, Use cases and Not for are written by the expert agent that runs this skill, `cpv-skills-menu-agent`, from the agent files.
+Model and effort are copied from each agent's own frontmatter by `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py`, never typed by hand, so the menu cannot promise a model the agent does not pin. Stage, Use cases and Not for are written by the expert agent that runs this skill, `cpv-skills-menu-agent`, from the agent files.
 
 This skill runs in a forked subagent of type `cpv-skills-menu-agent`: that agent is the expert for this task and its own frontmatter pins the model and effort it runs with. The skill text below is its whole task; it does not see the conversation that started it.
 
@@ -32,7 +32,7 @@ Task input: `$ARGUMENTS` (a plugin path, optionally with `--check`).
 2. Look for the plugin's skills menu: `skills/*the-skills-menu/SKILL.md`.
 3. **No menu.** Load `claude-plugins-validation:cpv-the-skills-menu-create` with the plugin root and follow it. It creates the menu and the roster in one pass. Then go to step 7.
 4. **Menu present.** Check the roster:
-   `uvx --python '>=3.12' --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py" --plugin "<plugin root>" --check`
+   `uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py" --plugin "<plugin root>" --check`
    Exit 0 means the roster is in step: report it and stop. With `--check` in `$ARGUMENTS`, report the findings and stop here without writing.
 5. **Drift.** Run the same command with `--write`. It adds a row for each new agent, fixes Model, Effort and Spawn cells from the frontmatter, drops rows of agents that no longer exist, and keeps every Stage, Use cases and Not for cell you already wrote.
 6. For each row left at stage `unclassified`, read that agent file and fill Stage, Use cases and Not for. A renamed agent shows as one dropped and one added row: carry the old row's prose over. Run `--check` again; it must exit 0.
@@ -67,6 +67,6 @@ Skill({skill: "claude-plugins-validation:cpv-add-expert-agents-to-skill-menu", a
 
 ## Resources
 
-- `scripts/cpv_agent_roster.py` — `--check` and `--write`, the deterministic half
+- `${CLAUDE_PLUGIN_ROOT}/scripts/cpv_agent_roster.py` — `--check` and `--write`, the deterministic half
 - `skills/cpv-the-skills-menu-create/references/the-skills-menu-spec.md` — section "Expert agent roster" (shape, who writes which column, how the pins are chosen)
 - `cpv-the-skills-menu-create` — creates the menu and the roster together
