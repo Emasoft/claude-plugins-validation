@@ -4674,7 +4674,7 @@ def js_regex_redos_matches(line: str) -> list[str]:
 
 _SUDO_WORD_RE: Final[re.Pattern[str]] = re.compile(r"\bsudo\b", re.IGNORECASE)
 _SUDO_PROSE_NEXT_RE: Final[re.Pattern[str]] = re.compile(
-    r"\s+(?:or|and|to|is|are|too|the|a|an|as|in|on|for|with|when|if|then|via|by|from|does|do|not)\b", re.IGNORECASE
+    r"\s+(?:or|and|to|is|are|too|as|in|on|for|with|when|if|then|via|by|from|does)\b", re.IGNORECASE
 )
 _EXEC_WORD_LIST_RE: Final[re.Pattern[str]] = re.compile(r"(?:fork|spawn|exec|child_process)\b")
 
