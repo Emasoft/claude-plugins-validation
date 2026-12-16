@@ -55,6 +55,10 @@ def _run_signal_case(tmp_path: Path, sig: int, driver_template: str = _DRIVER) -
     """Start the driver, deliver ``sig`` to it, assert the sleep child is gone; return the driver's returncode."""
     marker = tmp_path / "sleep.pid"
     code = driver_template.format(scripts=str(REPO_ROOT / "scripts"), marker=str(marker))
+    # A process started from a backgrounded non-interactive shell (`cmd &`, CI wrappers)
+    # inherits SIGINT as IGNORED, and Python then installs no KeyboardInterrupt handler, so
+    # the driver would never see the signal this test sends. Restore the normal default first.
+    code = "import signal\nsignal.signal(signal.SIGINT, signal.default_int_handler)\n" + code
     driver = subprocess.Popen([sys.executable, "-c", code], cwd=REPO_ROOT)
     sleep_pid = 0
     try:
