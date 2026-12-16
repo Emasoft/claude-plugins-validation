@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T11:50:50+00:00",
+  "computed_at": "2026-12-16T11:56:30+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:f3bfbca588e5cebb09321db82a0cf1f7fdd8aebee30821492c5b757e84d48f27",
@@ -45,7 +45,7 @@
     "agents/cpv-plugin-validator-agent.md": "sha256:af20f14bd7506ce36dd9e692b07f33e275bd790b3932b609741e8dd013c60835",
     "agents/cpv-semantic-validator-agent.md": "sha256:823dcccef297526b75ac45eeadc42701f40df19b4e9cfec1a9006f7a416bf213",
     "agents/cpv-skill-validation-agent.md": "sha256:562d6184d79ddd6c7d2636026102228b9e05569ec284ac8e08daf1f1600246d2",
-    "agents/cpv-skills-menu-agent.md": "sha256:fc00388be15c3f5198569ef41038198405ba29202f4dbb9a2b48dd2015816611",
+    "agents/cpv-skills-menu-agent.md": "sha256:21716c5b35b1b3ec504a75221fd0106e4e32cdc798c1a32ddc1b3fabd6a95041",
     "agents/cpv-spark-agent.md": "sha256:afd71c9a352b24cd85726045ef2f4dc7f50fe6a4ae5b97f5dfd625a237b8cb98",
     "cliff.toml": "sha256:9c613cad80a59b856aa915ba3bfcbc8368e27ee300df594dc0c5f15e85d7feb8",
     "commands/cpv-agent.md": "sha256:6105165773e524efbb894aa647b34369e5f9baa83262f1be14efb09ae1c14895",
