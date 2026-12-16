@@ -194,9 +194,8 @@ jobs:
       - name: Commit and push if changed
       - name: Validate, open a pull request, merge when checks pass
         env:
-          # Pass interpolated values through the environment instead of
-          # splicing ${{ }} directly into the run-script — a crafted plugin
-          # name or version would otherwise inject into this shell command.
+          # Pass values through the environment, not ${{ }} interpolation in the
+          # run-script, so a crafted name or version cannot inject into the shell.
           GH_TOKEN: ${{ secrets.MARKETPLACE_PAT }}
           PLUGIN: ${{ steps.target.outputs.plugin }}
           VERSION: ${{ steps.target.outputs.version || steps.fetch.outputs.version }}
@@ -214,16 +213,26 @@ jobs:
           if len(entry) != 1 or entry[0].get('version') != os.environ['VERSION']:
               raise SystemExit('marketplace.json does not hold exactly one entry at the new version')
           PY
-          BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}"
+          # The marketplace's own pull request check compares the README table
+          # with marketplace.json, so regenerate it in the same commit and run
+          # the same check locally before the push.
+          if [ -f scripts/render_readme_table.py ]; then
+            python3 scripts/render_readme_table.py
+            python3 scripts/render_readme_table.py --check
+            git add README.md
+          fi
+          BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}-${GITHUB_RUN_ID}"
           git checkout -b "$BRANCH"
           git add .claude-plugin/marketplace.json
           git commit -m "chore: bump $PLUGIN to $VERSION"
-          git push --force-with-lease origin "$BRANCH"
-          gh pr view "$BRANCH" >/dev/null 2>&1 || \
-            gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
-              --title "chore: bump $PLUGIN to $VERSION" \
-              --body "Automatic version bump. Merges only after the required checks pass."
-          gh pr merge "$BRANCH" --auto --squash
+          git push origin "$BRANCH"
+          gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
+            --title "chore: bump $PLUGIN to $VERSION" \
+            --body "Automatic version update. Merges only after the required checks pass."
+          if ! gh pr merge "$BRANCH" --auto --squash; then
+            echo "::error::Auto-merge could not be enabled. Allow auto-merge in the repository settings; the pull request stays open and nothing was merged."
+            exit 1
+          fi
 ```
 
 ---
@@ -332,16 +341,15 @@ jobs:
       - name: Commit if changed
       - name: Validate, open a pull request, merge when checks pass
         env:
-          # Pass via env, not ${{ }} interpolation in the run-script, so a
-          # crafted version string from the local plugin.json cannot inject
-          # into this shell command.
+          # Pass values through the environment, not ${{ }} interpolation in the
+          # run-script, so a crafted name or version cannot inject into the shell.
           GH_TOKEN: ${{ secrets.MARKETPLACE_PAT }}
           PLUGIN: ${{ steps.resolve.outputs.plugin }}
           VERSION: ${{ steps.resolve.outputs.version }}
         run: |
           set -euo pipefail
           if git diff --quiet -- .claude-plugin/marketplace.json; then
-            echo "No change."
+            echo "No changes."
             exit 0
           fi
           # Validate BEFORE any branch reaches GitHub: nothing invalid is pushed.
@@ -352,16 +360,26 @@ jobs:
           if len(entry) != 1 or entry[0].get('version') != os.environ['VERSION']:
               raise SystemExit('marketplace.json does not hold exactly one entry at the new version')
           PY
-          BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}"
+          # The marketplace's own pull request check compares the README table
+          # with marketplace.json, so regenerate it in the same commit and run
+          # the same check locally before the push.
+          if [ -f scripts/render_readme_table.py ]; then
+            python3 scripts/render_readme_table.py
+            python3 scripts/render_readme_table.py --check
+            git add README.md
+          fi
+          BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}-${GITHUB_RUN_ID}"
           git checkout -b "$BRANCH"
           git add .claude-plugin/marketplace.json
           git commit -m "chore: sync $PLUGIN to $VERSION"
-          git push --force-with-lease origin "$BRANCH"
-          gh pr view "$BRANCH" >/dev/null 2>&1 || \
-            gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
-              --title "chore: sync $PLUGIN to $VERSION" \
-              --body "Automatic version sync. Merges only after the required checks pass."
-          gh pr merge "$BRANCH" --auto --squash
+          git push origin "$BRANCH"
+          gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
+            --title "chore: sync $PLUGIN to $VERSION" \
+            --body "Automatic version update. Merges only after the required checks pass."
+          if ! gh pr merge "$BRANCH" --auto --squash; then
+            echo "::error::Auto-merge could not be enabled. Allow auto-merge in the repository settings; the pull request stays open and nothing was merged."
+            exit 1
+          fi
 ```
 
 ---
