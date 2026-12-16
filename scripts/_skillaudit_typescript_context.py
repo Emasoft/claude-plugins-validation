@@ -2279,28 +2279,68 @@ _FUNCTION_HEADER_RE: Final[re.Pattern[str]] = re.compile(
     r"\bfunction\b|=>|^\s*(?:async\s+)?[A-Za-z_$][\w$]*\s*\([^()]*\)\s*(?::\s*[^{;]+)?\{\s*$"
 )
 _GUARD_LOOKBACK_LINES: Final[int] = 8
-_GUARD_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"\)\s*(?:\{\s*)?(?:throw|return)\b")
+_GUARD_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"\s*(?:\{\s*)?(?:throw|return)\b")
 _GUARD_NEXT_LINE_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:throw|return)\b")
+_GUARD_STATEMENT_RE: Final[re.Pattern[str]] = re.compile(r"^\s*if\s*\(")
+
+
+def _indent_of(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
+def _guard_condition_end(line: str, name: str) -> int | None:
+    """Index just past the closing paren of ``if (!Number.isInteger(NAME) || ...)`` when the whole
+    condition is on ``line``, starts with the negated number check and joins parts only with ``||``
+    (no ``&&``, ``?`` or ``??``: any of those lets NAME pass the check without the branch running)."""
+    m = _GUARD_STATEMENT_RE.match(line)
+    if m is None:
+        return None
+    depth = 0
+    close = -1
+    for i in range(m.end() - 1, len(line)):
+        if line[i] == "(":
+            depth += 1
+        elif line[i] == ")":
+            depth -= 1
+            if depth == 0:
+                close = i
+                break
+    if close < 0:
+        return None
+    cond = line[m.end() : close]
+    if "&&" in cond or "?" in cond:
+        return None
+    head = re.match(r"\s*!\s*Number\.(?:isInteger|isSafeInteger|isFinite)\s*\(\s*" + re.escape(name) + r"\s*\)\s*", cond)
+    if head is None or not re.fullmatch(r"(?:\|\|.*)?", cond[head.end() :]):
+        return None
+    return close + 1
 
 
 def _identifier_is_integer_guarded(lines: list[str], line_idx: int, name: str) -> bool:
-    esc = re.escape(name)
-    guard = re.compile(r"\bif\s*\(\s*!\s*Number\.(?:isInteger|isSafeInteger|isFinite)\s*\(\s*" + esc + r"\s*\)")
-    assign = re.compile(r"(?<![\w$.])" + esc + r"\s*(?:\*\*|<<|>>>?|\?\?|&&|\|\||[-+*/%&|^])?=(?![=>])")
+    assign = re.compile(
+        r"(?<![\w$.])" + re.escape(name) + r"\s*(?:\*\*|<<|>>>?|\?\?|&&|\|\||[-+*/%&|^])?=(?![=>])"
+    )
+    call_indent = _indent_of(lines[line_idx])
     guard_at = -1
+    cond_end = -1
     for i in range(line_idx - 1, max(0, line_idx - _GUARD_LOOKBACK_LINES) - 1, -1):
-        if _FUNCTION_HEADER_RE.search(lines[i]):
+        text = lines[i]
+        if not text.strip():
+            continue
+        # A function header or a line shallower than the call leaves the call's block: a guard
+        # before that point does not dominate the call.
+        if _FUNCTION_HEADER_RE.search(text) or len(_indent_of(text)) < len(call_indent):
             break
-        if guard.search(lines[i]):
-            guard_at = i
+        end = _guard_condition_end(text, name) if _indent_of(text) == call_indent else None
+        if end is not None:
+            guard_at, cond_end = i, end
             break
     if guard_at < 0:
         return False
-    gm = guard.search(lines[guard_at])
-    assert gm is not None
-    stops = _GUARD_STOPS_RE.search(lines[guard_at], gm.end() - 1) is not None
+    stops = _GUARD_STOPS_RE.match(lines[guard_at], cond_end) is not None
     if not stops and guard_at + 1 < line_idx:
-        stops = _GUARD_NEXT_LINE_STOPS_RE.match(lines[guard_at + 1]) is not None
+        nxt = lines[guard_at + 1]
+        stops = len(_indent_of(nxt)) > len(call_indent) and _GUARD_NEXT_LINE_STOPS_RE.match(nxt) is not None
     if not stops:
         return False
     return not any(assign.search(lines[i]) for i in range(guard_at + 1, line_idx))

@@ -81,6 +81,27 @@ def test_a_guard_in_an_earlier_function_does_not_clear_it() -> None:
     assert _cmd_injection(other + _fn(_EXEC)) != []
 
 
+def test_a_guard_joined_with_and_does_not_dominate_the_call() -> None:
+    # `!isInteger(t) && strict` throws only when strict is true: t can reach exec as a string.
+    guard = "  if (!Number.isInteger(t) && name) throw new RangeError('bad');\n"
+    assert _cmd_injection(_fn(guard + _EXEC)) != []
+
+
+def test_a_guard_inside_a_closed_nested_block_does_not_dominate_the_call() -> None:
+    nested = "  if (name) {\n    if (!Number.isInteger(t)) throw new RangeError('bad');\n  }\n"
+    assert _cmd_injection(_fn(nested + _EXEC)) != []
+
+
+def test_a_guard_with_a_ternary_in_its_condition_does_not_dominate_the_call() -> None:
+    guard = "  if (!Number.isInteger(t) || (name ? t < 0 : false)) throw new RangeError('bad');\n"
+    assert _cmd_injection(_fn(guard + _EXEC)) != []
+
+
+def test_a_braced_guard_at_the_calls_block_level_is_accepted() -> None:
+    guard = "  if (!Number.isInteger(t)) {\n    throw new RangeError('bad');\n  }\n"
+    assert _cmd_injection(_fn(guard + _EXEC)) == []
+
+
 def _rc123(src: str, path: str) -> list[str]:
     report = cvc.ValidationReport()
     vs.scan_for_injection(src, path, report)
