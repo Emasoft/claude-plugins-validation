@@ -34,7 +34,9 @@ A variant. Both templates are drop-in and work with the notify workflow in
 | `<PLUGIN_SUBDIR>`    | For Layout B: directory under `plugins/` | `plugins/my-plugin` |
 
 The PAT stored here must belong to a user with **write** access to the
-marketplace repo and must be able to bypass branch protection.
+marketplace repo. It does not need, and must not be given, a bypass of branch
+protection: the receiver opens a pull request and the repository's required
+checks decide the merge.
 
 ---
 
@@ -190,10 +192,12 @@ jobs:
           PY
 
       - name: Commit and push if changed
+      - name: Validate, open a pull request, merge when checks pass
         env:
           # Pass interpolated values through the environment instead of
           # splicing ${{ }} directly into the run-script — a crafted plugin
           # name or version would otherwise inject into this shell command.
+          GH_TOKEN: ${{ secrets.MARKETPLACE_PAT }}
           PLUGIN: ${{ steps.target.outputs.plugin }}
           VERSION: ${{ steps.target.outputs.version || steps.fetch.outputs.version }}
         run: |
@@ -202,13 +206,24 @@ jobs:
             echo "No changes."
             exit 0
           fi
+          # Validate BEFORE any branch reaches GitHub: nothing invalid is pushed.
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open('.claude-plugin/marketplace.json'))
+          entry = [p for p in data.get('plugins', []) if p.get('name') == os.environ['PLUGIN']]
+          if len(entry) != 1 or entry[0].get('version') != os.environ['VERSION']:
+              raise SystemExit('marketplace.json does not hold exactly one entry at the new version')
+          PY
+          BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}"
+          git checkout -b "$BRANCH"
           git add .claude-plugin/marketplace.json
-          git commit -m "chore: bump $PLUGIN to $VERSION [skip ci]"
-          for attempt in 1 2 3; do
-            if git push; then exit 0; fi
-            git pull --rebase origin <DEFAULT_BRANCH>
-          done
-          exit 1
+          git commit -m "chore: bump $PLUGIN to $VERSION"
+          git push --force-with-lease origin "$BRANCH"
+          gh pr view "$BRANCH" >/dev/null 2>&1 || \
+            gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
+              --title "chore: bump $PLUGIN to $VERSION" \
+              --body "Automatic version bump. Merges only after the required checks pass."
+          gh pr merge "$BRANCH" --auto --squash
 ```
 
 ---
@@ -315,10 +330,12 @@ jobs:
           PY
 
       - name: Commit if changed
+      - name: Validate, open a pull request, merge when checks pass
         env:
           # Pass via env, not ${{ }} interpolation in the run-script, so a
           # crafted version string from the local plugin.json cannot inject
           # into this shell command.
+          GH_TOKEN: ${{ secrets.MARKETPLACE_PAT }}
           PLUGIN: ${{ steps.resolve.outputs.plugin }}
           VERSION: ${{ steps.resolve.outputs.version }}
         run: |
@@ -327,9 +344,24 @@ jobs:
             echo "No change."
             exit 0
           fi
+          # Validate BEFORE any branch reaches GitHub: nothing invalid is pushed.
+          python3 - <<'PY'
+          import json, os
+          data = json.load(open('.claude-plugin/marketplace.json'))
+          entry = [p for p in data.get('plugins', []) if p.get('name') == os.environ['PLUGIN']]
+          if len(entry) != 1 or entry[0].get('version') != os.environ['VERSION']:
+              raise SystemExit('marketplace.json does not hold exactly one entry at the new version')
+          PY
+          BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}"
+          git checkout -b "$BRANCH"
           git add .claude-plugin/marketplace.json
-          git commit -m "chore: sync $PLUGIN to $VERSION [skip ci]"
-          git push
+          git commit -m "chore: sync $PLUGIN to $VERSION"
+          git push --force-with-lease origin "$BRANCH"
+          gh pr view "$BRANCH" >/dev/null 2>&1 || \
+            gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
+              --title "chore: sync $PLUGIN to $VERSION" \
+              --body "Automatic version sync. Merges only after the required checks pass."
+          gh pr merge "$BRANCH" --auto --squash
 ```
 
 ---
@@ -354,14 +386,13 @@ fetching it from the plugin repo's `plugin.json` via the GitHub API.
 
 ## Concurrency and Loops
 
-- `[skip ci]` in the commit subject prevents the marketplace's own CI from
-  treating the auto-bump as a real change and firing another dispatch.
+- The receiver must NOT use `[skip ci]` in its commit subject: the required
+  checks must run on the pull request, or auto-merge waits forever.
 - `concurrency.group: update-plugin-version` with `cancel-in-progress: false`
   serializes simultaneous dispatches from different plugins, so two plugins
-  releasing at the same second do not race on `git push`.
-- If marketplace.json has branch protection requiring approvals, the PAT
-  must belong to a user allowed to bypass protection, AND you must set
-  `permissions: contents: write`.
+  releasing at the same second do not overwrite each other's branch.
+- The PAT needs write access and the `pull-requests: write` scope. It needs no
+  bypass of branch protection, and none should be granted.
 
 ---
 
@@ -370,9 +401,13 @@ fetching it from the plugin repo's `plugin.json` via the GitHub API.
 - **Receiver fires but nothing changes** — the plugin's version in
   `marketplace.json` already matches `plugin.json`. That is the idempotent
   no-op case; it is intentional.
-- **Push rejected** — branch protection on the marketplace default branch.
-  Either grant the PAT user admin bypass, or switch to a PR-based flow that
-  opens a PR against `main` and auto-merges.
+- **Pull request does not merge** — the receiver never writes to the default
+  branch and never uses an admin bypass: it opens a pull request from a
+  `cpv-marketplace-update/` branch and enables auto-merge, so the repository's
+  required checks decide. Auto-merge must be allowed in the marketplace repo
+  settings (`allow_auto_merge`), and the marketplace validation workflow must
+  run on `pull_request`. If the repository also checks that a README table
+  matches marketplace.json, regenerate the table in the same commit.
 - **Receiver never fires** — check the marketplace repo Actions tab for any
   `repository_dispatch` event. If none arrives, the PAT is wrong or the
   notify workflow is on a non-default branch.
@@ -381,5 +416,5 @@ fetching it from the plugin repo's `plugin.json` via the GitHub API.
   the default branch, the fetched version is stale. CPV's `publish.py`
   commits to default branch FIRST, then tags, so this is already correct.
 - **Infinite loop** — receiver commit re-triggers the notify workflow on
-  the marketplace. Fix: use `[skip ci]` AND exclude marketplace.json from
-  the notify's `paths:` filter (see `notify-workflow-template.md`).
+  the marketplace. Fix: exclude marketplace.json from the notify's
+  `paths:` filter (see `notify-workflow-template.md`).
