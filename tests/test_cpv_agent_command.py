@@ -49,9 +49,12 @@ def test_command_is_user_invocable() -> None:
     )
 
 
-def test_command_name_matches_stem() -> None:
-    """The `name` field must equal the file stem so the slash command resolves."""
-    assert _frontmatter().get("name") == "cpv-agent"
+def test_command_name_comes_from_the_file_stem() -> None:
+    """A command file takes the skill frontmatter fields except `name` and `paths`
+    (claude-directory docs, "Frontmatter fields by file"): the file stem is the command
+    name, so the file must be called cpv-agent.md and must not declare a `name` field."""
+    assert COMMAND_FILE.stem == "cpv-agent"
+    assert "name" not in _frontmatter()
 
 
 def test_command_body_dispatches_to_the_agent() -> None:
