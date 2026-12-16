@@ -64,8 +64,11 @@ The skill takes care of:
 4. Generating (or updating) `<plugin-root>/skills/cpv-the-skills-menu/SKILL.md` with the canonical `## Standalone Skills` and `## Plugin Skills` sections.
 5. Rewriting every agent's frontmatter `skills:` list to exactly `[cpv-the-skills-menu]`.
 6. Inserting the mandatory dynamic-loading instruction at the start of every agent body.
-7. Reviewing skill bodies for agent-coupled phrases ("the doctor agent", "already prepared", etc.) and flagging them for manual review.
-8. Producing a migration report with the diff summary.
+7. Adding the expert-agent roster to the catalog, always and by default: one row per agent with its stage, use cases, exact spawn name, and the model and effort copied from the agent's own frontmatter (`scripts/cpv_agent_roster.py`; the same step alone is `/cpv-add-expert-agents-to-skill-menu`).
+8. Reviewing skill bodies for agent-coupled phrases ("the doctor agent", "already prepared", etc.) and flagging them for manual review.
+9. Producing a migration report with the diff summary.
+
+The backing skill forks the expert agent `cpv-skills-menu-agent` (it pins its own model and effort), so the work runs in a fresh context.
 
 ## Step 2 — Report
 
