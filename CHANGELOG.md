@@ -2,6 +2,18 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.2] - 2026-12-16
+
+### Bug Fixes
+
+- **security:** A regex literal in a JS or TS file is not a pipe to a shell (issue 330)
+- **publish:** A first publish defers the marketplace listing until the repository has commits (issue 352 item 2)
+- **publish:** First-publish probe accepts only GitHub's empty-repo 409 (issue 352 item 2)
+
+### Miscellaneous Tasks
+
+- Re-derive the test-file row of CLAUDE.md (796)
+
 ## [5.38.1] - 2026-12-16
 
 ### Bug Fixes

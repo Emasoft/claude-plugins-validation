@@ -60,7 +60,7 @@ marketplace. Repo: `github.com/Emasoft/claude-plugins-validation`.
 
 | Thing | Count | Where / how to list |
 |---|---|---|
-| **version** | `5.38.1` | `.claude-plugin/plugin.json` → `version` |
+| **version** | `5.38.2` | `.claude-plugin/plugin.json` → `version` |
 | **commands** | **14** | `ls commands/*.md` — 10×`cpv-batch-*`, `cpv-main-menu`, `cpv-pre-install-scan`, `cpv-the-skills-menu-create`, `cpv-agent` (direct free-form worker `/cpv-agent <request>`) |
 | **agents** | **15** | `ls agents/*.md` (every agent pins `model:` and `effort:`; the skills-menu roster in `skills/cpv-the-skills-menu/SKILL.md` copies them, checked by `scripts/cpv_agent_roster.py --check`) |
 | **skills** | **53** | `ls -d skills/*/` |
