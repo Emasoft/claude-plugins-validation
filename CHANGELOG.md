@@ -2,6 +2,30 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.36.0] - 2026-12-16
+
+### Bug Fixes
+
+- **canon:** Mod test gate prunes vendor dirs, fails closed, own timeout (issue 318 item 4)
+- **canon:** --prepare and --release-reviewed read the default branch from the remote (issue 313)
+- **canon:** A second --prepare on a prepared branch is a clean no-op (issue 313)
+- **canon:** The pre-push gate accepts a reviewed release where local equals remote (issue 313)
+- **canon:** Harden the reviewed-release and mod-test gates after review (issues 313, 318)
+
+### Features
+
+- **canon:** Publish.py tests a mod with claude plugin test (issue 318 item 4)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests after the canon gate changes
+- Regenerate self-hash manifests
+- Regenerate self-hash manifests
+
+### Testing
+
+- The SIGINT reaper test restores the default SIGINT handler in its driver (card 9EHYV5KY)
+
 ## [5.35.0] - 2026-12-16
 
 ### Bug Fixes

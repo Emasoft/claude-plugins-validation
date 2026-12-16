@@ -1,9 +1,9 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T03:51:32+00:00",
+  "computed_at": "2026-12-16T05:03:04+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
-    ".claude-plugin/plugin.json": "sha256:0c3481f6391236857f4a76d7765b479103df2cebed1790d62861dea202c8f4f0",
+    ".claude-plugin/plugin.json": "sha256:7e6358d2c9c180f30a72fe30d10e4ca7fb452beee8d5fca5879a69b32694ef44",
     ".claude/project/memory/agent-prompt-cache-and-context-economy.md": "sha256:fae90fc9e3cb987293d6b2f20280d26e71bf4c6bbd94ee3702c3540f327aada3",
     ".claude/project/memory/agents-have-no-body-limit.md": "sha256:6f3b3ee37cb1ee772aabc237872a27e63c90b26c02fa5d07ee06e92bbe6eda32",
     ".claude/project/memory/rc164-inplugin-write-guard-fold-tiers.md": "sha256:3e737d90f5aa463650589344abb0903307674b8251c218af99df3e29d369e2d1",
@@ -28,10 +28,10 @@
     ".python-version": "sha256:7b55f8e67b5623c4bef3fa691288da9437d79d3aba156de48d481db32ac7d16d",
     ".trashcan/.gitkeep": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     ".trashcan/README.txt": "sha256:3106acc9af8415d37610ef0b9f138dc9622f25f81ac37a31f24a9ebd2d25f30f",
-    "CHANGELOG.md": "sha256:3e34da1a77255588cdeb4187d4935f1cff757ead3ee48eaab1ced01256478583",
-    "CLAUDE.md": "sha256:6c3ea7cdfe6755316e4cc1e71636e8b2efe294cc609abf10e1dfdd4af40f8a1e",
+    "CHANGELOG.md": "sha256:6feba7ef9910bf51ab2a40fcf56ef61b8d91496f9ac7c1efb8f1f115ca896cf6",
+    "CLAUDE.md": "sha256:2088ef52f22b3692630d30e54063089ac3c11a598c0afaa9f245e5aefff9a772",
     "LICENSE": "sha256:f79aeb8187cb5e63d27261eba76a2d771292c27489645b3410bd5e67edc02f5d",
-    "README.md": "sha256:33a0515a5afa13894a5a1d3a7d9f84ddbee0bda24c13407ed047940b19beacb9",
+    "README.md": "sha256:8208b2bb70863981ccd778ba69f3d78fb166e62a69db8e92803959086fe9f800",
     "agents/cpv-agent.md": "sha256:1e45752372053e452fbbce6a797b25530e7297a18b38f97e7da2d70fe1a4f119",
     "agents/cpv-cache-optimizer-agent.md": "sha256:8c904a0f77db74be2e437119b29871f9cc3cff956038651c0aa6a733c85cfe23",
     "agents/cpv-doctor-agent.md": "sha256:44eb2cc3e094b0a52b7fc26a51485e1b024b9a8092ca64a3b88680c7d906cae8",
@@ -255,7 +255,7 @@
     "design/tasks/TRDD-20261129_044610+0100-0XYAXADY-release-integration-of-the-held-canon-zec9bpzf-and-issue-287.md": "sha256:50784730b7c00a607df2f61374b47fd21b0528fff4b212798a5626e3f5b35d9e",
     "git-hooks/pre-commit": "sha256:47cf32b6b340cd973b6a15466d8b752993a68534429dca2e6df7159ba7240810",
     "git-hooks/pre-push": "sha256:ee762c3d68f04a919c9aaedcbad737b06ec2e4518471084f9c9a4a8896405be7",
-    "pyproject.toml": "sha256:7f6373dd06462c5ab631db1c03a8425d01e1f093034e8239636e0909ca9aab51",
+    "pyproject.toml": "sha256:eaf963e96db24efa29e467e5b2420fbbc7c724863cc862e11bd28275d86057b4",
     "pyrightconfig.json": "sha256:9c2157ea520857e9283146265d967eeb54802e5078d89a559199cfd134cb29de",
     "pytest.ini": "sha256:6789e18df35616f4b02fcdfd72f9c15f60076aeb80de95361450539e2793db5f",
     "references/canonical-pipeline-migration-checklist.md": "sha256:deb497e7a510a5e133c3421dfef05d0d3748a31389f34f20e8ce29317d50d6d5",
@@ -357,7 +357,7 @@
     "scripts/cpv_setup_auth.py": "sha256:268ee3e63ef0b7ee5b5113a6bf9d6b4581e53d517892a63f9b9c108636a4d857",
     "scripts/cpv_ship_canon.py": "sha256:4ea264f5e4cf76e93a63b1c53062b1ac9b524ae375b50ff9d5bd929abe4e8164",
     "scripts/cpv_skill_scanner.py": "sha256:dbff5133128c4b800d8e850ae27627db20ee1ab1c4cc297aa3323f7ffb461574",
-    "scripts/cpv_skillaudit_native.py": "sha256:4bce217b7940e375d1db3f1ef40f55a2527a5bc69a4207b956f94779f969519d",
+    "scripts/cpv_skillaudit_native.py": "sha256:edd960f17c84af0fd0faf0e7f062baf9c8c2a67cfecc5f5eafe1c3edc66a5c42",
     "scripts/cpv_snyk_agent_scanner.py": "sha256:e35fc5bfa0e010ac5dd640474b9d4905477f748d1e653d868db989132521c491",
     "scripts/cpv_staging.py": "sha256:d6db8d88a96a13ff48734a55796ed4c6906a30e988bb95be8ed931da2f648c9a",
     "scripts/cpv_strip_dev.py": "sha256:86a55f740dd084d4c81326c38766083d825efc86da25cb0aefa10980fc91c103",
@@ -2387,6 +2387,6 @@
     "tests/test_x5c04jic_consent_markers_inert.py": "sha256:bc6a15052e7b8ae9f58fab3f4cdd0e7b5b1708319fc5a0c364430d016ff95b4e",
     "tests/test_xref_hidden_root_and_word_prefix.py": "sha256:1fc74a09735434aba577346fc14695f09797a1a0462e830eb23d402416fd2d80",
     "tests/test_z2ggoppx_walk_skip_depth.py": "sha256:3f4136727c63e214709c4a720fa922303d682a70bf6f06bb9849316fe5aba7af",
-    "uv.lock": "sha256:afa98684496eee2aa6337f411b5308c8b6a532de0f04ac8ec1b8e14a79eec240"
+    "uv.lock": "sha256:d3505fe632546875a44b2ad42fa7e1e59db79af5e4ac5e7dc65558c93b2e8739"
   }
 }
