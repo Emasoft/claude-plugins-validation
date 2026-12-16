@@ -57,3 +57,11 @@ def test_group_never_closed_still_fires() -> None:
 
 def test_request_source_inside_the_open_group_still_fires() -> None:
     assert _regex_dos('export const re = new RegExp("^( " + req.body + " )")\n') != []
+
+
+def test_alternation_split_across_an_identifier_and_quantified_still_fires() -> None:
+    assert _regex_dos('export const re = new RegExp("(a|b" + X + ")+")\n') != []
+
+
+def test_alternation_around_an_identifier_in_a_plain_group_is_still_judged() -> None:
+    assert _regex_dos('export const re = new RegExp("(a|a" + X + ")*")\n') != []
