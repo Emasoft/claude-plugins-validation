@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_issues_299_300_301_313_canon_publish import (  # noqa: F401
-    _git,
-    emitted,
-    rerun_repo,
-)
+from tests import test_issues_299_300_301_313_canon_publish as canon
+from tests.test_issues_299_300_301_313_canon_publish import _git
+
+# Same shared fixtures as the 283 test: bound by plain assignment, see that file.
+emitted = canon.emitted
+rerun_repo = canon.rerun_repo
 
 
 def _branch(repo) -> str:

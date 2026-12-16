@@ -5,13 +5,14 @@ from __future__ import annotations
 import pytest
 
 # Fixtures and helpers are reused from the canon publish test module on purpose:
-# one definition of the emitted publish.py and of the rerun repository.
-from tests.test_issues_299_300_301_313_canon_publish import (  # noqa: F401
-    _git,
-    _stub_stage14,
-    emitted,
-    rerun_repo,
-)
+# one definition of the emitted publish.py and of the rerun repository. The fixtures
+# are bound by plain assignment so pytest finds them and no import is shadowed by a
+# test argument of the same name.
+from tests import test_issues_299_300_301_313_canon_publish as canon
+from tests.test_issues_299_300_301_313_canon_publish import _git, _stub_stage14
+
+emitted = canon.emitted
+rerun_repo = canon.rerun_repo
 
 
 # -- #283: the push is bound to the release commit ------------------------------------

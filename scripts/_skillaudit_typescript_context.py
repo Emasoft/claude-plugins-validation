@@ -2432,7 +2432,7 @@ def _option_table_only_membership_tested(source: str, line_idx: int) -> bool:
         return False
     if re.search(rf"\bexport\s*\{{[^}}]*\b{re.escape(name)}\b|\bexport\s+default\s+{re.escape(name)}\b", code):
         return False
-    lo, hi = facts.offsets[decl], facts.offsets[decl] + len(facts.lines[decl])
+    lo = facts.offsets[decl]
     close = decl + 1
     while close < len(facts.lines) and not re.match(r"^\s*\}", facts.lines[close]):
         close += 1
