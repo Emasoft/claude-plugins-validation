@@ -1769,6 +1769,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Callable
 
 # Every subprocess.run in this file carries an explicit timeout so a hung
 # git/gh/tool call fails fast instead of blocking the release pipeline
@@ -4963,6 +4964,230 @@ def _pinned_push_refs(root: Path, sha: str, tags: list[str]) -> list[str] | None
     return refs
 
 
+# Issue 363 - a release reaches the default branch only after GitHub's required checks passed on the
+# exact commit. Owner orders 2026-12-17: nothing invalid or unsafe reaches GitHub by any route, and no
+# bypass. When the default branch's active rulesets require status checks, the release commit (pushed
+# only after every local gate and the committed-candidate validation) goes FIRST to a staging branch
+# that the rulesets do not cover; the default branch and the tags move only when every required
+# context is green on that SHA.
+_STAGE_BRANCH_PREFIX = "cpv-release-stage/"
+_STAGE_POLL_SEC = 20.0
+_STAGE_TIMEOUT_SEC = 3600.0
+_FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale")
+_UNSET: object = object()
+
+
+def _stage_branch_name(version: str) -> str:
+    """The staging branch for one release version."""
+    return f"{_STAGE_BRANCH_PREFIX}{version}"
+
+
+def _gh_json(args: list[str]) -> "object | None":
+    """JSON printed by `gh <args>`, or None on any failure (gh missing, non-zero exit, bad JSON, timeout)."""
+    try:
+        res = subprocess.run([_exe("gh"), *args], capture_output=True, text=True, check=False, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    try:
+        return json.loads(res.stdout)
+    except ValueError:
+        return None
+
+
+def _contexts_from_rulesets(rulesets: list, default_names: tuple[str, ...]) -> list[str]:
+    """Required status-check contexts of the ACTIVE branch rulesets that cover the default branch.
+
+    A ruleset counts only when it is active (not `evaluate` or `disabled`), targets branches, includes
+    `~DEFAULT_BRANCH`, `~ALL` or the default branch by name, and does not exclude it. Name patterns with
+    wildcards are not expanded: a protection missed here is still enforced by GitHub itself.
+    """
+    names = {f"refs/heads/{n}" for n in default_names}
+
+    def hits(patterns: list[str]) -> bool:
+        return any(p in ("~DEFAULT_BRANCH", "~ALL") or p in names for p in patterns)
+
+    found: set[str] = set()
+    for rs in rulesets:
+        if not isinstance(rs, dict) or rs.get("enforcement") != "active" or rs.get("target") != "branch":
+            continue
+        ref = (rs.get("conditions") or {}).get("ref_name") or {}
+        if not hits([str(x) for x in ref.get("include") or []]) or hits([str(x) for x in ref.get("exclude") or []]):
+            continue
+        for rule in rs.get("rules") or []:
+            if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+                for chk in (rule.get("parameters") or {}).get("required_status_checks") or []:
+                    if isinstance(chk, dict) and chk.get("context"):
+                        found.add(str(chk["context"]))
+    return sorted(found)
+
+
+def _read_required_contexts(root: Path, remote: str, owner: str, repo: str) -> "list[str] | None":
+    """Required contexts for the default branch, [] when none, None when the rulesets cannot be read."""
+    listing = _gh_json(["api", f"repos/{owner}/{repo}/rulesets"])
+    if not isinstance(listing, list):
+        return None
+    details: list = []
+    for item in listing:
+        rid = item.get("id") if isinstance(item, dict) else None
+        if rid is None:
+            return None
+        detail = _gh_json(["api", f"repos/{owner}/{repo}/rulesets/{rid}"])
+        if not isinstance(detail, dict):
+            return None
+        details.append(detail)
+    return _contexts_from_rulesets(details, _default_branch_names(root, remote))
+
+
+def _checks_verdict(contexts: list[str], check_runs: list, statuses: list) -> tuple[str, str]:
+    """`(verdict, detail)` for the required `contexts` on one commit: pass, fail or pending.
+
+    Stricter than GitHub on purpose: a required context that was SKIPPED is a fail with a message, not a
+    pass, because a skipped job proves nothing about this commit. The newest run of a context decides.
+    """
+    newest: dict[str, dict] = {}
+    for entry in check_runs:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if name in contexts and (name not in newest or int(entry.get("id") or 0) > int(newest[name].get("id") or 0)):
+            newest[name] = entry
+    legacy: dict[str, dict] = {}
+    for st in statuses:
+        ctx = st.get("context") if isinstance(st, dict) else None
+        if ctx in contexts and ctx not in legacy:
+            legacy[ctx] = st
+    waiting: list[str] = []
+    for ctx in contexts:
+        latest = newest.get(ctx)
+        if latest is not None:
+            if latest.get("status") != "completed":
+                waiting.append(f"{ctx} (running)")
+                continue
+            outcome = latest.get("conclusion")
+            if outcome == "success":
+                continue
+            if outcome == "skipped":
+                return "fail", (f"required check {ctx} was skipped on the staging commit; the workflow must "
+                                f"run it on the staging branch push")
+            return "fail", f"required check {ctx} ended {outcome or 'without a conclusion'}"
+        st = legacy.get(ctx)
+        if st is not None:
+            if st.get("state") == "success":
+                continue
+            if st.get("state") in ("failure", "error"):
+                return "fail", f"required status {ctx} is {st.get('state')}"
+        waiting.append(f"{ctx} (not reported yet)")
+    if waiting:
+        return "pending", ", ".join(waiting)
+    return "pass", "all required checks are green"
+
+
+def _fetch_check_state(owner: str, repo: str, sha: str) -> tuple[list, list]:
+    """`(check_runs, statuses)` GitHub holds for `sha`; empty lists when it cannot be read (= pending)."""
+    runs = _gh_json(["api", f"repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100"])
+    stat = _gh_json(["api", f"repos/{owner}/{repo}/commits/{sha}/status?per_page=100"])
+    run_list = runs.get("check_runs", []) if isinstance(runs, dict) else []
+    stat_list = stat.get("statuses", []) if isinstance(stat, dict) else []
+    return run_list, stat_list
+
+
+def _push_reports_bypass(text: str) -> bool:
+    """True iff git's push output says GitHub accepted the push by bypassing a rule.
+
+    This only DETECTS a bypass after GitHub accepted it; the real guard is the staging step above.
+    """
+    return "Bypassed rule violations" in text
+
+
+def _remote_heads_empty(root: Path, remote: str) -> bool:
+    """True iff `remote` has no branch at all (a first publish into an empty repository)."""
+    try:
+        res = subprocess.run([_exe("git"), "ls-remote", "--heads", remote], cwd=str(root),
+                             capture_output=True, text=True, check=False, timeout=_GIT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0 and not res.stdout.strip()
+
+
+def _stage_release_and_wait_for_checks(
+    root: Path, remote: str, owner: str, repo: str, sha: str, version: str, *,
+    contexts: "list[str] | None | object" = _UNSET,
+    push: "Callable[[str], None] | None" = None,
+    fetch: "Callable[[], tuple[list, list]] | None" = None,
+    sleep: "Callable[[float], None]" = time.sleep,
+    now: "Callable[[], float]" = time.monotonic,
+    timeout_sec: float = _STAGE_TIMEOUT_SEC,
+) -> bool:
+    """Push `sha` to the staging branch and wait until every required context is green on it.
+
+    Returns False without pushing when no check is required (or the rulesets cannot be read: GitHub
+    then decides at the real push). Returns True when the staged commit is green. A failed, skipped,
+    missing or timed-out check exits 1: the default branch and the tags are never touched.
+    """
+    if contexts is _UNSET:
+        contexts = _read_required_contexts(root, remote, owner, repo)
+    if contexts is None:
+        cprint(f"  {YELLOW}Cannot read the branch rulesets: pushing as before, GitHub decides.{NC}")
+        return False
+    if not isinstance(contexts, list) or not contexts:
+        return False
+    push_ref = f"+{sha}:refs/heads/{_stage_branch_name(version)}"
+    cprint(f"\n{BLUE}Required checks on the default branch: {', '.join(contexts)}.{NC}")
+    cprint(f"  {BLUE}Staging the release commit first (after every local gate): {push_ref}{NC}")
+
+    def _default_push(spec: str) -> None:
+        res = git_with_retry(
+            _resolve_argv0(["git", "push", remote, spec]), cwd=str(root),
+            timeout=_PUSH_TIMEOUT_SEC, max_attempts=_PUSH_MAX_ATTEMPTS,
+            env={**os.environ, _PUBLISH_REMOTE_ENV: remote},
+        )
+        if getattr(res, "stdout", None):
+            print(res.stdout, end="", flush=True)
+        if getattr(res, "stderr", None):
+            print(res.stderr, file=sys.stderr, end="")
+
+    do_push = push if push is not None else _default_push
+    do_fetch = fetch if fetch is not None else (lambda: _fetch_check_state(owner, repo, sha))
+    do_push(push_ref)
+    started = now()
+    while True:
+        runs, stats = do_fetch()
+        verdict, detail = _checks_verdict(contexts, runs, stats)
+        if verdict == "pass":
+            cprint(f"  {GREEN}Required checks are green on {sha[:8]}.{NC}")
+            return True
+        if verdict == "fail":
+            cprint(f"  {RED}Refusing to move the default branch or the tags: {detail}.{NC}")
+            sys.exit(1)
+        if now() - started >= timeout_sec:
+            cprint(f"  {RED}Refusing to move the default branch or the tags: timed out waiting for {detail}.{NC}")
+            sys.exit(1)
+        cprint(f"  {YELLOW}Waiting for: {detail}{NC}")
+        sleep(_STAGE_POLL_SEC)
+
+
+def _finish_staged_release(root: Path, remote: str, owner: str, repo: str, branch: str,
+                           version: str, was_empty: bool) -> None:
+    """After the default branch and tags moved: reset the default branch of a first publish, drop the staging branch.
+
+    An empty repository makes the FIRST pushed branch its default, so the staging branch becomes the
+    default; it is set back to the release branch here, and a failure of that step exits 1.
+    """
+    if was_empty:
+        cprint(f"  {BLUE}First publish: setting the default branch back to {branch}.{NC}")
+        res = subprocess.run([_exe("gh"), "api", "-X", "PATCH", f"repos/{owner}/{repo}",
+                              "-f", f"default_branch={branch}"],
+                             capture_output=True, text=True, check=False, timeout=120)
+        if res.returncode != 0:
+            cprint(f"  {RED}Could not set the default branch to {branch}: {res.stderr.strip()}{NC}")
+            cprint(f"  {RED}Fix by hand: gh api -X PATCH repos/{owner}/{repo} -f default_branch={branch}{NC}")
+            sys.exit(1)
+    gone = subprocess.run([_exe("git"), "push", remote, "--delete", _stage_branch_name(version)],
+                          cwd=str(root), capture_output=True, text=True, check=False, timeout=_GIT_TIMEOUT_S)
+    if gone.returncode != 0:
+        cprint(f"  {YELLOW}Could not delete the staging branch {_stage_branch_name(version)} (harmless).{NC}")
+
+
 def _run_candidate_validator(cwd: Path) -> "int | None":
     """Run the same strict remote validator as gate G3 in `cwd`; its exit code, or None on a timeout."""
     try:
@@ -5682,6 +5907,18 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     if _pinned_refs is None:
         cprint(f"  {RED}Refusing to push: cannot resolve the branch or a release tag to an object id.{NC}")
         sys.exit(1)
+    # Issue 363: when the default branch's rulesets require status checks, stage the release commit on a
+    # branch outside them first and wait until every required context is green on this exact SHA. This
+    # point is reached only after every local gate and the committed-candidate validation above, so nothing
+    # unvalidated is ever staged. The default branch and the tags move only after that wait.
+    _was_empty = _remote_heads_empty(root, publish_remote)
+    _staged = _stage_release_and_wait_for_checks(root, publish_remote, owner, repo, _release_sha, new_ver)
+    if _staged:
+        # CI can take long: confirm again that nothing moved while this process waited.
+        _problem = _release_snapshot_problem(root, _release_sha, [tag, *([dep_tag] if dep_tag else [])])
+        if _problem:
+            cprint(f"  {RED}Refusing to push (boundary: after the staging wait): {_problem}{NC}")
+            sys.exit(1)
     cprint(f"  {BLUE}$ git push --atomic {publish_remote} {' '.join(_pinned_refs)}{NC}")
     # capture_output MUST stay True (the default): the transient classifier
     # reads result.stderr, and with capture_output=False stderr is None, so
@@ -5716,6 +5953,13 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
         print(_push_res.stdout, end="", flush=True)
     if _push_res.stderr:
         print(_push_res.stderr, file=sys.stderr, end="")
+    # Issue 363: GitHub prints this AFTER it accepted a push that broke a rule through an admin bypass.
+    # The release rules forbid any bypass, so a bypass is reported and stops the run (detection only:
+    # the real guard is that the checks were green on the exact commit before this push).
+    if _push_reports_bypass((_push_res.stdout or "") + (_push_res.stderr or "")):
+        cprint(f"  {RED}GitHub reports that this push BYPASSED a repository rule. No bypass is allowed: "
+               f"stopping. Inspect the repository rulesets and the pushed refs before anything else.{NC}")
+        sys.exit(1)
     _pushed = tag if dep_tag is None else f"{tag} + {dep_tag}"
     cprint(f"  {GREEN}Pushed {_pushed} atomically.{NC}")
     # PROVE THE TAG, not the stage (ai-maestro#62 R3). A push stage that ran and
@@ -5733,6 +5977,11 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
             cprint(f"  {YELLOW}Could NOT verify {_verify_tag} on remote (ls-remote found "
                    f"nothing, or the network was unreachable).{NC}")
             cprint(f"  {YELLOW}  Check with: git ls-remote --tags {publish_remote} '*{_verify_tag}'{NC}")
+    if _staged:
+        # Issue 363: the default branch and tags moved only after the required checks were green on
+        # this exact commit. Now set the default branch back (first publish only) and drop the staging branch.
+        _finish_staged_release(root, publish_remote, owner, repo,
+                               _pinned_refs[0].split(":refs/heads/", 1)[1], new_ver, _was_empty)
 
 
 _DEFAULT_BRANCH_NAMES = ("main", "master")  # fallback only, when the remote default is unknown
@@ -7927,7 +8176,7 @@ def gen_ci_yml(p: PluginParams) -> str:
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, 'cpv-release-stage/**']
   pull_request:
     branches: [master, main]
   merge_group:
@@ -7983,9 +8232,11 @@ jobs:
     runs-on: ubuntu-latest
     # Single git-history scan — 10 min is ample (issue #90).
     timeout-minutes: 10
-    # PRs only — push events on main don't need conventional-commit
-    # enforcement (the commits are already merged).
-    if: github.event_name == 'pull_request'
+    # Pull requests and the release staging branch. A push to main does not need the
+    # conventional-commit gate (those commits are already merged), but the staging push
+    # (cpv-release-stage/<version>, issue 363) must report this required context before
+    # the default branch may move: the publisher waits for every required check there.
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/cpv-release-stage/')
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
