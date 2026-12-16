@@ -12,7 +12,7 @@ argument-hint: "<plugin path> [--check]"
 
 ## Overview
 
-A plugin's skills menu (`skills/<prefix>-the-skills-menu/SKILL.md`) tells every main agent which skills the plugin has. This skill adds the same for the plugin's expert agents: one table, between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->`, with a row per agent: Stage, Agent, Use cases, Not for, Model, Effort, and the exact `subagent_type` string to spawn it with.
+A plugin's skills menu (`skills/<prefix>-the-skills-menu/SKILL.md`) tells every main agent which skills the plugin has. This skill adds the same for the plugin's expert agents: a section in the menu that links `references/expert-agents.md`, where one table, between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->`, has a row per agent: Stage, Agent, Use cases, Not for, Model, Effort, and the exact `subagent_type` string to spawn it with.
 
 Model and effort are copied from each agent's own frontmatter by `scripts/cpv_agent_roster.py`, never typed by hand, so the menu cannot promise a model the agent does not pin. Stage, Use cases and Not for are written by the expert agent that runs this skill, `cpv-skills-menu-agent`, from the agent files.
 
@@ -68,5 +68,5 @@ Skill({skill: "claude-plugins-validation:cpv-add-expert-agents-to-skill-menu", a
 ## Resources
 
 - `scripts/cpv_agent_roster.py` — `--check` and `--write`, the deterministic half
-- [the-skills-menu-spec](../cpv-the-skills-menu-create/references/the-skills-menu-spec.md) — section "Expert agent roster"
+- `skills/cpv-the-skills-menu-create/references/the-skills-menu-spec.md` — section "Expert agent roster" (shape, who writes which column, how the pins are chosen)
 - `cpv-the-skills-menu-create` — creates the menu and the roster together

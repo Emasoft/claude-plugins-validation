@@ -83,4 +83,4 @@ Skill({skill: "claude-plugins-validation:cpv-the-skills-menu-create", args: "~/c
 ## Resources
 
 - [the-skills-menu-spec](references/the-skills-menu-spec.md) — full canonical spec
-  > Purpose · Invocation examples · What this skill must do · Target resolution · Plugin detection · Agent discovery · Skill discovery · Generated skill name + path · Generated frontmatter · Generated content · Plugin namespace detection · Agent frontmatter rewrite rule · Agent body instruction rule · Skill independence review · Safety rules · Verification · Final report · Expected result
+  > Purpose · Invocation examples · What this skill must do · Target resolution · Plugin detection · Agent discovery · Skill discovery · Generated skill name + path · Generated frontmatter · Generated content · Plugin namespace detection · Agent frontmatter rewrite rule · Agent body instruction rule · Skill independence review · Safety rules · Verification · Expert agent roster · Final report · Expected result

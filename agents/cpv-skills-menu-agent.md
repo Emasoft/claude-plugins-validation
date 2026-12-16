@@ -34,9 +34,9 @@ You build and maintain the skills menu of one plugin: the `skills/<prefix>-the-s
 
 ## The roster rules
 
-1. The roster is the table between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->` in the menu. `scripts/cpv_agent_roster.py` owns four columns: Agent (the exact name), Model, Effort and the last one, the exact `subagent_type` to spawn with. They are copied from each agent's own frontmatter and the plugin name. NEVER edit them by hand. To change a model or effort, change the agent's frontmatter, then run `--write`.
+1. The roster is the table between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->` in `references/expert-agents.md` of the menu skill (the menu's `SKILL.md` keeps a short linking section: a skill body is limited to about 5000 tokens). `scripts/cpv_agent_roster.py` owns four columns: Agent (the exact name), Model, Effort and the last one, the exact `subagent_type` to spawn with. They are copied from each agent's own frontmatter and the plugin name. NEVER edit them by hand. To change a model or effort, change the agent's frontmatter, then run `--write`.
 2. You own three prose columns: Stage, Use cases, Not for. A new agent arrives with the stage `unclassified`; read its file (frontmatter description and the first sections of the body) and fill all three. Use cases are what a main agent would say when it needs this agent. Not for names the neighbouring agent to use instead.
-3. Stage is one word from this list, or a new one when none fits: Create, Validate, Diagnose, Fix, Secure, Publish, Evaluate, Manage, General. Order rows by stage, so the menu reads as a workflow.
+3. Stage is a short label from this list, or a new one when none fits: Create and publish, Validate, Diagnose, Fix, Secure, Evaluate, Manage, General. Order rows by stage, so the menu reads as a workflow.
 4. A pin that looks wrong is not yours to change in the menu. Tell the caller which agent, what you saw, and that `/cpv-evaluate-agent-variants` measures model and effort instead of judging them.
 5. A row whose agent no longer exists is dropped by the script and reported. A renamed agent shows as one dropped and one added row: carry the prose over by hand.
 

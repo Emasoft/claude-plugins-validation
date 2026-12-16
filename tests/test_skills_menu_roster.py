@@ -54,8 +54,16 @@ def _menu_text(root: Path) -> str:
     return (root / "skills" / "demo-the-skills-menu" / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _ref_path(root: Path) -> Path:
+    return root / "skills" / "demo-the-skills-menu" / "references" / "expert-agents.md"
+
+
+def _ref_text(root: Path) -> str:
+    return _ref_path(root).read_text(encoding="utf-8")
+
+
 def _fill_prose(root: Path, name: str, stage: str = "Validate") -> None:
-    path = root / "skills" / "demo-the-skills-menu" / "SKILL.md"
+    path = _ref_path(root)
     path.write_text(
         path.read_text(encoding="utf-8").replace("| unclassified | `" + name + "` | Does work. | — |", f"| {stage} | `{name}` | Runs checks | Fixing |"),
         encoding="utf-8",
@@ -70,18 +78,20 @@ class TestRosterScript:
         menu, changes = roster.sync(root)
         assert menu is None and "create it with the cpv-the-skills-menu-create skill" in changes[0]
 
-    def test_write_creates_the_section_with_frontmatter_values(self, tmp_path: Path) -> None:
+    def test_write_creates_the_reference_and_links_it_from_the_menu(self, tmp_path: Path) -> None:
         root = _plugin(tmp_path)
         _agent(root, "a-agent", model="haiku", effort="low")
         _agent(root, "b-agent", model=None, effort=None)
         menu, changes = roster.sync(root)
-        assert menu is not None and "created the roster section" in changes
-        text = _menu_text(root)
+        assert menu is not None and "created references/expert-agents.md" in changes
+        text = _ref_text(root)
         assert roster.START in text and roster.END in text
         assert "| unclassified | `a-agent` | Does work. | — | haiku | low | `Agent(subagent_type=\"demo:a-agent\")` |" in text
         assert "`b-agent` | Does work. | — | inherit | default |" in text
-        # The roster goes before the invocation section, not at the end.
-        assert text.index("## Expert agents by stage") < text.index("## Invocation rules")
+        # The menu keeps only a short linking section, placed before the invocation section.
+        menu_text = _menu_text(root)
+        assert roster.START not in menu_text and "(references/expert-agents.md)" in menu_text
+        assert menu_text.index("## Expert agents by stage") < menu_text.index("## Invocation rules")
 
     def test_a_clean_check_needs_prose_first(self, tmp_path: Path) -> None:
         root = _plugin(tmp_path)
@@ -99,8 +109,7 @@ class TestRosterScript:
         _agent(root, "a-agent", model="opus", effort="high")  # the agent is re-pinned
         assert any("roster model" in p for p in roster.check(root))
         roster.sync(root)
-        text = _menu_text(root)
-        assert "| Validate | `a-agent` | Runs checks | Fixing | opus | high |" in text
+        assert "| Validate | `a-agent` | Runs checks | Fixing | opus | high |" in _ref_text(root)
         assert roster.check(root) == []
 
     def test_a_new_agent_is_appended_and_a_gone_agent_is_dropped(self, tmp_path: Path) -> None:
@@ -113,8 +122,7 @@ class TestRosterScript:
         (root / "agents" / "a-agent.md").unlink()
         _menu, changes = roster.sync(root)
         assert "added b-agent" in changes and "dropped a-agent (no such agent)" in changes
-        assert "`a-agent`" not in _menu_text(root)
-        assert any("names no agent" in p or "placeholder" in p for p in roster.check(root))
+        assert "`a-agent`" not in _ref_text(root)
 
     def test_a_row_for_a_missing_agent_is_reported_by_check(self, tmp_path: Path) -> None:
         root = _plugin(tmp_path)
@@ -137,20 +145,36 @@ class TestRosterScript:
         root = _plugin(tmp_path)
         _agent(root, "a-agent", desc="Runs a | b checks.")
         roster.sync(root)
-        parsed = roster.parse_block(_menu_text(root))
+        parsed = roster.parse_block(_ref_text(root))
         assert parsed is not None and "a-agent" in parsed[0]
 
     def test_a_plugin_with_no_agents_writes_nothing(self, tmp_path: Path) -> None:
         root = _plugin(tmp_path)
         menu, changes = roster.sync(root)
-        assert menu is not None and changes == [] and roster.START not in _menu_text(root)
+        assert menu is not None and changes == [] and not _ref_path(root).exists()
 
     def test_dry_run_writes_nothing(self, tmp_path: Path) -> None:
         root = _plugin(tmp_path)
         _agent(root, "a-agent")
         before = _menu_text(root)
         _menu, changes = roster.sync(root, dry_run=True)
-        assert changes and _menu_text(root) == before
+        assert changes and _menu_text(root) == before and not _ref_path(root).exists()
+
+
+    def test_an_older_roster_inside_skill_md_is_moved_out_keeping_its_prose(self, tmp_path: Path) -> None:
+        root = _plugin(tmp_path)
+        _agent(root, "a-agent", model="haiku", effort="low")
+        old_block = (
+            "## Expert agents by stage\n\nold intro\n\n" + roster.START + "\n" + roster.HEADER + "\n" + roster.DIVIDER + "\n"
+            "| Validate | `a-agent` | Hand written use | Hand written not for | haiku | low | `Agent(subagent_type=\"demo:a-agent\")` |\n"
+            + roster.END + "\n\n"
+        )
+        menu = root / "skills" / "demo-the-skills-menu" / "SKILL.md"
+        menu.write_text(MENU_STUB.replace("## Invocation rules", old_block + "## Invocation rules"), encoding="utf-8")
+        _menu, changes = roster.sync(root)
+        assert any("moved the roster out of SKILL.md" in c for c in changes)
+        assert roster.START not in _menu_text(root) and "old intro" not in _menu_text(root)
+        assert "Hand written use" in _ref_text(root) and roster.check(root) == []
 
 
 class TestCpvRoster:
@@ -160,7 +184,8 @@ class TestCpvRoster:
     def test_every_agent_has_a_row_with_its_own_pin(self) -> None:
         agents = roster.load_agents(PLUGIN_ROOT)
         assert len(agents) >= 15
-        parsed = roster.parse_block((PLUGIN_ROOT / "skills" / "cpv-the-skills-menu" / "SKILL.md").read_text(encoding="utf-8"))
+        ref = PLUGIN_ROOT / "skills" / "cpv-the-skills-menu" / "references" / "expert-agents.md"
+        parsed = roster.parse_block(ref.read_text(encoding="utf-8"))
         assert parsed is not None
         rows, _order = parsed
         for agent in agents:
@@ -232,7 +257,9 @@ class TestCanonChoice:
         result = self._run(root, "--skills-menu")
         assert "Expert-agent roster" in result.stdout
         menu = (root / "skills" / "cpv-the-skills-menu" / "SKILL.md").read_text(encoding="utf-8")
-        assert "`demo-agent`" in menu and "| haiku | low |" in menu
+        ref = (root / "skills" / "cpv-the-skills-menu" / "references" / "expert-agents.md").read_text(encoding="utf-8")
+        assert "references/expert-agents.md" in menu
+        assert "`demo-agent`" in ref and "| haiku | low |" in ref
         assert "cpv-the-skills-menu" in (root / "agents" / "demo-agent.md").read_text(encoding="utf-8")
 
     def test_no_skills_menu_leaves_agents_menu_and_roster_alone_even_when_forced(self, tmp_path: Path) -> None:

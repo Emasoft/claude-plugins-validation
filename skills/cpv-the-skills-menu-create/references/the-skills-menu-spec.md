@@ -531,17 +531,17 @@ Owner order 2026-12-16: every main agent must be able to see the expert agents a
 
 ### Shape
 
-A section titled `## Expert agents by stage`, placed before the menu's invocation or output sections, holding an intro paragraph and one table between two HTML comment markers:
+Two parts. The table lives in `<menu skill>/references/expert-agents.md` (a skill body is limited to about 5000 tokens, and 15 agents with their use cases do not fit): H1 `Expert agents by stage`, `## How to spawn an expert`, `## Roster`, and the table between two HTML comment markers. The menu's `SKILL.md` keeps a short section `## Expert agents by stage`, placed before the menu's invocation or output sections, that links the reference and embeds its heading list (the strict validator requires the complete TOC after a link). The script migrates a roster found inside `SKILL.md` (the older layout) into the reference file, keeping every prose cell.
 
 ```markdown
 <!-- cpv-agents-start -->
 | Stage | Agent | Use cases | Not for | Model | Effort | Spawn with (exact `subagent_type`) |
 |---|---|---|---|---|---|---|
-| Validate | `my-validator-agent` | Run the validator and return the verdict | Fixing findings | haiku | low | `Agent(subagent_type="my-plugin:my-validator-agent")` |
+| Validate | `my-validator-agent` | Run the validator and return the verdict | Fixing findings | haiku | low | `Agent(subagent_type="<plugin>:my-validator-agent")` |
 <!-- cpv-agents-end -->
 ```
 
-One row per file in `<plugin-root>/agents/`, in stage order (Create, Validate, Diagnose, Fix, Secure, Publish, Evaluate, Manage, General), so the table reads as a workflow.
+One row per file in `<plugin-root>/agents/`, in stage order (Create and publish, Validate, Diagnose, Fix, Secure, Evaluate, Manage, General: a short label, new ones allowed), so the table reads as a workflow.
 
 ### Who writes which column
 

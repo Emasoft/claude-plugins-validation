@@ -7,9 +7,11 @@ one is for, its exact ``subagent_type`` and the model and effort to run it with.
 The model and effort columns are NOT prose: they are copied from the agent's own
 frontmatter, so the menu can never promise a model the agent does not pin.
 
-The roster is one table between two HTML comment markers inside the menu's
-``SKILL.md``. This script owns the deterministic columns (agent, model, effort,
-spawn). The prose columns (stage, use cases, not for) belong to the expert agent
+The roster is one table between two HTML comment markers in ``references/expert-agents.md`` of the
+menu skill (a SKILL.md body is limited to about 5000 tokens, so the menu's ``SKILL.md`` keeps only a
+short section that links to it). This script owns the deterministic columns (agent, model, effort,
+spawn) and migrates an older roster that sat inside ``SKILL.md``. The prose columns (stage, use cases,
+not for) belong to the expert agent
 ``cpv-skills-menu-agent``: this script only preserves them, and gives a new agent
 the stage ``unclassified`` so it can never pass for finished.
 
@@ -29,6 +31,10 @@ from pathlib import Path
 
 START = "<!-- cpv-agents-start -->"
 END = "<!-- cpv-agents-end -->"
+# The roster table lives in a reference file of the menu skill (a skill body is limited to about 5000
+# tokens); the menu's SKILL.md keeps a short section that links to it and embeds its heading list.
+REF_NAME = "expert-agents.md"
+REF_TOC = "Expert agents by stage · How to spawn an expert · Roster"
 SECTION_TITLE = "## Expert agents by stage"
 UNCLASSIFIED = "unclassified"
 NOT_FOR_DEFAULT = "—"
@@ -157,17 +163,67 @@ def render_table(plugin: str, agents: list[AgentInfo], prose: dict[str, Row], or
     return "\n".join(lines)
 
 
+def _ref_path(menu: Path) -> Path:
+    return menu.parent / "references" / REF_NAME
+
+
+def _roster_home(menu: Path) -> Path | None:
+    """The file that holds the roster block: the reference file next to the menu, else the menu itself
+    (the older layout, which `sync` migrates)."""
+    for candidate in (_ref_path(menu), menu):
+        if candidate.is_file() and START in candidate.read_text(encoding="utf-8"):
+            return candidate
+    return None
+
+
+def _reference_text(table: str) -> str:
+    return (
+        "# Expert agents by stage\n\n## How to spawn an expert\n\n" + INTRO + "\n\n## Roster\n\n"
+        + START + "\n" + table + "\n" + END + "\n"
+    )
+
+
+def _menu_stub() -> str:
+    return (
+        f"{SECTION_TITLE}\n\n"
+        "Every expert agent of this plugin, by stage, with its use cases, what it is not for, the exact "
+        "`subagent_type` to spawn it with and the model and effort pinned in its own frontmatter, is in the "
+        "linked roster. Read it before you dispatch any agent.\n\n"
+        f"- [expert-agents](references/{REF_NAME}) — the roster table and how to spawn an expert.\n"
+        f"  > {REF_TOC}\n"
+    )
+
+
+def _with_stub(menu_text: str) -> str:
+    """The menu text with the roster section replaced by the short stub (or the stub added)."""
+    stub = _menu_stub()
+    title = re.search(rf"^{re.escape(SECTION_TITLE)}[^\n]*\n", menu_text, re.MULTILINE)
+    old = title or _OLD_AGENTS_SECTION.search(menu_text)
+    if old:  # replace the whole section: the stub supersedes it (also the old plain "## Agents" table)
+        nxt = re.compile(r"^## ", re.MULTILINE).search(menu_text, old.end())
+        return menu_text[: old.start()] + stub + "\n" + (menu_text[nxt.start() :] if nxt else "")
+    anchor = _ANCHOR_HEADINGS.search(menu_text)
+    if anchor:
+        return menu_text[: anchor.start()] + stub + "\n" + menu_text[anchor.start() :]
+    return menu_text.rstrip("\n") + "\n\n" + stub
+
+
 def check(root: Path) -> list[str]:
     """Every way the roster differs from the agents' frontmatter. Empty list means in step."""
     menu = find_menu(root)
     if menu is None:
         return ["no skills menu found (skills/*the-skills-menu/SKILL.md)"]
-    parsed = parse_block(menu.read_text(encoding="utf-8"))
-    if parsed is None:
+    home = _roster_home(menu)
+    if home is None:
         return [f"{menu.relative_to(root)}: no roster block between {START} and {END}"]
+    parsed = parse_block(home.read_text(encoding="utf-8"))
+    if parsed is None:
+        return [f"{home.relative_to(root)}: no roster block between {START} and {END}"]
     rows, _order = parsed
     plugin = plugin_name(root)
     problems: list[str] = []
+    if home != menu and f"references/{REF_NAME}" not in menu.read_text(encoding="utf-8"):
+        problems.append(f"{menu.relative_to(root)} does not link references/{REF_NAME}")
     seen: set[str] = set()
     for agent in load_agents(root):
         seen.add(agent.name)
@@ -187,51 +243,54 @@ def check(root: Path) -> list[str]:
     return problems
 
 
-def _section(plugin: str, table: str) -> str:
-    return f"{SECTION_TITLE}\n\n{INTRO}\n\n{START}\n{table}\n{END}\n"
-
-
 def sync(root: Path, dry_run: bool = False) -> tuple[Path | None, list[str]]:
     """Create or update the roster. Returns (menu path or None, human-readable changes).
 
-    Never deletes a prose cell: an existing row keeps its stage, use cases and not-for.
-    A row whose agent no longer exists is dropped and reported, so a rename cannot leave a
-    dead name in the menu.
+    The table lives in ``references/expert-agents.md`` next to the menu; the menu's SKILL.md holds a
+    short linking section. A roster found inside SKILL.md (the older layout) is moved out. Never
+    deletes a prose cell: an existing row keeps its stage, use cases and not-for. A row whose agent
+    no longer exists is dropped and reported, so a rename cannot leave a dead name in the menu.
     """
     menu = find_menu(root)
     if menu is None:
         return None, ["no skills menu: create it with the cpv-the-skills-menu-create skill first"]
-    text = menu.read_text(encoding="utf-8")
     agents = load_agents(root)
     if not agents:
         return menu, []
     plugin = plugin_name(root)
-    parsed = parse_block(text)
+    home = _roster_home(menu)
+    old_text = home.read_text(encoding="utf-8") if home else ""
+    parsed = parse_block(old_text) if home else None
     prose = {n: r for n, (r, _c) in parsed[0].items()} if parsed else {}
     order = parsed[1] if parsed else []
     table = render_table(plugin, agents, prose, order)
     changes = [f"added {a.name}" for a in agents if a.name not in prose]
     changes += [f"dropped {n} (no such agent)" for n in prose if n not in {a.name for a in agents}]
-    if parsed:
-        start, end = text.find(START), text.find(END)
-        new_text = text[: start + len(START)] + "\n" + table + "\n" + text[end:]
+    ref = _ref_path(menu)
+    menu_text = menu.read_text(encoding="utf-8")
+    new_menu = menu_text
+    if home == ref:
+        start, end = old_text.find(START), old_text.find(END)
+        new_ref = old_text[: start + len(START)] + "\n" + table + "\n" + old_text[end:]
+        if f"references/{REF_NAME}" not in menu_text:
+            new_menu = _with_stub(menu_text)
+            changes.insert(0, "linked the roster reference from the menu")
     else:
-        section = _section(plugin, table)
-        old = _OLD_AGENTS_SECTION.search(text)
-        anchor = _ANCHOR_HEADINGS.search(text)
-        if old:  # replace the old plain "## Agents" table: the roster supersedes it
-            nxt = re.compile(r"^## ", re.MULTILINE).search(text, old.end())
-            new_text = text[: old.start()] + section + "\n" + (text[nxt.start() :] if nxt else "")
-        elif anchor:
-            new_text = text[: anchor.start()] + section + "\n" + text[anchor.start() :]
-        else:
-            new_text = text.rstrip("\n") + "\n\n" + section
-        changes.insert(0, "created the roster section")
-    if new_text != text:
+        new_ref = _reference_text(table)
+        new_menu = _with_stub(menu_text)
+        changes.insert(
+            0,
+            f"created references/{REF_NAME}" if home is None else f"moved the roster out of SKILL.md into references/{REF_NAME}",
+        )
+    ref_text = ref.read_text(encoding="utf-8") if ref.is_file() else ""
+    if new_ref != ref_text or new_menu != menu_text:
         if not changes:
             changes.append("refreshed model, effort or spawn cells")
         if not dry_run:
-            menu.write_text(new_text, encoding="utf-8")
+            ref.parent.mkdir(parents=True, exist_ok=True)
+            ref.write_text(new_ref, encoding="utf-8")
+            if new_menu != menu_text:
+                menu.write_text(new_menu, encoding="utf-8")
     return menu, changes
 
 
