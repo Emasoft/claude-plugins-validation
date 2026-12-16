@@ -4672,6 +4672,20 @@ def js_regex_redos_matches(line: str) -> list[str]:
     ]
 
 
+_SUDO_WORD_RE: Final[re.Pattern[str]] = re.compile(r"\bsudo\b", re.IGNORECASE)
+_SUDO_PROSE_NEXT_RE: Final[re.Pattern[str]] = re.compile(
+    r"\s+(?:or|and|to|is|are|too|the|a|an|as|in|on|for|with|when|if|then|via|by|from|does|do|not)\b", re.IGNORECASE
+)
+_EXEC_WORD_LIST_RE: Final[re.Pattern[str]] = re.compile(r"(?:fork|spawn|exec|child_process)\b")
+
+
+def _sudo_only_prose(line: str) -> bool:
+    """True iff every ``sudo`` on ``line`` is followed by an English function word (issue #347): the word
+    names a command in a sentence, it is not the command being run."""
+    hits = list(_SUDO_WORD_RE.finditer(line))
+    return bool(hits) and all(_SUDO_PROSE_NEXT_RE.match(line, h.end()) for h in hits)
+
+
 _CRONTAB_COMPARE_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?:[!=]==?\s*|\bcase\s+)(["\x27])crontab\1|(["\x27])crontab\2\s*[!=]==?""", re.IGNORECASE
 )
@@ -5511,6 +5525,14 @@ def classify(
     if rule_id == "TOOL_SHADOW" and _is_js_comment_line(line):
         return "safe_literal"
     if rule_id == "INDIRECT_PROMPT_INJECT" and _is_js_comment_line(line) and _is_unicode_charset_vocab(line):
+        return "safe_literal"
+    # issues #347 and #349 — a code comment cannot run anything. Two shapes are cleared on a comment line
+    # only: the word sudo followed by an English function word (prose, not a command), and the
+    # fork/spawn/exec keyword-density pattern (a list of command names). An instruction addressed to an
+    # agent (generate a huge file, exhaust the quota) is a different RESOURCE_ABUSE pattern and still fires.
+    if rule_id == "PRIVILEGE_ESC" and _is_js_comment_line(line) and _sudo_only_prose(line):
+        return "safe_literal"
+    if rule_id == "RESOURCE_ABUSE" and _is_js_comment_line(line) and _EXEC_WORD_LIST_RE.match(match):
         return "safe_literal"
 
     # r07 jarrodwatts FP iter1 (2026-05-28) — TOOL_SHADOW pattern fires
