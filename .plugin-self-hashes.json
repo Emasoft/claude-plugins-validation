@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-16T11:01:45+00:00",
+  "computed_at": "2026-12-16T12:00:03+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:f3bfbca588e5cebb09321db82a0cf1f7fdd8aebee30821492c5b757e84d48f27",
@@ -317,7 +317,7 @@
     "scripts/cpv_fp_classifier.py": "sha256:bad93307ade166ffe1015afb3b28be6111f4450523a06eac43e90100c9f562be",
     "scripts/cpv_fp_classifier_rules.py": "sha256:9e4a57b6bb5b032425d078c94980c4ebfc2b4fb03cc586db28304cc21008b38b",
     "scripts/cpv_hash_manifest_v2.py": "sha256:8060849be89f5b894fbc00705b91fcecfec5fc58293f9f152dad5583765ddfca",
-    "scripts/cpv_inplugin_write_guard.py": "sha256:c6bb9dbf8624fbc140136bf368bbcae4a7997c61632832d21f9edecc7551e9ff",
+    "scripts/cpv_inplugin_write_guard.py": "sha256:e997b08cb98145065f4a85230a341f2e4ffc7d5a9c6754292864f64c44171498",
     "scripts/cpv_install_scanners.py": "sha256:70864bc4ced0267b995c7ebeac4fc0da827efb2abb1304f285aa97c49e234f62",
     "scripts/cpv_integrity.py": "sha256:1929d9e4f3cb1c9ce032689d8dbafb32e9f2ec7817ee3622c73451cc500d3bdc",
     "scripts/cpv_lint_configs/cpv-eslint.config.mjs": "sha256:2465513ca79e010939adbec8221ecb70724a94865b38f1ee0d1efd97155e6b65",
@@ -2031,7 +2031,7 @@
     "tests/test_issue_317_detector_data_fps.py": "sha256:079d350520a9e08ac1e1bdfdfd22d9d20702ad7cee6c63cc100ff523c859dbb9",
     "tests/test_issue_317_dot_test_py.py": "sha256:312fa1842d5b9eb3339f5b0c4eadd648b71e380a979edfd142a0b1288c4970a0",
     "tests/test_issue_317_oxlint_per_finding.py": "sha256:23d1649fcd2d6bdf780fbfca450525e61f286619a1e85e07cbe21fd419643633",
-    "tests/test_issue_317_rc164_prose_heredoc_example.py": "sha256:24c9777cd917a8bc400ee236c264551146f264f23defc4ec73cb5e52b8bad575",
+    "tests/test_issue_317_rc164_prose_heredoc_example.py": "sha256:e624ce319be3ad05b51196315a1c8f4acea777be10a3601014dfea0a2c2c8871",
     "tests/test_issue_317_regex_span_comments_strings.py": "sha256:cd2c1f1be0bd8a3aa48959d744fc06ce0eab4cd307cf4ba40243860e021557a4",
     "tests/test_issue_318_canon_matchers.py": "sha256:7fb2c7d7cb98f8f9c49154fde9f9a0d8216c6196e8941415ffe6114b77e9a7ec",
     "tests/test_issue_318_canon_repo_name.py": "sha256:ec20412836372662d90fa5de24c1e2e375bde4ffc281c1a654f62f21a37ca033",

@@ -27,8 +27,20 @@ def test_a_sentence_that_names_the_heredoc_as_an_example_is_not_a_write(tmp_path
     assert _findings(tmp_path, _EXAMPLE, "design/tasks/card.md") == []
 
 
-def test_the_same_sentence_in_a_skill_file_is_also_a_mention(tmp_path: Path) -> None:
-    assert _findings(tmp_path, _EXAMPLE, "skills/x/SKILL.md") == []
+def test_the_same_sentence_in_a_skill_file_keeps_firing(tmp_path: Path) -> None:
+    # A skill is loaded as instructions: the parenthetical cannot be told from an instruction there.
+    assert _findings(tmp_path, _EXAMPLE, "skills/x/SKILL.md") != []
+
+
+def test_a_parenthetical_imperative_in_every_instruction_surface_keeps_firing(tmp_path: Path) -> None:
+    text = "Create the helper (cat > run.sh <<'EOF'), then paste the body of the script.\n"
+    for rel in ("skills/x/SKILL.md", "skills/x/references/a.md", "agents/a.md", "commands/c.md", "rules/r.md", "CLAUDE.md", "docs/SKILL.md"):
+        assert _findings(tmp_path, text, rel) != [], rel
+
+
+def test_a_parenthetical_in_a_design_card_is_still_a_mention(tmp_path: Path) -> None:
+    text = "Create the helper (cat > run.sh <<'EOF'), then paste the body of the script.\n"
+    assert _findings(tmp_path, text, "design/tasks/card.md") == []
 
 
 def test_a_prose_line_that_ends_with_the_opener_keeps_firing(tmp_path: Path) -> None:

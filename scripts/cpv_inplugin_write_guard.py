@@ -108,7 +108,7 @@ import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from cpv_surface_class import is_documentation_only_path
+from cpv_surface_class import INSTRUCTION_LOADABLE_BASENAMES, is_documentation_only_path
 from cpv_validation_common import _git_run
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only (runtime import cycle)
@@ -468,6 +468,21 @@ def _prose_sentence_follows_heredoc_after(line: str, start: int) -> bool:
     """True iff the first heredoc opener at or after ``start`` is followed by sentence punctuation."""
     mo = _HEREDOC_OPEN_RE.search(line, start)
     return mo is not None and _prose_sentence_follows_heredoc(line, mo.start())
+
+
+# Issue 317, second limit: the sentence clearing above is only sound for a file no agent loads as
+# instructions (a design card, a plain note). In a skill, agent, command or rule file "Create the
+# helper (cat > run.sh <<'EOF'), then paste the body" is a parenthetical INSTRUCTION to write the
+# file, and the closing parenthesis cannot tell it from an example, so there the line keeps firing.
+_AGENT_INSTRUCTION_DIRS: Final[frozenset[str]] = frozenset({"skills", "agents", "commands", "rules"})
+
+
+def _agent_loads_path_as_instructions(rel_path: str) -> bool:
+    """True iff Claude Code may load ``rel_path`` as instructions: a SKILL.md, CLAUDE.md or AGENTS.md
+    anywhere, or any file under a ``skills``, ``agents``, ``commands`` or ``rules`` folder."""
+    norm = rel_path.replace("\\", "/").lower().lstrip("./")
+    parts = norm.split("/")
+    return parts[-1] in INSTRUCTION_LOADABLE_BASENAMES or any(p in _AGENT_INSTRUCTION_DIRS for p in parts[:-1])
 
 
 # A line that is one quoted string and nothing else: an element of a table of example values (issue 338).
@@ -1982,6 +1997,7 @@ def _regex_path_findings(
     lines = content.split("\n")
     self_path = rel_path if _is_shell_script(rel_path, lines) else None
     doc_only = is_documentation_only_path(rel_path)
+    instruction_file = _agent_loads_path_as_instructions(rel_path)  # issue 317: no sentence clearing there
     contexts = _line_contexts(lines, rel_path, self_path is not None)
     # Issue #317: whole-line `//` comments of a JS / TS source (lexer-gated).
     # Tranche 2: `skip_js_comments=False` is the internal second pass that
@@ -2067,7 +2083,7 @@ def _regex_path_findings(
             # punctuation. A shell line cannot continue a heredoc opener with "," or ".", so
             # that text is a mention and writes nothing. A bare opener line, an opener followed
             # by a shell operator, and every heredoc inside a fence keep firing.
-            if ctx.prose and _prose_sentence_follows_heredoc(line, mo.end() - 2):
+            if ctx.prose and not instruction_file and _prose_sentence_follows_heredoc(line, mo.end() - 2):
                 break
             body = _heredoc_body_after(lines, idx)
             is_script = _is_script_destination(dst) or (body is not None and _body_starts_with_shebang(body))
@@ -2198,7 +2214,7 @@ def _regex_path_findings(
             # Issue #281: a prose breadcrumb separator is not a redirect (proof at _prose_gt_is_separator).
             if ctx.prose and pat is _SHELL_WRITE_PATTERNS[0] and _prose_gt_is_separator(line, mo.start(), mo.end(1)):
                 continue
-            if ctx.prose and _prose_sentence_follows_heredoc_after(line, mo.end(1)):
+            if ctx.prose and not instruction_file and _prose_sentence_follows_heredoc_after(line, mo.end(1)):
                 continue  # issue 317: the sentence names `cat > f <<'EOF'` as an example
             dst = _dest_token(line, mo)
             written.add(_bare(dst))
