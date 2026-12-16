@@ -10,6 +10,8 @@ description: |
   Pre-completion verification matrix and runs a real publish.py + gh run
   watch (total time 10-15 minutes).
 maxTurns: 200
+model: sonnet
+effort: high
 skills:
   - cpv-the-skills-menu
 ---
@@ -137,6 +139,8 @@ When the user asks "fix/upgrade the pipeline" / "match the latest CPV pipeline",
 **Mandatory for every cpv-canonical-pipeline migration run.** The four ordered steps (87-check matrix → smoke-test publish → real publish + `gh run watch` → conditional marketplace gate) + the post-failure decision table: [`references/plugin-fixer-runbook.md` §1](../references/plugin-fixer-runbook.md#1-pre-completion-verification-required-migration-runs). The 87-check matrix itself is [`references/canonical-pipeline-migration-checklist.md`](../references/canonical-pipeline-migration-checklist.md) — read it in full before first running step 7c.
 
 **Do NOT silently `--force-templates` when checks fail** (never auto-pick): surface the per-`CHECK-NN` failures and ask via AskUserQuestion. Re-running `--force-templates` **overwrites** hand-tuned customisations to canonical files (publish.py, ci.yml, pre-push, cliff.toml) — they are **lost** — so show a `git diff` preview first. Show the run_all_checks Unicode-bordered table as the source of truth. SUCCESS = step 7 clean AND run_all_checks exit 0 AND `gh run watch` success.
+
+**Ask which canon, then pass the flag (owner order 2026-12-16).** Before any `standardize_plugin.py` canon run, ask the user via AskUserQuestion: publishing only, or publishing plus the skills menu. Publishing only means `--no-skills-menu` (no agent, menu or roster is touched, also under `--force-templates`). Publishing plus the skills menu means `--skills-menu` (add `--force-templates` for an upgrade): it ALWAYS creates or updates BOTH the menu and its expert-agent roster in one pass, never one without the other. After it, finish the roster prose with `/cpv-add-expert-agents-to-skill-menu <plugin>` (expert agent `cpv-skills-menu-agent`) and require `cpv_agent_roster.py --plugin <plugin> --check` to exit 0 before you report done. Never run the canon with the choice undecided.
 
 ## Rules
 

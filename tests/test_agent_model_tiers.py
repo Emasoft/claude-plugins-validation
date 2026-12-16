@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Tests for agent model policy.
+"""Tests for the agent model and effort pins.
 
-**v2.102.0 policy reversal — NO model pinning.** Earlier revisions used a
-per-agent model tier (TRDD-82e836dc: haiku for script-launchers, sonnet for
-info-retrieval, opus for analysis). That tiering was REMOVED: a `model:`
-frontmatter field forces an in-line model switch that fragments the prompt
-cache (each model keeps a separate cache — CPV's own CA-04 cache rule flags
-exactly this). Every CPV agent now OMITS `model:` and inherits the session
-model, keeping the cache warm. `model: inherit` is the only acceptable
-explicit value (it documents intent without forcing a switch).
+**Owner order 2026-12-16 reverses the v2.102.0 no-pinning policy.** Earlier revisions used a
+per-agent model tier (TRDD-82e836dc), v2.102.0 removed it because a `model:` frontmatter
+forces an in-line switch that fragments the prompt cache (CA-04). That premise holds for a
+command or a skill, which run inline in the session. It does not hold for an agent: a
+non-fork subagent runs in its own conversation with its own prompt cache (Claude Code docs,
+sub-agents and prompt-caching). CA-04 now exempts agents, and every CPV agent pins the
+minimum model and effort judged enough for its job. The skills-menu roster copies those pins
+(`scripts/cpv_agent_roster.py`), so a main agent spawns each expert with the right pair.
 
 The architectural invariants from the menu-unification line of TRDDs are
 still enforced here because they are independent of the model field:
@@ -62,35 +62,64 @@ def _load_frontmatter(path: Path) -> dict:
     return data
 
 
-def _pins_concrete_model(fm: dict) -> bool:
-    """True iff the frontmatter pins a CONCRETE model (not absent, not `inherit`)."""
-    if "model" not in fm:
-        return False
-    return str(fm["model"]).strip().lower() != "inherit"
+_ALLOWED_MODELS = {"haiku", "sonnet", "opus", "fable"}
+_ALLOWED_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+
+# Minimum viable model and effort per agent, judged from what each agent does, not measured live
+# (`/cpv-evaluate-agent-variants` measures). A new agent file needs a row here AND a pin in its
+# frontmatter, so the skills-menu roster always has an answer for it.
+_EXPECTED_PIN: dict[str, tuple[str, str]] = {
+    "cpv-agent": ("sonnet", "medium"),
+    "cpv-cache-optimizer-agent": ("sonnet", "high"),
+    "cpv-doctor-agent": ("sonnet", "medium"),
+    "cpv-marketplace-fixer-agent": ("sonnet", "high"),
+    "cpv-plugin-creator-agent": ("sonnet", "medium"),
+    "cpv-plugin-devitalizer-agent": ("sonnet", "high"),
+    "cpv-plugin-diagnoser-agent": ("sonnet", "medium"),
+    "cpv-plugin-fixer-agent": ("sonnet", "high"),
+    "cpv-plugin-leaks-preventer-agent": ("sonnet", "high"),
+    "cpv-plugin-manager-agent": ("sonnet", "medium"),
+    "cpv-plugin-validator-agent": ("haiku", "low"),
+    "cpv-semantic-validator-agent": ("opus", "high"),
+    "cpv-skill-validation-agent": ("haiku", "low"),
+    "cpv-skills-menu-agent": ("sonnet", "medium"),
+    "cpv-spark-agent": ("haiku", "medium"),
+}
+
+
+def _pin(fm: dict) -> tuple[str, str]:
+    """The (model, effort) a frontmatter pins; the string 'None' for a missing key."""
+    return str(fm.get("model")), str(fm.get("effort"))
 
 
 # ---------------------------------------------------------------------------
-# v2.102.0 no-pinning policy (always active)
+# Agent model and effort pins (owner order 2026-12-16; replaces the v2.102.0 no-pinning policy)
 # ---------------------------------------------------------------------------
 
 
-def test_no_agent_pins_a_model() -> None:
-    """No CPV agent may pin a concrete `model:` — every agent inherits the session model.
-
-    A `model:` frontmatter forces an in-line model switch that fragments the
-    prompt cache (CA-04). The historical haiku/sonnet/opus tiering was removed
-    in v2.102.0 in favour of cache-warm inheritance. Absence of the field — or
-    an explicit `model: inherit` — is the only acceptable state.
-    """
+def test_every_agent_pins_model_and_effort() -> None:
+    """Every CPV agent pins a concrete model and an effort, both from the allowed sets."""
     offenders = []
     for agent_md in sorted(AGENTS_DIR.glob("*.md")):
-        fm = _load_frontmatter(agent_md)
-        if _pins_concrete_model(fm):
-            offenders.append(f"{agent_md.name}: model={fm['model']!r}")
-    assert not offenders, (
-        "These agents still pin a concrete `model:` (forbidden since v2.102.0 — it "
-        "fragments the prompt cache per CA-04; omit the field or use `model: inherit`):\n  " + "\n  ".join(offenders)
+        model, effort = _pin(_load_frontmatter(agent_md))
+        if model not in _ALLOWED_MODELS or effort not in _ALLOWED_EFFORTS:
+            offenders.append(f"{agent_md.name}: model={model} effort={effort}")
+    assert not offenders, "These agents lack a valid model/effort pin:\n  " + "\n  ".join(offenders)
+
+
+def test_pin_table_covers_exactly_the_agent_files() -> None:
+    """The assignment table names every agent file and no other, so a new agent cannot skip it."""
+    on_disk = {p.stem for p in AGENTS_DIR.glob("*.md")}
+    assert on_disk == set(_EXPECTED_PIN), (
+        f"agents without a table row: {sorted(on_disk - set(_EXPECTED_PIN))}; "
+        f"rows without an agent file: {sorted(set(_EXPECTED_PIN) - on_disk)}"
     )
+
+
+@pytest.mark.parametrize("name,expected", sorted(_EXPECTED_PIN.items()))
+def test_agent_pin_matches_the_assignment_table(name: str, expected: tuple[str, str]) -> None:
+    """The pin of each agent equals the table: changing a pin is a deliberate edit of both."""
+    assert _pin(_load_frontmatter(AGENTS_DIR / f"{name}.md")) == expected
 
 
 def test_every_agent_file_parses_and_keeps_name_description() -> None:
@@ -145,19 +174,16 @@ def test_menu_subagent_is_deleted(menu_filename: str) -> None:
 
 
 @pytest.mark.parametrize("work,cmd,_work_name", _MAIN_SESSION_MENUS)
-def test_work_agent_has_no_model_field(work: str, cmd: str, _work_name: str) -> None:
-    """Each work-agent inherits the session model (no concrete `model:` pin) — v2.102.0.
+def test_work_agent_pin_matches_the_assignment(work: str, cmd: str, _work_name: str) -> None:
+    """Each work agent pins the model and effort the assignment table gives it (owner order 2026-12-16).
 
-    These agents used to declare `model: opus` (TRDD-82e836dc). The pin was
-    removed in v2.102.0 because it fragments the prompt cache (CA-04); they now
-    inherit whatever model the session runs on.
+    These agents declared `model: opus` under TRDD-82e836dc, then pinned nothing from
+    v2.102.0 on. They now pin the minimum judged enough for their job, so the skills-menu
+    roster can tell a main agent what to spawn them with.
     """
     fm = _load_frontmatter(AGENTS_DIR / work)
-    assert not _pins_concrete_model(fm), (
-        f"{work} must NOT pin a concrete model (v2.102.0 cache-warm policy — it was "
-        f"`model: opus` under TRDD-82e836dc). Counterpart of the {cmd} orchestrator. "
-        f"Current model: {fm.get('model')!r}."
-    )
+    expected = _EXPECTED_PIN[work.removesuffix(".md")]
+    assert _pin(fm) == expected, f"{work} (dispatched by {cmd}) must pin {expected}, found {_pin(fm)}"
 
 
 @pytest.mark.parametrize("work", ["cpv-plugin-fixer-agent.md", "cpv-marketplace-fixer-agent.md", "cpv-cache-optimizer-agent.md"])

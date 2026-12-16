@@ -32,8 +32,9 @@ def _make_plugin(tmp_path: Path, *, with_model_agent: bool = True) -> Path:
         json.dumps({"name": "demo", "version": "0.0.1", "description": "x"})
     )
     if with_model_agent:
-        (plugin / "agents").mkdir()
-        (plugin / "agents" / "a.md").write_text("---\nname: a\ndescription: x\nmodel: opus\n---\n\nbody\n")
+        # A skill, not an agent: CA-04 applies to commands and skills (an agent has its own cache).
+        (plugin / "skills" / "a").mkdir(parents=True)
+        (plugin / "skills" / "a" / "SKILL.md").write_text("---\nname: a\ndescription: x\nmodel: opus\n---\n\nbody\n")
     return plugin
 
 

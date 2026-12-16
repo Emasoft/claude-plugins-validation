@@ -4,8 +4,10 @@ description: |
   Lightweight validation agent that runs scripts and returns compact summaries.
   Does NOT fix issues or perform semantic analysis — use cpv-plugin-fixer-agent and cpv-semantic-validator-agent for those.
   A thin script-launcher (per TRDD-82e836dc): the entire workflow is
-  Bash + Read + 1-2 lines of summary, no analysis. Inherits the session model.
+  Bash + Read + 1-2 lines of summary, no analysis. Pinned to haiku at low effort in this file's frontmatter.
 maxTurns: 50
+model: haiku
+effort: low
 skills:
   - cpv-the-skills-menu
 ---

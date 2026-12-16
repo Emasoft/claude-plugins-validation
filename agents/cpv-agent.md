@@ -12,6 +12,8 @@ description: |
   map and chains steps (validate → fix) as needed. For one bounded edit use
   cpv-spark-agent instead; for an interactive numbered menu a human uses
   /cpv-main-menu.
+model: sonnet
+effort: medium
 skills:
   - cpv-the-skills-menu
 ---

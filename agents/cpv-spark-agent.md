@@ -14,10 +14,12 @@ description: |
   out of the box with the SERENA MCP / TLDR tool surface its workflow
   requires.
 
-  No `model:` pin (per CPV's CA-04 cache-warmth invariant — every CPV
-  agent inherits the session model; the dispatch site decides the
-  override with `model: opus` at Agent({...}) call time when bursts of
-  Opus power are needed).
+  Pinned to haiku at medium effort in this file's frontmatter: the minimum
+  that does a bounded one-file change without errors. The dispatch site may
+  escalate with a `model` override at Agent({...}) call time when a task
+  proves harder than that.
+model: haiku
+effort: medium
 skills:
   - cpv-the-skills-menu
 ---

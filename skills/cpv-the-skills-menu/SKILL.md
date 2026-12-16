@@ -15,7 +15,10 @@ rendered menu, just a plain readable document offering **every CPV skill, agent
 and script à la carte**. Read it, pick what the task needs, invoke it.
 
 It is also the runtime catalog CPV's own agents load skills from on
-demand (TRDD-478d9687), for one plugin or a whole fleet.
+demand (TRDD-478d9687), for one plugin or a whole fleet. It lists the plugin's
+**expert agents by stage** (creation, validation, diagnosis, fixing, security,
+publishing, evaluation) with their use cases, exact spawn names, and the model
+and effort each one is pinned to: see [Expert agents by stage](#expert-agents-by-stage).
 
 ## Instructions
 
@@ -26,8 +29,9 @@ How to route a free-form request, autonomously:
    broad ("check my plugin"), default to **validate** first, then offer
    to fix.
 2. **Execute** the mapped action — load the skill with `Skill()`, run
-   the `uvx` script, or dispatch the specialist agent. **Chain** when the
-   table says so (e.g. validate → fix).
+   the `uvx` script, or dispatch the specialist agent. To dispatch an agent, take its exact
+   `subagent_type`, model and effort from [Expert agents by stage](#expert-agents-by-stage).
+   **Chain** when the table says so (e.g. validate → fix).
 3. **Never hand-edit to fix findings.** CPV ships fixer agents
    (`cpv-plugin-fixer-agent`, `cpv-marketplace-fixer-agent`, `cpv-cache-optimizer-agent`) that
    know the per-rule remediation recipes; hand-rolling one drifts from the rules.
@@ -68,6 +72,8 @@ Every "Claude Code" cell runs in a session with CPV installed. Every
 | 19 | **Hand the whole free-form request to one autonomous worker** (isolated context; keeps yours clean, returns a report path) | `Agent(subagent_type: "cpv-agent", prompt: "<request, verbatim>")` | — |
 | 20 | **Fix a compiled-component plugin that tracks regenerable content or lacks its tracked source** — untrack deps/caches/intermediates, commit the compile source under `src/` and the built binaries in `bin/` (the `RC-TRACKED-REGENERABLE` / `RC-BIN-WITHOUT-SRC` remediation) | Dispatch `cpv-plugin-fixer-agent`; recipe: `cpv-fix-validation/references/ship-binary-only-fixes.md` (for a source extracted under the retired canon, `Skill(claude-plugins-validation:cpv-strip-dev-submodules)` `--restore`) | — (needs write access) |
 | 21 | **ONE agent + the skills it REACHES** — validate, security-scan, convert, or cost-compare variants | `agent --closure` · `agent-security` · `convert_agent.py --to <mode>` · `agent-eval` | same |
+| 22 | **Add or refresh the expert-agent roster in a plugin's skills menu** (new, renamed, re-pinned or missing agents) | `/cpv-add-expert-agents-to-skill-menu <plugin path>` — forks `cpv-skills-menu-agent`; with `--check` it only reports. Calls row 23 first when the plugin has no menu | `… <path> --check` |
+| 23 | **Create or migrate a plugin's skills menu** (agents load skills dynamically; the expert-agent roster is added by default) | `/cpv-the-skills-menu-create <plugin path>` — forks `cpv-skills-menu-agent` | — |
 
 ## Scripts à la carte (no install, no tokens)
 
@@ -99,33 +105,17 @@ per-skill inputs and return contracts are in
 | 2 | Fix / migrate | `cpv-fix-validation`, `cpv-fix-marketplace-validation`, `cpv-migrate-marketplace-architecture`, `cpv-canonical-pipeline`, `cpv-batch-fix-protocol`, `cpv-deterministic-codemod`, `cpv-marketplace-authoring-contract`, `cpv-devitalize-threats`, `cpv-harden-and-redact` |
 | 3 | Scaffold / build | `cpv-standardize-plugin`, `cpv-create-plugin`, `cpv-setup-plugin-repo`, `cpv-setup-github-marketplace`, `cpv-setup-marketplace-auto-notification`, `cpv-link-plugin-marketplace`, `cpv-pack-components`, `cpv-add-component-to-plugin`, `cpv-add-dependency`, `cpv-add-hook`, `cpv-register-mcp`, `cpv-scaffold-agent`, `cpv-scaffold-command`, `cpv-scaffold-skill`, `cpv-create-mono-agent`, `cpv-create-micro-agents-workflow` |
 | 4 | Publish / release | `cpv-strip-dev-submodules`, `cpv-refresh-readme`, `cpv-bump-version`, `cpv-show-version`, `cpv-publish-to-marketplace` |
-| 5 | Routing / UX | `cpv-plugin-management`, `cpv-main-menu-skill`, `cpv-the-skills-menu-create` |
+| 5 | Routing / UX | `cpv-plugin-management`, `cpv-main-menu-skill`, `cpv-the-skills-menu-create`, `cpv-add-expert-agents-to-skill-menu` |
 | 6 | Batch / fleet (TRDD-3dcbb37c) | `cpv-batch-validate`, `cpv-batch-security-audit`, `cpv-batch-caching-audit`, `cpv-batch-caching-optimize`, `cpv-batch-fix`, `cpv-batch-validate-and-fix`, `cpv-batch-full-scan-and-fix` |
 | 7 | Scope-aware diagnostics (TRDD-a175f78d) | `cpv-batch-scope-diagnose`, `cpv-batch-scope-fix`, `cpv-batch-scope-diagnose-and-fix` |
 | _ | _ | `verification-before-completion` — Iron Law — no completion claim without fresh verification evidence. |
 
-## Agents (specialist workers)
+## Expert agents by stage
 
-Dispatch any row below with the Agent tool, passing the agent's name as
-the `subagent_type`. The `cpv-agent` agent is the general router; the rest are
-specialists it can dispatch directly.
+Every expert agent of this plugin, by stage, with its use cases, what it is not for, the exact `subagent_type` to spawn it with and the model and effort pinned in its own frontmatter, is in the linked roster. Read it before you dispatch any agent.
 
-| Agent | Use it to… |
-|---|---|
-| `cpv-agent` | Route + execute any free-form CPV request autonomously |
-| `cpv-plugin-validator-agent` | Run validators, return severity reports (incl. security) |
-| `cpv-skill-validation-agent` | Validate a single skill |
-| `cpv-plugin-fixer-agent` | Fix plugin findings (per-rule remediation) |
-| `cpv-marketplace-fixer-agent` | Fix marketplace findings + migrate layout |
-| `cpv-plugin-devitalizer-agent` | Rewrite execution-class findings to provably-inert data (never suppresses the gate) |
-| `cpv-plugin-leaks-preventer-agent` | Redact / runtime-read secrets + add missing safeguards (never suppresses the gate) |
-| `cpv-cache-optimizer-agent` | Apply CA-01..CA-07 cache fixes |
-| `cpv-plugin-creator-agent` | Scaffold plugins/marketplaces, publish to GitHub |
-| `cpv-plugin-manager-agent` | Plugin lifecycle (install/update/enable/disable/doctor) |
-| `cpv-plugin-diagnoser-agent` | Deep diagnostic (all scanners + staleness + sync) |
-| `cpv-doctor-agent` | Scope-aware `.claude/` diagnosis + fix |
-| `cpv-semantic-validator-agent` | AI quality grade (expensive, opt-in) |
-| `cpv-spark-agent` | One bounded edit / file creation (lightweight) |
+- [expert-agents](references/expert-agents.md) — the roster table and how to spawn an expert.
+  > Expert agents by stage · How to spawn an expert · Roster
 
 ## Invocation rules
 

@@ -18,6 +18,7 @@
 - [Skill independence review](#skill-independence-review)
 - [Safety rules](#safety-rules)
 - [Verification](#verification)
+- [Expert agent roster](#expert-agent-roster)
 - [Final report](#final-report)
 - [Expected result](#expected-result)
 
@@ -65,8 +66,9 @@ When invoked:
 8. rewrite every agent's frontmatter so its `skills:` list contains
    exactly one entry: `cpv-the-skills-menu`;
 9. add the mandatory dynamic-loading instruction to every agent body;
-10. verify the result;
-11. report exactly what changed.
+10. add the expert-agent roster to the menu (see "Expert agent roster");
+11. verify the result;
+12. report exactly what changed.
 
 ---
 
@@ -516,9 +518,51 @@ After editing, verify all of:
 - the file contains a `## Standalone Skills` heading;
 - the file contains a `## Plugin Skills` heading;
 - every plugin-skill entry uses the detected plugin namespace;
-- no agent still lists old operational skills in its frontmatter.
+- no agent still lists old operational skills in its frontmatter;
+- the menu holds the roster section between `<!-- cpv-agents-start -->` and `<!-- cpv-agents-end -->`, and `cpv_agent_roster.py --check` exits 0 (one row per agent, Model, Effort and Spawn equal to the frontmatter, no `unclassified` row).
 
 If possible, produce a diff summary.
+
+---
+
+## Expert agent roster
+
+Owner order 2026-12-16: every main agent must be able to see the expert agents a plugin ships and learn from the menu how and when to use each one. The roster is therefore part of the skills menu and is created with it, by default, in the same pass. A plugin with no agents has nothing to list.
+
+### Shape
+
+Two parts. The table lives in `<menu skill>/references/expert-agents.md` (a skill body is limited to about 5000 tokens, and 15 agents with their use cases do not fit): H1 `Expert agents by stage`, `## How to spawn an expert`, `## Roster`, and the table between two HTML comment markers. The menu's `SKILL.md` keeps a short section `## Expert agents by stage`, placed before the menu's invocation or output sections, that links the reference and embeds its heading list (the strict validator requires the complete TOC after a link). The script migrates a roster found inside `SKILL.md` (the older layout) into the reference file, keeping every prose cell.
+
+```markdown
+<!-- cpv-agents-start -->
+| Stage | Agent | Use cases | Not for | Model | Effort | Spawn with (exact `subagent_type`) |
+|---|---|---|---|---|---|---|
+| Validate | `cpv-plugin-validator-agent` | Run the validator and return the verdict | Fixing findings | haiku | low | `Agent(subagent_type="claude-plugins-validation:cpv-plugin-validator-agent")` |
+<!-- cpv-agents-end -->
+```
+
+One row per file in `<plugin-root>/agents/`, in stage order (Create and publish, Validate, Diagnose, Fix, Secure, Evaluate, Manage, General: a short label, new ones allowed), so the table reads as a workflow.
+
+### Who writes which column
+
+| Column | Written by | Source |
+|---|---|---|
+| Agent, Model, Effort, Spawn | `scripts/cpv_agent_roster.py --write` | the agent's own frontmatter (`name`, `model`, `effort`) and the plugin name from `plugin.json`; an agent with no pin shows `inherit` / `default` |
+| Stage, Use cases, Not for | the expert agent `cpv-skills-menu-agent` | the agent file; a new row arrives as `unclassified` and is never left that way |
+
+The script never overwrites a prose cell, drops the row of an agent that no longer exists, and appends a row for each new agent in name order. `--check` exits 1 on a missing or extra row, a Model, Effort or Spawn cell that differs from the frontmatter, and a row still at `unclassified`.
+
+### Choosing the pins
+
+The model and effort of an agent are the minimum judged enough for its job without errors: a script launcher runs on the smallest model at low effort; a worker that reads and edits files with judgement on a middle model at medium or high effort; open-ended semantic review on the largest model at high effort. They are judged from the agent's work, not measured live. `/cpv-evaluate-agent-variants` measures them. A non-fork subagent has its own prompt cache, so pinning a model on an agent does not cool the session cache (CA-04 applies to commands and skills only).
+
+### Spawning
+
+A main agent spawns an expert with the Agent tool and `subagent_type` set to the exact name in the Spawn column. Spawning by name applies the pinned model and effort. A `model` override is for escalating after a failure, never for saving cost on a harder job.
+
+### Keeping it in step
+
+`/cpv-add-expert-agents-to-skill-menu` checks a plugin whose menu already exists, adds new and missing agents and fixes drift, and calls the menu creation skill first when the menu is missing. The canon (`standardize_plugin.py --skills-menu`) creates or updates both the menu and the roster in one pass; the publishing-only canon (`--no-skills-menu`) touches neither.
 
 ---
 

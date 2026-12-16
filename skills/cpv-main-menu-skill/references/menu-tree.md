@@ -2126,8 +2126,8 @@ generic Fix (§3.2), with its own audit + optimize loop.
 
 Since v2.102.0 every CA-01..CA-07 finding is a **WARNING** — the cache audit
 is advisory (cost/latency optimization), never publish-blocking. CA-04 covers
-a `model:` frontmatter pin on ANY component (agents, commands AND skills);
-`model: inherit` is exempt. To fix the findings, pick row 2 (auto-fix) or use
+a `model:` frontmatter pin on a command or skill (an agent is exempt: it has its
+own prompt cache); `model: inherit` is exempt. To fix the findings, pick row 2 (auto-fix) or use
 the §3.10 post-validate fix menu with "Fix ALL (incl. WARNING)".
 
 Also reachable from §3.1.5.2 (Specific quality check → Cache patterns)

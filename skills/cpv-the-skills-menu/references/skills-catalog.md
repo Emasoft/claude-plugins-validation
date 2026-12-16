@@ -83,7 +83,8 @@ universal-loader pattern makes every skill available to every agent.
 |-------|--------|---------|-----------------|
 | `cpv-plugin-management` | command + plugin name | install/uninstall/enable/disable/list operations | Plugin lifecycle |
 | `cpv-main-menu-skill` | — | the /cpv-main-menu menu tree | Loadable by any agent via cpv-the-skills-menu |
-| `cpv-the-skills-menu-create` | plugin path | plugin migrated from static `skills:` preloads to cpv-the-skills-menu method | Decouple a plugin's agents from static skill lists (runtime `Skill()` discovery) |
+| `cpv-the-skills-menu-create` | plugin path | plugin migrated from static `skills:` preloads to cpv-the-skills-menu method, with the expert-agent roster added by default | Decouple a plugin's agents from static skill lists (runtime `Skill()` discovery); forks `cpv-skills-menu-agent` |
+| `cpv-add-expert-agents-to-skill-menu` | plugin path, optional `--check` | the plugin's skills menu with a roster of its expert agents in step with `agents/` (stage, use cases, exact spawn name, pinned model and effort); creates the menu first when missing | A new, renamed, removed or re-pinned agent; forks `cpv-skills-menu-agent` |
 
 ## Batch / fleet skills
 
@@ -161,6 +162,7 @@ Skill({skill: "claude-plugins-validation:cpv-publish-to-marketplace"})
 Skill({skill: "claude-plugins-validation:cpv-plugin-management"})
 Skill({skill: "claude-plugins-validation:cpv-main-menu-skill"})
 Skill({skill: "claude-plugins-validation:cpv-the-skills-menu-create"})
+Skill({skill: "claude-plugins-validation:cpv-add-expert-agents-to-skill-menu"})
 Skill({skill: "claude-plugins-validation:cpv-batch-validate"})
 Skill({skill: "claude-plugins-validation:cpv-batch-security-audit"})
 Skill({skill: "claude-plugins-validation:cpv-batch-caching-audit"})

@@ -13,6 +13,8 @@ description: |
   skills/agents/commands/CLAUDE.md/rules. Loads cpv-cache-validation-skill and
   the cpv-fix-validation skill (cache-fixes references).
 maxTurns: 200
+model: sonnet
+effort: high
 skills:
   - cpv-the-skills-menu
 ---
@@ -151,7 +153,7 @@ If the user said "broader" or "improve" or otherwise authorised work beyond CA-0
 
 1. **Cached-prefix size audit.** Inspect every `.md` file in `agents/`, `skills/*/`, and the plugin root. Flag bodies > 5K chars as candidates for splitting into a small cached core + larger uncached `references/*.md`.
 2. **Dynamic-content migration.** Anything that needs per-session freshness should NOT live in cached content; move it to a `SessionStart` hook with `additionalContext` (post-cache) or a `UserPromptSubmit` hook (per-prompt).
-3. **Model-switch audit.** Per CA-04, a `model:` frontmatter pin on ANY component (agent / command / skill) forces an in-line model switch and fragments the cache. Suggest removing the pin (or replacing it with `model: inherit`) so the component inherits the session model — do NOT move the pin to an agent, since agents AND commands are flagged too.
+3. **Model-switch audit.** Per CA-04, a `model:` frontmatter pin on a command or skill forces an in-line model switch and fragments the cache. Suggest removing the pin (or replacing it with `model: inherit`) so the component inherits the session model. If the work needs a specific model, move it into an agent and pin `model:` and `effort:` there: an agent has its own prompt cache, so CA-04 does not flag it.
 4. **`CLAUDE.md` decomposition.** A monolithic `CLAUDE.md` > 10K chars is usually mostly stable + a few volatile sections. Split into a stable cached core (loaded by the harness) + volatile sections imported via `@import` references when needed.
 5. **Cache-notes block.** When you finish, append a `## Cache Notes` block at the end of `CLAUDE.md` documenting the cache-cost rationale so future maintainers don't regress.
 

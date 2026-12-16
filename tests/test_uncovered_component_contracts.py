@@ -200,8 +200,8 @@ class TestSparkAgent:
         report = validate_agent(AGENTS_DIR / "cpv-spark-agent.md")
         assert _blocking(report) == []
 
-    def test_carries_no_model_pin_as_its_own_description_asserts(self):
-        """It ships no `model:` frontmatter key, the CA-04 cache-warmth invariant its description states."""
+    def test_carries_the_model_and_effort_pin_its_description_states(self):
+        """It pins haiku at medium effort (owner order 2026-12-16) and its description says so."""
         fm = _agent_frontmatter(AGENTS_DIR / "cpv-spark-agent.md")
-        assert "model" not in fm, f"cpv-spark-agent pins model={fm.get('model')!r}, breaking the CA-04 invariant"
-        assert "No `model:` pin" in fm["description"], "description no longer states the CA-04 invariant"
+        assert (fm.get("model"), fm.get("effort")) == ("haiku", "medium")
+        assert "Pinned to haiku at medium effort" in fm["description"], "description no longer states the pin"
