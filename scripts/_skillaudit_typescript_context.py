@@ -2271,6 +2271,12 @@ def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
 # isFinite(NAME) ...)`` within the same function (a function header stops the search) ends in
 # ``throw``/``return`` on its own line or the next, and NAME is not assigned between the guard
 # and the call. Anything else (mixed, unguarded, concatenated, extra arguments) stays a finding.
+# Dominance is read from indentation, not from a brace parse: the guard must sit at exactly the
+# call's indent, no shallower line may lie between them, and the whole condition must be on the
+# guard line and joined by `||` only. This ASSUMES consistently indented code; tabs against spaces,
+# a guard squeezed onto the call line, or a braceless parent make the proof fail, so the finding
+# stays (fail closed). The static text around the holes must also be plain and match no catalog
+# pattern once each hole is read as a digit (the guard covers the numbers, not the words).
 _EXEC_TEMPLATE_LINE_RE: Final[re.Pattern[str]] = re.compile(
     r"^\s*(?:(?:await|return)\s+)?(?:[A-Za-z_$][\w$]*\s*\.\s*)*(?:execSync|exec)\s*\(\s*"
     r"`((?:[^`\\]|\\.)*)`\s*\)\s*;?\s*(?://.*)?$"
@@ -2282,6 +2288,9 @@ _GUARD_LOOKBACK_LINES: Final[int] = 8
 _GUARD_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"\s*(?:\{\s*)?(?:throw|return)\b")
 _GUARD_NEXT_LINE_STOPS_RE: Final[re.Pattern[str]] = re.compile(r"^\s*(?:throw|return)\b")
 _GUARD_STATEMENT_RE: Final[re.Pattern[str]] = re.compile(r"^\s*if\s*\(")
+# Static template text a guarded integer may sit in: words, digits, spaces and plain punctuation.
+# No shell metacharacter ($ ` ; | & < > ( ) { } backslash), so no substitution or chaining.
+_GUARDED_STATIC_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9 _=.,:\x27\"*/%-]*")
 
 
 def _indent_of(line: str) -> str:
@@ -2361,7 +2370,18 @@ def _cmd_injection_template_is_integer_guarded(source: str, line_idx: int) -> bo
         name = raw.strip()
         if _PLAIN_IDENTIFIER_RE.fullmatch(name) is None or not _identifier_is_integer_guarded(lines, line_idx, name):
             return False
-    return True
+    # The guard neutralises only the interpolated numbers. The static text around the holes must
+    # also be plain (no shell metacharacter, no substitution) and, with each hole read as a digit,
+    # no CMD_INJECTION catalog pattern may match the call: a guarded `curl x/${n} | sh` stays a finding.
+    static = _TEMPLATE_INTERPOLATION_RE.sub("0", body)
+    if _GUARDED_STATIC_TEXT_RE.fullmatch(static) is None:
+        return False
+    patterns = _catalog_rule_patterns("CMD_INJECTION")
+    if patterns is None:
+        return False
+    line = lines[line_idx]
+    plain = line[: m.start(1)] + static + line[m.end(1) :]
+    return not any(p.search(plain) for p in patterns)
 
 
 # Issue #331 / #332 — binding-scoped consumption. A regex literal that is stored in a
