@@ -2,6 +2,49 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.1] - 2026-12-16
+
+### Bug Fixes
+
+- **rc164:** A prose sentence that names a heredoc command as an example is not a write (issue 317)
+- **rc164:** Require a closing parenthesis before the sentence punctuation (issue 317)
+- **skillaudit:** A quoted table of command names and an args keyword inside a type name are not attacks (issues 333 and 335)
+- **skillaudit,rc164:** A lone quoted example in a test table and a path target in a file without any network call are not attacks (issues 338 and 334)
+- **skillaudit:** Take back the issue 334 clearing and re-pin the RE2 audit digest
+- **rc164:** The parenthetical-example clearing no longer applies to files an agent loads as instructions (issue 317)
+- **agents:** Roster reference gets a TOC, no broken backtick paths, spec example uses a verifiable agent (YRNHO0K2)
+- **agents:** Menu agent names its preloaded skill, roster script is executable (YRNHO0K2)
+- **agents:** The menu agent file is not executable (YRNHO0K2)
+- **publish:** Refuse to re-point an existing core.hooksPath
+- **publish:** Match the standard pre-push hook path as text, and keep the comment free of the locked git -C text (issue 352)
+- Make the merged roster work pass the four tests it broke in the full suite (YRNHO0K2)
+
+### Documentation
+
+- **agents:** Inventory rows, create command lists the default roster step, manifests regenerated (YRNHO0K2)
+
+### Features
+
+- **agents:** Expert-agent roster in the skills menu, model and effort pins, two skills, canon choice (YRNHO0K2)
+- **agents:** Roster table moves to a reference file, legacy rosters migrate (YRNHO0K2)
+
+### Miscellaneous Tasks
+
+- Refresh both integrity manifests after the 338 and 334 test files became tracked
+- Refresh both integrity manifests after the merges
+- Final manifest timestamp for the merged candidate
+
+### Testing
+
+- **rc164:** Pin the instruction-folder list as a whole-segment heuristic (issue 317)
+- **agents:** Restore the text variable in the roster reference test (YRNHO0K2)
+
+### Merge
+
+- Expert-agent roster into the 5.38.1 candidate (YRNHO0K2)
+- Issue 352 publisher fixes into the 5.38.1 candidate
+- Master (v5.38.0 release commit) into the 5.38.1 candidate
+
 ## [5.38.0] - 2026-12-16
 
 ### Bug Fixes
