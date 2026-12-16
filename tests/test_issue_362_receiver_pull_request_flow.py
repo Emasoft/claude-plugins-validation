@@ -109,9 +109,7 @@ def test_embedded_validation_runs(
     index: int, entries: list[dict[str, str]], version: str, ok: bool, tmp_path: Path
 ) -> None:
     (tmp_path / ".claude-plugin").mkdir()
-    (tmp_path / ".claude-plugin" / "marketplace.json").write_text(
-        json.dumps({"plugins": entries}), encoding="utf-8"
-    )
+    (tmp_path / ".claude-plugin" / "marketplace.json").write_text(json.dumps({"plugins": entries}), encoding="utf-8")
     script = tmp_path / "check.py"
     script.write_text(_python_heredoc(_push_blocks()[index]), encoding="utf-8")
     result = subprocess.run(
@@ -122,3 +120,55 @@ def test_embedded_validation_runs(
         text=True,
     )
     assert (result.returncode == 0) is ok, result.stderr
+
+
+def _guard_script(block: str) -> str:
+    shell = _run_script(block)
+    start = shell.index("if git status --porcelain")
+    return shell[start : shell.index("\nfi\n", start) + 4]
+
+
+@pytest.mark.parametrize("index", [0, 1])
+@pytest.mark.parametrize(("extra", "ok"), [(None, True), ("stray.txt", False)])
+def test_dirty_tree_guard_runs(index: int, extra: str | None, ok: bool, tmp_path: Path) -> None:
+    # The script lives OUTSIDE the repository so it is not itself an untracked file.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        "HOME": str(tmp_path),
+        "PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin",
+    }
+
+    def git(*args: str) -> None:
+        subprocess.run(
+            ["git", "-c", "core.hooksPath=/dev/null", *args],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            env=env,
+        )
+
+    git("init", "-q")
+    (repo / ".claude-plugin").mkdir()
+    (repo / ".claude-plugin" / "marketplace.json").write_text("{}\n", encoding="utf-8")
+    (repo / "README.md").write_text("a\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    (repo / ".claude-plugin" / "marketplace.json").write_text('{"x": 1}\n', encoding="utf-8")
+    (repo / "README.md").write_text("b\n", encoding="utf-8")
+    if extra:
+        (repo / extra).write_text("x\n", encoding="utf-8")
+    git("add", ".claude-plugin/marketplace.json", "README.md")
+    script = tmp_path / "guard.sh"
+    script.write_text("set -euo pipefail\n" + _guard_script(_push_blocks()[index]), encoding="utf-8")
+    result = subprocess.run(["bash", str(script)], cwd=repo, capture_output=True, text=True, env=env)
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+
+
+def test_missing_readme_script_warns_visibly() -> None:
+    for block in _push_blocks():
+        assert "::warning::scripts/render_readme_table.py not found" in block

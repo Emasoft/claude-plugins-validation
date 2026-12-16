@@ -220,10 +220,17 @@ jobs:
             python3 scripts/render_readme_table.py
             python3 scripts/render_readme_table.py --check
             git add README.md
+          else
+            echo "::warning::scripts/render_readme_table.py not found; the README table was not regenerated."
           fi
           BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}-${GITHUB_RUN_ID}"
           git checkout -b "$BRANCH"
           git add .claude-plugin/marketplace.json
+          # Only the two files this step edits may be in the commit.
+          if git status --porcelain | grep -v -e ' .claude-plugin/marketplace.json$' -e ' README.md$' | grep -q .; then
+            echo "::error::Unexpected changes in the working tree; refusing to commit them."
+            exit 1
+          fi
           git commit -m "chore: bump $PLUGIN to $VERSION"
           git push origin "$BRANCH"
           gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
@@ -367,10 +374,17 @@ jobs:
             python3 scripts/render_readme_table.py
             python3 scripts/render_readme_table.py --check
             git add README.md
+          else
+            echo "::warning::scripts/render_readme_table.py not found; the README table was not regenerated."
           fi
           BRANCH="cpv-marketplace-update/${PLUGIN}-${VERSION}-${GITHUB_RUN_ID}"
           git checkout -b "$BRANCH"
           git add .claude-plugin/marketplace.json
+          # Only the two files this step edits may be in the commit.
+          if git status --porcelain | grep -v -e ' .claude-plugin/marketplace.json$' -e ' README.md$' | grep -q .; then
+            echo "::error::Unexpected changes in the working tree; refusing to commit them."
+            exit 1
+          fi
           git commit -m "chore: sync $PLUGIN to $VERSION"
           git push origin "$BRANCH"
           gh pr create --base <DEFAULT_BRANCH> --head "$BRANCH" \
