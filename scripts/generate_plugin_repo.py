@@ -1667,6 +1667,9 @@ Modes:
   --print-gates           Print the numbered pipeline stage list and exit 0.
                           Pure information: no side effects, no repo lookup.
   --install-hook          Install git-hooks/pre-push into .git/hooks/ and set core.hooksPath.
+  --allow-hooks-path-override
+                          With --install-hook: replace an existing core.hooksPath (the hooks in
+                          its directory stop running) instead of refusing.
   --install-branch-rules  Apply the cpv-branch-rules GitHub ruleset to the GitHub repo of
                           the publish remote (server-side CI enforcement — run once
                           after first push).
@@ -1758,6 +1761,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -2516,8 +2520,11 @@ def do_bump(root: Path, new_ver: str, dry_run: bool = False) -> bool:
 
 # -- Hook installer ------------------------------------------------------------
 
-def install_hook(root: Path) -> int:
-    """Copy git-hooks/pre-push to .git/hooks/pre-push and set core.hooksPath."""
+def install_hook(root: Path, allow_override: bool = False) -> int:
+    """Copy git-hooks/pre-push to .git/hooks/pre-push and set core.hooksPath.
+
+    An existing core.hooksPath that points elsewhere is refused unless allow_override.
+    """
     cprint(f"\n{BOLD}Installing git hooks...{NC}")
     source = root / "git-hooks" / "pre-push"
     if not source.is_file():
@@ -2532,6 +2539,33 @@ def install_hook(root: Path) -> int:
     dest = hooks_dir / "pre-push"
     shutil.copy2(source, dest)
     dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    # Refuse to re-point an existing core.hooksPath (issue #352): git would stop running
+    # every hook in the directory it names, silently, on every later push. The effective
+    # value is read first; `git config --get` exits 1 when no value is set.
+    try:
+        prev = subprocess.run(
+            [_exe("git"), "config", "--get", "core.hooksPath"],
+            cwd=str(root), capture_output=True, text=True, check=False, timeout=_GIT_TIMEOUT_S,
+        )
+        prev_value = prev.stdout.strip() if prev.returncode == 0 else ""
+    except subprocess.TimeoutExpired:
+        prev_value = ""
+    if prev_value and prev_value != "git-hooks":
+        prev_path = Path(prev_value).expanduser()
+        prev_dir = prev_path if prev_path.is_absolute() else root / prev_path
+        try:
+            names = sorted(p.name for p in prev_dir.iterdir() if p.is_file()) if prev_dir.is_dir() else []
+        except OSError:
+            names = ["(unreadable)"]
+        listing = ", ".join(names) if names else "(no hook files)"
+        if not allow_override:
+            cprint(f"  {RED}core.hooksPath is already set to {prev_value} ({prev_dir}).{NC}")
+            cprint(f"  {RED}Setting git-hooks would stop these hooks from running: {listing}{NC}")
+            cprint(f"  {RED}core.hooksPath not changed (the hook file was copied, but git still "
+                   f"uses {prev_value}). To replace it, run again with --allow-hooks-path-override.{NC}")
+            return 1
+        cprint(f"  {YELLOW}WARNING: overriding core.hooksPath {prev_value} ({prev_dir}); "
+               f"these hooks stop running: {listing}{NC}")
     cprint(f"  {GREEN}Installed: git-hooks/pre-push -> .git/hooks/pre-push{NC}")
     # Also set core.hooksPath so git finds hooks in git-hooks/ directly.
     # The return code IS checked (audit row 15): the old code printed success
@@ -2741,6 +2775,61 @@ def _release_reviewed_in_flight(root: Path, ancestry: list | None = None) -> boo
     return publisher and tag_only_push
 
 
+# Global git options that take their value as the NEXT word when written without
+# an equals sign (the option "-C" followed by a directory). Any other word starting with a dash is a flag.
+_GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+_HOOK_SHELLS = {"sh", "bash", "dash", "zsh"}
+
+
+def _cmd_word_name(word: str) -> str:
+    """Basename of one command word, without a Windows `.exe` suffix (git.exe is git)."""
+    name = os.path.basename(word)
+    return name[:-4] if name.lower().endswith(".exe") else name
+
+
+def _cmdline_is_push(cmdline: str) -> bool:
+    """Is this one ancestor command line a `git push`, or the pre-push hook? (issue #352)
+
+    The line is split into shell words, so text that merely mentions git and
+    push (a wrapper shell's argument, `git log --grep=push`) is not a push:
+
+    * a word whose basename is ``git``, then, after its global options, the
+      subcommand ``push``;
+    * the hook process itself: the first word, or the word after ``sh``,
+      ``bash``, ``dash`` or ``zsh``, has basename ``pre-push``.
+
+    Three kinds of line are matched as text instead, which fails closed: a line
+    shlex cannot parse, a line with a backslash (a Windows path, whose separators
+    POSIX shlex would eat), and the standard hook location .git/hooks/pre-push,
+    whose path may hold spaces that ps prints unquoted and shlex then splits.
+    """
+    # The standard hook location, matched as text: ps prints argv unquoted, so a path with spaces
+    # splits into words that the word rules below cannot rejoin. Failing closed is the safe side.
+    if re.search(r"/\.git/hooks/pre-push(?:\s|$)", cmdline):
+        return True
+    if "\\" in cmdline:
+        return bool(re.search(r"\bgit\b.*\bpush\b", cmdline))
+    try:
+        words = shlex.split(cmdline)
+    except ValueError:
+        return bool(re.search(r"\bgit\b.*\bpush\b", cmdline))
+    if words:
+        first = _cmd_word_name(words[0])
+        if first == "pre-push":
+            return True
+        if first in _HOOK_SHELLS and len(words) > 1 and _cmd_word_name(words[1]) == "pre-push":
+            return True
+    for i, word in enumerate(words):
+        if _cmd_word_name(word) != "git":
+            continue
+        j = i + 1
+        while j < len(words) and words[j].startswith("-"):
+            j += 2 if words[j] in _GIT_VALUE_OPTIONS else 1
+        if j < len(words) and words[j] == "push":
+            return True
+    return False
+
+
 def _push_in_flight(ancestry: list | None = None) -> bool | None:
     """Is a `git push` actually being attempted right now? (issue cpv#192)
 
@@ -2755,10 +2844,12 @@ def _push_in_flight(ancestry: list | None = None) -> bool | None:
       MUST fail closed and treat this like ``True``: an undetectable ancestry
       must never become the bypass G0 exists to prevent.
 
-    The regex deliberately also matches the hook script's own path
-    (``.git/hooks/pre-push``) — that process IS push context. A false
-    positive (e.g. a wrapper shell whose cmdline mentions ``git push``)
-    degrades to enforcing G0, i.e. fails closed.
+    Each ancestor line is read as a shell command (see _cmdline_is_push): a
+    ``git`` word followed, after its global options, by ``push``, or the
+    pre-push hook itself (``.git/hooks/pre-push``, or the same path as the
+    word after ``sh``/``bash``/``dash``/``zsh``), is push context. A line
+    that cannot be parsed falls back to the substring test for that line
+    only, so it fails closed.
 
     `ancestry` is passed in by a caller that already walked it (audit row 30);
     None means "walk it here".
@@ -2767,7 +2858,7 @@ def _push_in_flight(ancestry: list | None = None) -> bool | None:
         ancestry = _get_process_ancestry()
     if not ancestry:
         return None
-    return any(re.search(r"\bgit\b.*\bpush\b", cmdline) for _pid, cmdline in ancestry)
+    return any(_cmdline_is_push(cmdline) for _pid, cmdline in ancestry)
 
 
 # Directories no tree walk in this file should ever descend into: build output,
@@ -5154,6 +5245,25 @@ def detect_bump_type(root: Path, baseline: str) -> str:
     except (OSError, subprocess.SubprocessError):
         return "patch"
     if r.returncode != 0:
+        # WHY (issue #352): a silent 'patch' hid why the auto-bump fell back; a repo with
+        # no tags looked like an ordinary patch release. The returned value is unchanged.
+        stderr_lines = [ln.strip() for ln in (r.stderr or "").splitlines() if ln.strip()]
+        reason = stderr_lines[0] if stderr_lines else "no error output"
+        try:
+            tags = subprocess.run(
+                [_exe("git"), "tag", "-l"],
+                capture_output=True,
+                text=True,
+                cwd=str(root),
+                check=False,
+                timeout=30,
+            )
+            if tags.returncode == 0 and not tags.stdout.strip():
+                reason += "; no tags exist yet"
+        except (OSError, subprocess.SubprocessError):
+            pass
+        cprint(f"{YELLOW}git-cliff --bumped-version exited {r.returncode} ({reason}) "
+               f"— auto-bump falls back to 'patch'.{NC}")
         return "patch"
     out = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
     bumped = out.lstrip("v").strip()
@@ -6377,6 +6487,10 @@ def main() -> int:
                         help="Release the already merged, reviewed commit: tag HEAD and push only the tags, "
                              "no new commit (issue #313)")
     parser.add_argument("--dry-run", action="store_true", help="Preview only, no changes")
+    parser.add_argument("--allow-hooks-path-override", action="store_true",
+                        dest="allow_hooks_path_override",
+                        help="With --install-hook: replace an existing core.hooksPath (the hooks in its "
+                             "directory stop running) instead of refusing")
     parser.add_argument("--remote", metavar="NAME", default=None,
                         help="Git remote to publish to (default: $CPV_PUBLISH_REMOTE, else origin). "
                              "Must already be configured in this repository.")
@@ -6419,7 +6533,7 @@ def main() -> int:
 
     # --install-hook mode: just set up the hook and exit
     if args.install_hook:
-        return install_hook(root)
+        return install_hook(root, allow_override=args.allow_hooks_path_override)
 
     # --install-branch-rules mode: apply the server-side GitHub ruleset
     if args.install_branch_rules:
