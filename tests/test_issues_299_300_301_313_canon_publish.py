@@ -312,6 +312,8 @@ def test_skip_line_ahead_only_says_behind_on_none(tmp_path: Path) -> None:
 def _stub_stage14(emitted: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(emitted, "_resolve_owner_repo", lambda root: ("o", "r"))
     monkeypatch.setattr(emitted, "_ensure_gh_auth", lambda owner, repo: None)
+    # Issue 283: the committed-candidate validation has its own tests; this helper is about stage 14 only.
+    monkeypatch.setattr(emitted, "_validate_committed_candidate", lambda root, sha: 0)
     monkeypatch.setattr(emitted, "_remote_tag_exists", lambda root, tag: True)
     monkeypatch.setattr(emitted, "git_with_retry",
                         lambda *a, **kw: _REAL_COMPLETED(list(a[:1]), 0, stdout="", stderr=""))

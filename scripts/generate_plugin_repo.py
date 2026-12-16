@@ -4963,6 +4963,69 @@ def _pinned_push_refs(root: Path, sha: str, tags: list[str]) -> list[str] | None
     return refs
 
 
+def _run_candidate_validator(cwd: Path) -> "int | None":
+    """Run the same strict remote validator as gate G3 in `cwd`; its exit code, or None on a timeout."""
+    try:
+        return subprocess.run(
+            [_exe("uvx"), "--from",
+             "git+https://github.com/Emasoft/claude-plugins-validation",
+             "--with", "pyyaml",
+             "cpv-remote-validate", "plugin", ".", "--strict"],
+            cwd=str(cwd), timeout=_CPV_TIMEOUT_SEC).returncode
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _validate_committed_candidate(root: Path, sha: str) -> int:
+    """Validate the exact COMMITTED release candidate before the push (issue #283). 0 = clean, 1 = BLOCK.
+
+    Stage 5 validates the tree BEFORE the bump and the release commit, and gate G3 runs only inside the
+    pre-push hook, which is absent when the hook was never installed or `core.hooksPath` was reset. So the
+    commit that is about to be pushed is checked here, in a detached checkout of `sha` with the repository
+    folder's own name, so edited or untracked working-tree files cannot change the verdict. A non-clean
+    verdict, a validator that fails to run (exit 5 or more is not a verdict), a timeout, a missing uvx or a
+    checkout that cannot be made all BLOCK: an unanswered question is never "clean".
+    """
+    cprint(f"\n{BLUE}Validating the committed release candidate {sha[:8]} (issue #283)...{NC}")
+    if not shutil.which("uvx"):
+        cprint(f"  {RED}BLOCKED: uvx not found on PATH, so the release commit cannot be validated.{NC}")
+        return 1
+    scratch = Path(tempfile.mkdtemp(prefix="publish-candidate-"))
+    checkout = scratch / (root.name or "candidate")
+    try:
+        added = subprocess.run(
+            [_exe("git"), "worktree", "add", "--detach", str(checkout), sha],
+            cwd=str(root), capture_output=True, text=True, check=False, timeout=_GIT_TIMEOUT_S)
+        if added.returncode != 0:
+            cprint(f"  {RED}BLOCKED: cannot check out the release commit {sha[:8]} to validate it.{NC}")
+            return 1
+        try:
+            verdict = _run_candidate_validator(checkout)
+        finally:
+            subprocess.run([_exe("git"), "worktree", "remove", "--force", str(checkout)],
+                           cwd=str(root), capture_output=True, text=True, check=False,
+                           timeout=_GIT_TIMEOUT_S)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+        # A failed `worktree remove` would leave a dangling entry under .git/worktrees; prune it.
+        subprocess.run([_exe("git"), "worktree", "prune"], cwd=str(root), capture_output=True,
+                       text=True, check=False, timeout=_GIT_TIMEOUT_S)
+    if verdict is None:
+        cprint(f"  {RED}BLOCKED: the validator timed out after {_CPV_TIMEOUT_SEC:g}s on the release "
+               f"commit; the verdict is UNKNOWN (not clean).{NC}")
+        return 1
+    if verdict == 0:
+        cprint(f"  {GREEN}Release commit validated (0 blocking issues).{NC}")
+        return 0
+    if verdict < 5:
+        labels = {1: "CRITICAL", 2: "MAJOR", 3: "MINOR", 4: "NIT"}
+        cprint(f"  {RED}BLOCKED: {labels[verdict]} issues found in the release commit.{NC}")
+        return 1
+    cprint(f"  {RED}BLOCKED: the validator FAILED TO RUN on the release commit (exit {verdict}); "
+           f"that is outside CPV's 0-4 verdict range, so nothing was validated.{NC}")
+    return 1
+
+
 def _local_tag_exists(root: Path, tag: str) -> bool:
     """True iff `tag` already exists in the local git repo."""
     try:
@@ -5589,6 +5652,11 @@ def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     _release_sha = _rel_res.stdout.strip() if _rel_res.returncode == 0 else ""
     if not _release_sha:
         cprint(f"  {RED}Refusing to push: HEAD unreadable after tagging.{NC}")
+        sys.exit(1)
+    # Issue #283: validate the exact COMMITTED candidate before anything is pushed. Stage 5 ran
+    # before the bump and the release commit, and the pre-push hook (gate G3) is not guaranteed to
+    # be installed, so this is the one validation of the tree that will actually be released.
+    if _validate_committed_candidate(root, _release_sha) != 0:
         sys.exit(1)
     # gh-auth precheck — fail fast with actionable error if gh missing/unauthed.
     owner, repo = _resolve_owner_repo(root)

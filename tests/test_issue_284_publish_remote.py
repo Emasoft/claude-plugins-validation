@@ -62,6 +62,9 @@ def _emitted(tmp_path: Path) -> Any:
     spec.loader.exec_module(module)
     module._publish_remote_override = None
     module._publish_remote_cache = None
+    # Issue 283: the committed-candidate validation needs uvx and a network; it has its own tests in
+    # test_issue_283_validate_committed_candidate.py. This test is about the push, so stub that step.
+    module._validate_committed_candidate = lambda root, sha: 0
     return module
 
 
