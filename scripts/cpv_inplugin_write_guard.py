@@ -450,6 +450,24 @@ def _heredoc_body_after(lines: list[str], opener_idx: int) -> str | None:
     return None  # unterminated → fail-safe (no body)
 
 
+# After the delimiter token of a heredoc opener, only closing characters and then sentence
+# punctuation (a comma, or a full stop followed by a space or the end of the line) mean the text
+# is a sentence naming the command, not a shell line (issue 317).
+_AFTER_HEREDOC_SENTENCE_RE: Final[re.Pattern[str]] = re.compile(r"""[)"'`\]]*(?:,|\.(?:\s|$))""")
+
+
+def _prose_sentence_follows_heredoc(line: str, opener_at: int) -> bool:
+    """True iff the heredoc opener that starts at ``opener_at`` is followed by sentence punctuation."""
+    mo = _HEREDOC_OPEN_RE.match(line, opener_at)
+    return mo is not None and _AFTER_HEREDOC_SENTENCE_RE.match(line, mo.end()) is not None
+
+
+def _prose_sentence_follows_heredoc_after(line: str, start: int) -> bool:
+    """True iff the first heredoc opener at or after ``start`` is followed by sentence punctuation."""
+    mo = _HEREDOC_OPEN_RE.search(line, start)
+    return mo is not None and _prose_sentence_follows_heredoc(line, mo.start())
+
+
 # ────────────────────────────────────────────────────────────────────────
 # Resolution glue
 # ────────────────────────────────────────────────────────────────────────
@@ -2019,6 +2037,13 @@ def _regex_path_findings(
             judged = _rebase(dst, _cwd_at(cwd_before, cwd_events, mo.start(1)), root_n)
             if judged is None or not _destination_in_tree(judged, plugin_root, self_path):
                 continue  # lenient — unresolvable / out-of-tree destination
+            # Issue 317: a prose sentence that only NAMES the command as an example, such as
+            # "(cat > s.sh <<'EOF'), keeping the body", ends the heredoc opener with sentence
+            # punctuation. A shell line cannot continue a heredoc opener with "," or ".", so
+            # that text is a mention and writes nothing. A bare opener line, an opener followed
+            # by a shell operator, and every heredoc inside a fence keep firing.
+            if ctx.prose and _prose_sentence_follows_heredoc(line, mo.end() - 2):
+                break
             body = _heredoc_body_after(lines, idx)
             is_script = _is_script_destination(dst) or (body is not None and _body_starts_with_shebang(body))
             if is_script:
@@ -2148,6 +2173,8 @@ def _regex_path_findings(
             # Issue #281: a prose breadcrumb separator is not a redirect (proof at _prose_gt_is_separator).
             if ctx.prose and pat is _SHELL_WRITE_PATTERNS[0] and _prose_gt_is_separator(line, mo.start(), mo.end(1)):
                 continue
+            if ctx.prose and _prose_sentence_follows_heredoc_after(line, mo.end(1)):
+                continue  # issue 317: the sentence names `cat > f <<'EOF'` as an example
             dst = _dest_token(line, mo)
             written.add(_bare(dst))
             # Issue #324: the redirect of a VERIFIED release download into DATA
