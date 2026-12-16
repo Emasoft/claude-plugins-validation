@@ -1,5 +1,4 @@
 ---
-name: cpv-main-menu
 description: Single entry point — Stop-hook menu of every CPV command/skill/agent (validate, fix, create, manage, GitHub, semantic-grade)
 ---
 

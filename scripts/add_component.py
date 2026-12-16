@@ -82,7 +82,6 @@ You are {name}. {description}
 def _command_template(name: str, description: str, allowed_tools: str) -> str:
     at = allowed_tools or "Bash"
     return f"""---
-name: {name}
 description: {description}
 allowed-tools: {at}
 user-invocable: true

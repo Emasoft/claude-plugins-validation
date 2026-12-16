@@ -164,7 +164,7 @@ assistant: [Path Resolution + gap-detect] [validate → standardize --fix] [no r
 <example>
 user: Scaffold a new plugin "acme-tools" from scratch and publish it.
 assistant: [scaffold via cpv-create-plugin → validate --strict → cpv-plugin-fixer-agent until clean → Layout C self-entry → git init → gh repo create → notify + set_marketplace_pat.py → publish.py → poll registration]
-✓ Deployment-ready. Run `claude plugin marketplace add owner/acme-tools && claude plugin install acme-tools@acme-tools`. Full walkthrough: runbook §10.
+✓ Deployment-ready. Run `claude plugin marketplace add owner/<plugin-name> && claude plugin install <plugin-name>@<plugin-name>`. Full walkthrough: runbook §10.
 </example>
 
 ## Dev-stripping (TRDD-793ac32a — Sprint 2)

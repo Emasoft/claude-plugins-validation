@@ -1,5 +1,4 @@
 ---
-name: cpv-the-skills-menu-create
 description: Migrate any Claude Code plugin to cpv-the-skills-menu method — agents declare only one preloaded skill (cpv-the-skills-menu) and pick operational skills dynamically via the Skill() tool instead of preloading static lists. Accepts a local plugin path, a Git URL, an owner/repo slug, a "plugin-in-marketplace" expression, or a bare plugin name to search. Works on ANY plugin, not just CPV.
 argument-hint: "<plugin-path-or-url-or-name> [--full-cleanup] [--force-dirty]"
 user-invocable: true

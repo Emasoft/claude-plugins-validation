@@ -78,7 +78,7 @@ CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with 
 
 <example>
 user: Validate my-skill with strict mode
-assistant: [Runs: CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" skill ./my-skill --strict --verbose --report "$MAIN_ROOT/reports_dev/validate_skill/20260421_183012+0200-my-skill.md"]
+assistant: [Runs the canonical launcher command from the fenced block above, with the detected system username in CLAUDE_PRIVATE_USERNAMES: remote_validation.py skill ./my-skill --strict --verbose --report "$MAIN_ROOT/reports_dev/validate_skill/20260421_183012+0200-my-skill.md"]
 Skill Validation: FAIL (major)
   CRITICAL:0 | MAJOR:1 | MINOR:2 | PASSED:15
   Report: reports_dev/validate_skill/20260421_183012+0200-my-skill.md

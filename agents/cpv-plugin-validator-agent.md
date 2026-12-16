@@ -240,7 +240,7 @@ Steps (both modes):
 
 <example>
 user: Validate my-plugin before release
-assistant: [Runs: CLAUDE_PRIVATE_USERNAMES="$(whoami)" uvx --python '>=3.12' --with pyyaml --with pathspec python "${CLAUDE_PLUGIN_ROOT}/scripts/remote_validation.py" plugin ./my-plugin --verbose --report "$MAIN_ROOT/reports_dev/validate_plugin/20260421_183012+0200-my-plugin.md"]
+assistant: [Runs the canonical full-plugin launcher command from the fenced block above, with the detected system username in CLAUDE_PRIVATE_USERNAMES: remote_validation.py plugin ./my-plugin --verbose --report "$MAIN_ROOT/reports_dev/validate_plugin/20260421_183012+0200-my-plugin.md"]
 Plugin Validation: FAIL (major)
   CRITICAL:0 | MAJOR:1 | MINOR:2 | PASSED:154
   Report: reports_dev/validate_plugin/20260421_183012+0200-my-plugin.md

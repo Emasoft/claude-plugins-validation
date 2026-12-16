@@ -1,5 +1,4 @@
 ---
-name: cpv-agent
 description: Direct free-form entry to the general-purpose CPV worker. Pass any plugin-quality request as arguments and it routes to the right CPV skill, agent, or script and runs the whole job in an isolated context — validate, scan, fix, optimize cache, create, publish, migrate a marketplace, manage installed plugins, or update the pipeline.
 argument-hint: "<free-form CPV request, e.g. 'update the pipeline'>"
 user-invocable: true

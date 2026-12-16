@@ -405,7 +405,6 @@ DIST_NAME = "claude-plugins-validation"
 # wheel ships comes from `packages = ["scripts"]` and keeps its path.
 _WHEEL_FORCE_INCLUDE: dict[str, str] = {
     ".markdownlint.json": "scripts/.markdownlint.json",
-    ".markdownlintignore": "scripts/.markdownlintignore",
 }
 
 # Top-level dirs under site-packages that the wheel writes; the added-file walk

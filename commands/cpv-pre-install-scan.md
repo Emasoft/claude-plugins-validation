@@ -1,5 +1,4 @@
 ---
-name: cpv-pre-install-scan
 description: Scan any skill / plugin / marketplace for security threats BEFORE installing it. Runs the MANDATORY native skillaudit scanner (50 rules / 486 patterns) + the full CPV security pipeline in a sandboxed tmp dir — never writes to ~/.claude/plugins/cache/. Use it before `claude plugin install`, before adding a remote skill, or any time you're about to run untrusted code.
 argument-hint: <target> — local path, GitHub URL, owner/repo slug, or archive
 ---

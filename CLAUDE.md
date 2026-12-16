@@ -16,6 +16,28 @@ the guard and the instruction it hands a human cannot disagree. The version row 
 bumped by `publish.py` alongside the manifest — updating it by hand is what left it
 one release behind, which the next publish's test gate would then reject.
 
+## Non-negotiable: never bypass, tamper with or weaken a quality or security gate
+
+Owner order, 2026-12-16 (verbatim): "NEVER BYPASS THE QUALITY AND SECURITY GATES! This is the principle this very plugin is founded upon! And even more it should respect those strict rules for itself!"
+
+- Strict validation is what CPV is for, and it applies to CPV itself first. CPV validates itself with `--strict` and must come out clean before any push or publish.
+- The publishing and push gates are never bypassed, switched off, narrowed or loosened, for any reason: not for a deadline, not for a false positive, not for a flaky check, not to unblock another plugin. This covers the pre-push hook, every `publish.py` gate, the test suite, the lint engine, ruff, mypy, UBS, the secret scans, the integrity check and CI.
+- Never set a `PLUGIN_SKIP_*`, `CPV_SKIP_*` or `SKIP_*` variable. Never skip hooks with `--no-verify`. Never add a `noqa`, a `ubs:ignore` or an exclude entry to get a pass. Never edit a rule, a threshold or a test to match a result, and never lower a finding's severity to get a pass. Never push or tag by hand around `scripts/publish.py`.
+- A false positive is a detector defect. Fix the detector so it tells the benign case from the real threat, with a test that proves both sides: the benign shape clears and the real attack still fires. A real finding is fixed in the plugin's code or skill so that its original behaviour is preserved.
+- Before every push, run the whole CI gate set locally on the exact head: the lint engine, ruff, mypy, the full test suite and strict self-validation. Passing the test suite alone is not enough.
+- The one sanctioned way to validate an unreleased CPV checkout is `PLUGIN_INTEGRITY_RELEASE_CANDIDATE=<sha256 of .plugin-self-hashes.json>:<head commit>`. It pins the checkout's own committed manifest and it is not a skip. Never leave it exported in a shell that runs `publish.py`.
+- If a gate looks wrong, open an issue and fix the gate in a reviewed commit with tests. Never route around it.
+
+## Issue intake: check the tracker regularly, one TRDD per issue
+
+Owner order, 2026-12-16 (verbatim): "write in the CLAUDE.md the rule to regularly check the open issues on the cpv github repo, and to open a TRDD for every issue reported or found by itself, for a strict verify-investigate-fix procedure."
+
+- Check the open issues of `Emasoft/claude-plugins-validation` regularly: at the start of every work session and before every release, with `gh issue list --repo Emasoft/claude-plugins-validation --state open`. Read every new issue and every new comment on an open one; a report that arrives as a comment counts.
+- Open one TRDD for every issue reported and for every defect found by the agent itself, before any fix is written. The card cites the issue number and carries the reproduction.
+- Work each card in this order. Verify: reproduce the report from the reporter's exact input; when it cannot be reproduced, ask the reporter for the exact lines and record the wait on the card. Investigate: find the root cause in the code, write it on the card with file and line, and check the blast radius. Fix: a detector defect gets a detector fix with a two-sided test, never a suppression. Prove: the new test fails before the fix and passes after it, and the full gate set passes on the exact head.
+- Close an issue only after the fix is released, naming the card, the commit and the release in the comment, and say "appears fixed" until the reporter confirms. Decline a report only with a reasoned comment that names the evidence, and never decline in a way that quietly weakens a rule.
+- Write to GitHub only as the owner identity, begin every post with the self-identification line, and never write a bare at-sign name.
+
 ## What CPV is
 
 A Claude Code **plugin validator**: it validates plugins / skills / agents /
@@ -95,8 +117,8 @@ only as bug-free as that hook.
 ## Canonical commands (memorise these)
 
 ```bash
-# Validate a plugin (NEVER run validate_plugin.py directly):
-PLUGIN_SKIP_GITHUB_INTEGRITY=1 CLAUDE_PRIVATE_USERNAMES="$(whoami)" \
+# Validate a plugin (NEVER run validate_plugin.py directly). Run it from an installed release, or from a development checkout with the candidate pin (see the rule at the top); never skip the integrity check:
+CLAUDE_PRIVATE_USERNAMES="$(whoami)" \
   uv run --with pyyaml python scripts/remote_validation.py plugin <path> --strict -o /tmp/out.txt
 #   modes: plugin | security | skill | marketplace
 #   CPV_SCAN_CACHE=0 → bypass the skillaudit result cache (MANDATORY when
@@ -105,17 +127,18 @@ PLUGIN_SKIP_GITHUB_INTEGRITY=1 CLAUDE_PRIVATE_USERNAMES="$(whoami)" \
 #   WARNING (TRDD-YWLWUCGL): CPV_SCAN_CACHE=0 does NOT make LINT testing cold.
 #   The lint-result cache at ~/.cache/cpv/scanner-results/ keys on
 #   (content, catalog, __version__, ext) + a sha256 of cpv_lint_engine.py
-#   (_LINT_ENGINE_CODE_REV), reads NO env var — its only bypasses are deleting
-#   that dir or PLUGIN_SKIP_REPO_LINT=1. Cold lint timing requires one of those.
+#   (_LINT_ENGINE_CODE_REV), reads NO env var — the only way to a cold lint run is
+#   deleting that dir. Never use PLUGIN_SKIP_REPO_LINT=1 for it: that skips the lint gate and is forbidden.
 #   NOTE (TRDD-8Z7QGYHU R3): PLUGIN_REPO_LINT_TIMEOUT can RAISE per-linter spawn
 #   budgets — setting it ABOVE the caller's own outer timeout recreates the
 #   nested-deadline defect (the linter's graceful handler becomes unreachable).
 #   The nesting invariant (_LINTER_TIMEOUT_DEFAULT=110 < 120s harness bound)
 #   holds for DEFAULTS only; an override must stay below the outer bound.
 
-# Self-validate CPV (after editing CPV's own files, regen the manifest FIRST):
+# Self-validate CPV (commit your edits, regenerate the manifest, commit it, then pin the candidate; NEVER skip the integrity check):
 uv run python scripts/_plugin_compute_hashes.py
-PLUGIN_SKIP_GITHUB_INTEGRITY=1 CLAUDE_PRIVATE_USERNAMES="$(whoami)" \
+PLUGIN_INTEGRITY_RELEASE_CANDIDATE="$(shasum -a 256 .plugin-self-hashes.json | cut -d' ' -f1):$(git rev-parse HEAD)" \
+  CLAUDE_PRIVATE_USERNAMES="$(whoami)" \
   uv run --with pyyaml python scripts/remote_validation.py plugin . --strict -o /tmp/selfval.txt
 
 # Test suite — run it SERIALLY before publishing. CI and release both shard it

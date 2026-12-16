@@ -145,7 +145,10 @@ def test_add_command_creates_md(plugin):
     rc = ac.add_command(plugin, "do", "command desc", "Bash(uv:*)", force=False)
     assert rc == 0
     text = (plugin / "commands" / "do.md").read_text()
-    assert "name: do" in text
+    frontmatter = text.split("---")[1]
+    # Claude Code ignores `name` in a command file (skills.md): the file name is the command name.
+    assert "name:" not in frontmatter
+    assert "description: command desc" in frontmatter
     assert "allowed-tools: Bash(uv:*)" in text
     assert "user-invocable: true" in text
 

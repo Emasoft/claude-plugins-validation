@@ -14,7 +14,6 @@ packages = ["scripts"]
 # the in-wheel copy wins under uvx.
 [tool.hatch.build.targets.wheel.force-include]
 ".markdownlint.json" = "scripts/.markdownlint.json"
-".markdownlintignore" = "scripts/.markdownlintignore"
 
 [project]
 name = "claude-plugins-validation"

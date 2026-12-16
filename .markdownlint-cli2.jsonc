@@ -1,0 +1,9 @@
+{
+  "ignores": [
+    ".trashcan/**",
+    "reports/**",
+    "reports_dev/**",
+    "skills/cpv-plugin-validation-skill/references/plugins-reference.md",
+    "skills/cpv-plugin-validation-skill/references/skills-reference.md"
+  ]
+}
