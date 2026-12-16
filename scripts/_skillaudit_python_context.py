@@ -2948,6 +2948,38 @@ def stdlib_proxyhandler_calls(source: str) -> frozenset[tuple[int, int]]:
     )
 
 
+# Issue 358 — a ``Path.home().glob("<literal>")`` whose ONLY argument is one string literal
+# under the plugin cache and that names one plain source file looks that file up; it cannot
+# enumerate secrets. Proof, every part required: the text after the matched ``glob(`` is exactly
+# one quoted literal and the closing parenthesis (no second argument, no concatenation); the
+# literal is relative, starts with ``.claude/plugins/cache/`` and has no ``..`` component; its
+# last component holds no wildcard, no leading dot, ends in a code extension and carries no
+# credential-looking word. Anything else (another root, ``.ssh``, a ``.env``, a wildcard file
+# name, a variable) keeps the finding.
+_HOME_GLOB_ARG_RE: Final[re.Pattern[str]] = re.compile(r"""\s*(["'])([^"'\\\n]*)\1\s*\)""")
+_CACHE_SOURCE_NAME_RE: Final[re.Pattern[str]] = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:ts|tsx|js|mjs|cjs|py|md|json|ya?ml|toml)"
+)
+_CREDENTIAL_WORD_RE: Final[re.Pattern[str]] = re.compile(r"cred|secret|token|passw|key|auth|\benv\b|cert|pem|vault", re.IGNORECASE)
+
+
+def _home_glob_is_plugin_cache_source_lookup(line: str, match: str) -> bool:
+    """True iff the ``Path.home().glob(`` match on ``line`` is a lookup of one plain source
+    file under the plugin cache (proof above)."""
+    at = line.find(match)
+    if at < 0:
+        return False
+    arg = _HOME_GLOB_ARG_RE.match(line, at + len(match))
+    if arg is None:
+        return False
+    path = arg.group(2)
+    prefix = ".claude/plugins/cache/"
+    if not path.startswith(prefix) or ".." in path.split("/"):
+        return False
+    name = path.rsplit("/", 1)[-1]
+    return _CACHE_SOURCE_NAME_RE.fullmatch(name) is not None and _CREDENTIAL_WORD_RE.search(name) is None
+
+
 def classify(
     file_path: str,
     source: str,
@@ -2992,6 +3024,15 @@ def classify(
     # visible (iron rule).
     if rule_id == "INDIRECT_PROMPT_INJECT" and _is_charset_detection_vocab(match):
         return "safe_literal"
+
+    # Issue 358 — ``Path.home().glob("<one literal under .claude/plugins/cache/ ending in one plain
+    # source file>")`` looks up that file; it cannot enumerate secrets (proof in the helper).
+    if rule_id == "CREDENTIAL_DISCOVERY":
+        credential_lines = source.split("\n")
+        if 0 <= line_idx < len(credential_lines) and _home_glob_is_plugin_cache_source_lookup(
+            credential_lines[line_idx], match
+        ):
+            return "safe_literal"
 
     # Cheap fast-path: full-line comment detection without parse (parse is
     # ~50× slower). Issue #40: a Python ``#`` comment is NEVER executed, so
