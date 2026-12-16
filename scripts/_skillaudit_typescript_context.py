@@ -4673,9 +4673,7 @@ def js_regex_redos_matches(line: str) -> list[str]:
 
 
 _SUDO_WORD_RE: Final[re.Pattern[str]] = re.compile(r"\bsudo\b", re.IGNORECASE)
-_SUDO_PROSE_NEXT_RE: Final[re.Pattern[str]] = re.compile(
-    r"\s+(?:or|and|too|is|are|does|when|if|then)\b", re.IGNORECASE
-)
+_SUDO_PROSE_NEXT_RE: Final[re.Pattern[str]] = re.compile(r"\s+(?:or|and|too|is|are|does|when|if|then)\b", re.IGNORECASE)
 _EXEC_WORD_LIST_RE: Final[re.Pattern[str]] = re.compile(r"(?:fork|spawn|exec|child_process)\b")
 
 
@@ -4684,6 +4682,26 @@ def _sudo_only_prose(line: str) -> bool:
     names a command in a sentence, it is not the command being run."""
     hits = list(_SUDO_WORD_RE.finditer(line))
     return bool(hits) and all(_SUDO_PROSE_NEXT_RE.match(line, h.end()) for h in hits)
+
+
+_EXEC_WORD_RE: Final[re.Pattern[str]] = re.compile(r"\b(?:fork|spawn|exec|child_process)\b")
+_STRING_QUOTES: Final[str] = "\"'`"
+
+
+def _exec_words_all_quoted(line: str, match: str) -> bool:
+    """True iff every fork/spawn/exec/child_process word inside ``match`` is a whole quoted string literal
+    (issue #333): a table of command names, not a call. One bare word makes it False."""
+    at = line.find(match)
+    words = list(_EXEC_WORD_RE.finditer(match))
+    if at < 0 or not words:
+        return False
+    for w in words:
+        i, j = at + w.start(), at + w.end()
+        before = line[i - 1] if i > 0 else ""
+        after = line[j] if j < len(line) else ""
+        if not before or before not in _STRING_QUOTES or after != before:
+            return False
+    return True
 
 
 _CRONTAB_COMPARE_RE: Final[re.Pattern[str]] = re.compile(
@@ -5533,6 +5551,10 @@ def classify(
     if rule_id == "PRIVILEGE_ESC" and _is_js_comment_line(line) and _sudo_only_prose(line):
         return "safe_literal"
     if rule_id == "RESOURCE_ABUSE" and _is_js_comment_line(line) and _EXEC_WORD_LIST_RE.match(match):
+        return "safe_literal"
+    # issue #333 — a table of command names: every fork/spawn/exec word of the match is a whole quoted
+    # string literal ("exec"), so the line lists names and calls nothing. A call, or one bare word, fires.
+    if rule_id == "RESOURCE_ABUSE" and _EXEC_WORD_LIST_RE.match(match) and _exec_words_all_quoted(line, match):
         return "safe_literal"
 
     # r07 jarrodwatts FP iter1 (2026-05-28) — TOOL_SHADOW pattern fires
