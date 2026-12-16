@@ -2100,6 +2100,8 @@ def _parse_owner_repo_from_remote(remote_url: str) -> tuple[str, str] | None:
 # setting that would silently retarget an IRREVERSIBLE release push without the
 # operator naming the remote on this run (owner decision pending).
 _PUBLISH_REMOTE_ENV = "CPV_PUBLISH_REMOTE"
+# Set by `--release-reviewed` for its tag-only push: the tags being released, comma-joined.
+_REVIEWED_TAGS_ENV = "CPV_REVIEWED_RELEASE_TAGS"
 _REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _publish_remote_override: str | None = None
 _publish_remote_cache: str | None = None
@@ -2711,20 +2713,32 @@ def _called_by_publish_orchestrator(root: Path, ancestry: list | None = None) ->
 
 
 def _release_reviewed_in_flight(root: Path, ancestry: list | None = None) -> bool:
-    """True when THIS repo's publish.py is an ancestor running in --release-reviewed mode.
+    """True only inside the tag-only push that `stage_release_reviewed` makes.
 
-    Matches whole argv words, not substrings: `/other/scripts/publish.py` contains
-    `scripts/publish.py` and must not qualify (a foreign process could otherwise
-    switch off the version-bump check by naming itself that way).
+    All three must hold, so a stray push cannot switch the version-bump check off:
+    * this repo's publish.py is an ancestor running `--release-reviewed` (whole argv
+      words, not substrings: `/other/scripts/publish.py` contains `scripts/publish.py`);
+    * the one-shot env marker `CPV_REVIEWED_RELEASE_TAGS` names the tags being released;
+    * a `git push` ancestor pushes ONLY those tags (no branch ref).
     """
+    reviewed_tags = {t for t in os.environ.get(_REVIEWED_TAGS_ENV, "").split(",") if t}
+    if not reviewed_tags:
+        return False
     expected_abs = str((root / "scripts" / "publish.py").resolve())
+    publisher = False
+    tag_only_push = False
     for _pid, cmdline in (_get_process_ancestry() if ancestry is None else ancestry):
         words = cmdline.split()
-        if "--gate" in words or "--release-reviewed" not in words:
-            continue
-        if expected_abs in words or "scripts/publish.py" in words or "./scripts/publish.py" in words:
-            return True
-    return False
+        if "--gate" not in words and "--release-reviewed" in words and (
+            expected_abs in words or "scripts/publish.py" in words or "./scripts/publish.py" in words
+        ):
+            publisher = True
+        if "push" in words and any(w == "git" or w.endswith("/git") for w in words):
+            positional = [w for w in words[words.index("push") + 1:] if not w.startswith("-")]
+            # positional[0] is the remote; everything after it must be a reviewed tag.
+            if len(positional) >= 2 and set(positional[1:]) <= reviewed_tags:
+                tag_only_push = True
+    return publisher and tag_only_push
 
 
 def _push_in_flight(ancestry: list | None = None) -> bool | None:
@@ -3135,8 +3149,19 @@ def _git_tracked_only(root: Path, candidates: list[Path]) -> list[Path] | None:
 
 
 # Own bound for `claude plugin test`: independent of the pytest budget so that
-# the pytest-timeout migrator keeps recognising old publish.py files by shape.
+# the pytest-timeout migrator keeps recognizing old publish.py files by shape.
 _MOD_TEST_TIMEOUT_S = 1800.0
+_MOD_TEST_TIMEOUT_ENV = "CPV_MOD_TEST_TIMEOUT"
+
+
+def _mod_test_timeout() -> float:
+    """Seconds allowed for `claude plugin test`; a positive env value widens or narrows it."""
+    try:
+        value = float(os.environ.get(_MOD_TEST_TIMEOUT_ENV, ""))
+    except ValueError:
+        return _MOD_TEST_TIMEOUT_S
+    return value if value > 0 else _MOD_TEST_TIMEOUT_S
+
 _MOD_TEST_SKIP_DIRS = frozenset({".git", ".venv", "node_modules", ".claude", "reports", "reports_dev", "dist", "build"})
 
 
@@ -3186,12 +3211,12 @@ def _mod_test_gate(root: Path) -> int:
     if not _has_mod_test_file(root):
         cprint(f"  {RED}BLOCKED: mod ships no *.test.ts or *.test.tsx file.{NC}")
         return 1
-    if shutil.which("claude") is None:
+    if _exe("claude") == "claude":  # _exe returns the bare name only when claude is not on PATH
         cprint(f"  {RED}BLOCKED: the claude CLI is not on PATH; it is needed to test a mod.{NC}")
         return 1
     try:
-        r = run(["claude", "plugin", "test", str(root)], cwd=root, check=False,
-                timeout=_MOD_TEST_TIMEOUT_S)
+        r = run_program("claude", ["plugin", "test", str(root)], cwd=root, check=False,
+                        timeout=_mod_test_timeout())
     except (subprocess.TimeoutExpired, OSError) as exc:
         cprint(f"  {RED}BLOCKED: claude plugin test did not finish: {exc}{NC}")
         return 1
@@ -5460,17 +5485,23 @@ def _git_value(root: Path, args: list[str]) -> str:
 
 
 def _default_branch_names(root: Path, remote: str) -> tuple[str, ...]:
-    """The remote's real default branch (from refs/remotes/<remote>/HEAD), else main/master.
+    """The remote's real default branch, else main/master.
 
     Issue #313 review: a repo whose default branch is neither main nor master (trunk,
     develop) must still be refused by --prepare and accepted by --release-reviewed.
+    Order: the remote itself (`ls-remote --symref`, never stale), then the local
+    refs/remotes/<remote>/HEAD, then the main/master fallback.
     """
+    for line in _git_value(root, ["ls-remote", "--symref", remote, "HEAD"]).splitlines():
+        if line.startswith("ref: refs/heads/") and line.endswith("\tHEAD"):
+            name = line[len("ref: refs/heads/"):-len("\tHEAD")]
+            if name:
+                return (name,)
     ref = _git_value(root, ["symbolic-ref", "--short", "-q", f"refs/remotes/{remote}/HEAD"])
     prefix = f"{remote}/"
     if ref.startswith(prefix) and len(ref) > len(prefix):
         return (ref[len(prefix):],)
     return _DEFAULT_BRANCH_NAMES
-
 
 def stage_prepare_commit(root: Path, new_ver: str, dry_run: bool) -> None:
     """--prepare (issue #313): commit the version bump, badges and changelog on a
@@ -5574,7 +5605,7 @@ def stage_release_reviewed(root: Path, dry_run: bool) -> str:
         _res = git_with_retry(
             _resolve_argv0(["git", "push", "--atomic", publish_remote, *tags]),
             cwd=str(root), timeout=_PUSH_TIMEOUT_SEC, max_attempts=_PUSH_MAX_ATTEMPTS,
-            env={**os.environ, _PUBLISH_REMOTE_ENV: publish_remote},
+            env={**os.environ, _PUBLISH_REMOTE_ENV: publish_remote, _REVIEWED_TAGS_ENV: ",".join(tags)},
         )
     except subprocess.CalledProcessError as _exc:
         if _exc.output:

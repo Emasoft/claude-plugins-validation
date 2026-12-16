@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -42,14 +41,22 @@ _PARAMS = PluginParams(
 
 def _load(calls: list[list[str]], exit_code: int, which: str | None) -> dict[str, Any]:
     tree = ast.parse(gen_publish_py(_PARAMS))
-    wanted = {"_MOD_TEST_TIMEOUT_S", "_MOD_TEST_SKIP_DIRS", "_is_mod", "_has_mod_test_file", "_mod_test_gate"}
+    wanted = {
+        "_MOD_TEST_TIMEOUT_S",
+        "_MOD_TEST_TIMEOUT_ENV",
+        "_mod_test_timeout",
+        "_MOD_TEST_SKIP_DIRS",
+        "_is_mod",
+        "_has_mod_test_file",
+        "_mod_test_gate",
+    }
     keep = [
         n
         for n in tree.body
         if (isinstance(n, ast.FunctionDef) and n.name in wanted)
         or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
     ]
-    assert len(keep) == 5, "emitted publish.py lost the mod test gate"
+    assert len(keep) == 7, "emitted publish.py lost the mod test gate"
     # Import the two emitted functions as a real module (no exec/eval); the
     # names they use are then replaced on the module, which they read at call time.
     workdir = Path(tempfile.mkdtemp(prefix="emitted-mod-gate-"))
@@ -64,22 +71,23 @@ def _load(calls: list[list[str]], exit_code: int, which: str | None) -> dict[str
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    def fake_run(cmd: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+    def fake_run(program: str, args: list[str], **_kw: Any) -> subprocess.CompletedProcess[str]:
+        cmd = [program, *args]
         calls.append(cmd)
         if exit_code < 0:
-            raise subprocess.TimeoutExpired(cmd, 1)
+            raise OSError("exec failed")
         return subprocess.CompletedProcess(cmd, exit_code)
 
     namespace = vars(mod)
     namespace.update(
-        shutil=SimpleNamespace(which=lambda _name: which),
+        _exe=lambda name: which or name,  # the emitted _exe returns the bare name when absent
         cprint=lambda _msg: None,
         BOLD="",
         RED="",
         GREEN="",
         NC="",
         _test_suite_timeout=lambda: 5.0,
-        run=fake_run,
+        run_program=fake_run,
     )
     return namespace
 
@@ -174,9 +182,39 @@ def test_both_test_stages_call_the_gate() -> None:
         assert called, f"{stage} no longer calls _mod_test_gate"
 
 
-@pytest.mark.skipif(shutil.which("claude") is None, reason="claude CLI not installed")
-def test_real_claude_plugin_test_command_exists() -> None:
-    r = subprocess.run(  # noqa: S603
-        ["claude", "plugin", "test", "--help"], capture_output=True, text=True, check=False
+def _real_mod(root: Path, body: str) -> Path:
+    """A minimal real mod: manifest, hooks.json naming one module, and one test file."""
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": "fx", "version": "0.1.0", "description": "fx"}), encoding="utf-8"
     )
-    assert r.returncode == 0 and "Run a mod's tests" in r.stdout
+    (root / "hooks").mkdir()
+    (root / "hooks" / "hooks.json").write_text(json.dumps({"modules": ["./register.ts"]}), encoding="utf-8")
+    (root / "hooks" / "register.ts").write_text(
+        "export const register = (_on: unknown, _o: unknown) => {}\n", encoding="utf-8"
+    )
+    (root / "hooks" / "x.test.ts").write_text(
+        "import { test, expect } from 'claude-code/testing'\n" + body + "\n", encoding="utf-8"
+    )
+    return root
+
+
+@pytest.mark.skipif(shutil.which("claude") is None, reason="claude CLI not installed")
+def test_real_claude_plugin_test_exit_codes_match_what_the_gate_relies_on(tmp_path: Path) -> None:
+    passing = _real_mod(tmp_path / "pass", "test('ok', () => { expect(1).toBe(1) })")
+    failing = _real_mod(tmp_path / "fail", "test('bad', () => { expect(1).toBe(2) })")
+    ok = subprocess.run(["claude", "plugin", "test", str(passing)], capture_output=True, text=True, check=False)  # noqa: S603
+    bad = subprocess.run(["claude", "plugin", "test", str(failing)], capture_output=True, text=True, check=False)  # noqa: S603
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert bad.returncode != 0, bad.stdout + bad.stderr
+
+
+def test_mod_test_timeout_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ns = _load([], 0, "/bin/claude")
+    monkeypatch.delenv("CPV_MOD_TEST_TIMEOUT", raising=False)
+    assert ns["_mod_test_timeout"]() == 1800.0
+    monkeypatch.setenv("CPV_MOD_TEST_TIMEOUT", "42")
+    assert ns["_mod_test_timeout"]() == 42.0
+    for junk in ("0", "-5", "abc"):
+        monkeypatch.setenv("CPV_MOD_TEST_TIMEOUT", junk)
+        assert ns["_mod_test_timeout"]() == 1800.0

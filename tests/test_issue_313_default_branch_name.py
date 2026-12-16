@@ -21,6 +21,8 @@ def _make_trunk_default(repo) -> None:
     _git(repo, "branch", "-m", "trunk")
     _git(repo, "push", "-q", "origin", "trunk")
     _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    bare = _git(repo, "remote", "get-url", "origin").strip()
+    _git(repo, "-C", bare, "symbolic-ref", "HEAD", "refs/heads/trunk")
 
 
 def _prepared_release(repo) -> None:
@@ -88,25 +90,67 @@ def test_a_second_prepare_on_the_same_branch_is_a_clean_no_op(emitted, rerun_rep
     assert "already prepared" in capsys.readouterr().out
 
 
-def test_gate_g1_accepts_equal_versions_only_for_a_reviewed_release(emitted, tmp_path) -> None:
+def test_g1_exemption_needs_publisher_marker_and_a_tag_only_push(emitted, tmp_path, monkeypatch) -> None:
     root = tmp_path
     abs_publish = str((root / "scripts" / "publish.py").resolve())
-    reviewed = [(1, f"python {abs_publish} --release-reviewed")]
-    assert emitted._release_reviewed_in_flight(root, reviewed) is True
-    assert emitted._release_reviewed_in_flight(root, [(1, "python scripts/publish.py --release-reviewed")]) is True
-    # the gate run itself, a normal publish, another repo and no ancestor must not qualify
-    assert (
-        emitted._release_reviewed_in_flight(root, [(1, "python scripts/publish.py --gate --release-reviewed")]) is False
-    )
-    assert emitted._release_reviewed_in_flight(root, [(1, "python scripts/publish.py --minor")]) is False
-    assert (
-        emitted._release_reviewed_in_flight(root, [(1, "python /other/scripts/publish.py --release-reviewed")]) is False
-    )
-    assert emitted._release_reviewed_in_flight(root, []) is False
+    publisher = (1, f"python {abs_publish} --release-reviewed")
+    tag_push = (2, "git push --atomic origin v0.1.0 p--v0.1.0")
+    branch_push = (2, "git push origin main v0.1.0")
+    monkeypatch.setenv("CPV_REVIEWED_RELEASE_TAGS", "v0.1.0,p--v0.1.0")
+    ok = emitted._release_reviewed_in_flight
+    assert ok(root, [publisher, tag_push]) is True
+    assert ok(root, [(1, "python scripts/publish.py --release-reviewed"), tag_push]) is True
+    # a branch ref in the push, a missing push, or a missing publisher must not qualify
+    assert ok(root, [publisher, branch_push]) is False
+    assert ok(root, [publisher]) is False
+    assert ok(root, [tag_push]) is False
+    # the gate run itself, a normal publish, another repo and no ancestry must not qualify
+    assert ok(root, [(1, "python scripts/publish.py --gate --release-reviewed"), tag_push]) is False
+    assert ok(root, [(1, "python scripts/publish.py --minor"), tag_push]) is False
+    assert ok(root, [(1, "python /other/scripts/publish.py --release-reviewed"), tag_push]) is False
+    assert ok(root, []) is False
+    # without the env marker nothing qualifies, even with a perfect ancestry
+    monkeypatch.delenv("CPV_REVIEWED_RELEASE_TAGS")
+    assert ok(root, [publisher, tag_push]) is False
 
 
-def test_g1_consults_the_reviewed_release_check_before_blocking(emitted) -> None:
+def test_g1_exempts_only_inside_the_equal_version_branch(emitted) -> None:
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(emitted.run_gate)))
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If) and "_release_reviewed_in_flight" in ast.unparse(node.test):
+            found.append(ast.unparse(node.test))
+    assert len(found) == 1
+    assert "local_ver == remote_ver" in found[0]
+
+
+def test_the_reviewed_push_sets_the_env_marker(emitted) -> None:
     import inspect
 
-    src = inspect.getsource(emitted.run_gate)
-    assert src.index("_release_reviewed_in_flight(") < src.index("BLOCKED: Version not bumped")
+    src = inspect.getsource(emitted.stage_release_reviewed)
+    assert "_REVIEWED_TAGS_ENV:" in src and "git push" in src
+
+
+def _remote_head(repo, branch: str) -> None:
+    bare = _git(repo, "remote", "get-url", "origin").strip()
+    _git(repo, "-C", bare, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+
+
+def test_default_branch_is_read_from_the_remote_when_origin_head_is_missing(emitted, rerun_repo) -> None:
+    _git(rerun_repo, "branch", "-m", "trunk")
+    _git(rerun_repo, "push", "-q", "origin", "trunk")
+    _remote_head(rerun_repo, "trunk")
+    assert emitted._default_branch_names(rerun_repo, "origin") == ("trunk",)
+
+
+def test_a_stale_local_origin_head_loses_to_the_remote(emitted, rerun_repo) -> None:
+    _git(rerun_repo, "branch", "-m", "trunk")
+    _git(rerun_repo, "push", "-q", "origin", "trunk")
+    _git(rerun_repo, "update-ref", "refs/remotes/origin/old", "HEAD")
+    _git(rerun_repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/old")
+    _remote_head(rerun_repo, "trunk")
+    assert emitted._default_branch_names(rerun_repo, "origin") == ("trunk",)
