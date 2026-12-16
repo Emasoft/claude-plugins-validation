@@ -4873,6 +4873,17 @@ def _redos_match_in_proven_linear_regex(line: str, match: str, source: str = "")
 _REGEXP_STRING_PART_RE: Final[re.Pattern[str]] = re.compile(
     r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`((?:[^`\\]|\\.)*)`"
 )
+
+
+def _blank_quoted_regexp_literals(arg: str) -> str:
+    """``arg`` with the text of every single- and double-quoted literal emptied (``""``).
+    Issue 356: only code can name a request source, so the user-source search must not read a
+    flag name such as ``"--body"``. A template literal is consumed whole and kept as written,
+    so an apostrophe or quote inside it can never pair with a later quote and hide a
+    ``${req.body}`` hole between them."""
+    return _REGEXP_STRING_PART_RE.sub(lambda m: m.group(0) if m.group(3) is not None else '""', arg)
+
+
 # Neutral single-char placeholder for an identifier gap when assembling the
 # concatenation skeleton. A literal control char participates structurally like
 # any other literal char, so a nesting assembled ACROSS the concatenation
@@ -5210,8 +5221,11 @@ def _new_regexp_is_provably_linear(line: str, source: str = "") -> bool:
     if arg is None:
         return False
     # A user/request source anywhere in the pattern expression → attacker can
-    # supply a catastrophic pattern even with no visible nesting → fire.
-    if _REGEXP_USER_SOURCE_RE.search(arg):
+    # supply a catastrophic pattern even with no visible nesting → fire. Issue 356: only CODE can
+    # name a request source; the text inside a QUOTED literal (a flag name such as "--body") is a
+    # value, so it is blanked before the search. Template literals are kept whole, because a
+    # ${...} hole in them is code (fail closed).
+    if _REGEXP_USER_SOURCE_RE.search(_blank_quoted_regexp_literals(arg)):
         return False
 
     # Walk the concatenation, collecting each string-literal's inner content and
