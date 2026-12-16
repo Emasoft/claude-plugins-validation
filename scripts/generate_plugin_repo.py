@@ -2710,6 +2710,23 @@ def _called_by_publish_orchestrator(root: Path, ancestry: list | None = None) ->
     return False
 
 
+def _release_reviewed_in_flight(root: Path, ancestry: list | None = None) -> bool:
+    """True when THIS repo's publish.py is an ancestor running in --release-reviewed mode.
+
+    Matches whole argv words, not substrings: `/other/scripts/publish.py` contains
+    `scripts/publish.py` and must not qualify (a foreign process could otherwise
+    switch off the version-bump check by naming itself that way).
+    """
+    expected_abs = str((root / "scripts" / "publish.py").resolve())
+    for _pid, cmdline in (_get_process_ancestry() if ancestry is None else ancestry):
+        words = cmdline.split()
+        if "--gate" in words or "--release-reviewed" not in words:
+            continue
+        if expected_abs in words or "scripts/publish.py" in words or "./scripts/publish.py" in words:
+            return True
+    return False
+
+
 def _push_in_flight(ancestry: list | None = None) -> bool | None:
     """Is a `git push` actually being attempted right now? (issue cpv#192)
 
@@ -3306,6 +3323,11 @@ def run_gate(root: Path) -> int:
                 return 1
         elif remote_ver is None:
             cprint(f"  {YELLOW}No publish remote configured or it has no branch yet (first push) — skipping version-bump check.{NC}")
+        elif local_ver == remote_ver and _release_reviewed_in_flight(root, _ancestry):
+            # Issue #313 review: --release-reviewed releases a commit that is ALREADY the remote
+            # tip, so local == remote is the expected state, not a skipped bump. The hook fires
+            # for its tag-only push; without this G1 would block every reviewed release.
+            cprint(f"  {GREEN}Reviewed release of {local_ver}: the version is already on {matched_ref} by design.{NC}")
         elif local_ver == remote_ver:
             # Same principle as G0 (issue cpv#192): "version must be bumped"
             # is an invariant about a PUSH. During a real publish the bump has

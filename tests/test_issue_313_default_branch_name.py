@@ -86,3 +86,27 @@ def test_a_second_prepare_on_the_same_branch_is_a_clean_no_op(emitted, rerun_rep
     emitted.stage_prepare_commit(rerun_repo, "0.3.0", False)
     assert _git(rerun_repo, "rev-parse", "HEAD").strip() == head, "a second commit was made"
     assert "already prepared" in capsys.readouterr().out
+
+
+def test_gate_g1_accepts_equal_versions_only_for_a_reviewed_release(emitted, tmp_path) -> None:
+    root = tmp_path
+    abs_publish = str((root / "scripts" / "publish.py").resolve())
+    reviewed = [(1, f"python {abs_publish} --release-reviewed")]
+    assert emitted._release_reviewed_in_flight(root, reviewed) is True
+    assert emitted._release_reviewed_in_flight(root, [(1, "python scripts/publish.py --release-reviewed")]) is True
+    # the gate run itself, a normal publish, another repo and no ancestor must not qualify
+    assert (
+        emitted._release_reviewed_in_flight(root, [(1, "python scripts/publish.py --gate --release-reviewed")]) is False
+    )
+    assert emitted._release_reviewed_in_flight(root, [(1, "python scripts/publish.py --minor")]) is False
+    assert (
+        emitted._release_reviewed_in_flight(root, [(1, "python /other/scripts/publish.py --release-reviewed")]) is False
+    )
+    assert emitted._release_reviewed_in_flight(root, []) is False
+
+
+def test_g1_consults_the_reviewed_release_check_before_blocking(emitted) -> None:
+    import inspect
+
+    src = inspect.getsource(emitted.run_gate)
+    assert src.index("_release_reviewed_in_flight(") < src.index("BLOCKED: Version not bumped")
