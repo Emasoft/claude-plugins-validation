@@ -4355,7 +4355,7 @@ _DEFERRED_LISTING: dict[str, str] = {}
 
 
 def _plugin_repo_has_no_commits(slug: str) -> bool:
-    """True only when GitHub says the repository is empty or does not exist yet (409 or 404).
+    """True only when GitHub answers that the repository exists but is empty (HTTP 409).
 
     Any other failure (no network, auth, rate limit) is not proof, so it returns False and the
     caller keeps the listing check blocking: a cannot-check never relaxes a gate."""
@@ -4367,7 +4367,7 @@ def _plugin_repo_has_no_commits(slug: str) -> bool:
     if r.returncode == 0:
         return False
     err = (r.stderr + r.stdout).lower()
-    return "git repository is empty" in err or "not found" in err
+    return "git repository is empty" in err
 
 
 def _verify_deferred_listing(root: Path, dry_run: bool) -> None:

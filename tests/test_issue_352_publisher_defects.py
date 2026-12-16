@@ -263,12 +263,12 @@ def _stub_gh_api(monkeypatch, emitted, result: _Run) -> None:
     [
         (_Run(0, "[{}]"), False),
         (_Run(1, "", "gh: Git Repository is empty. (HTTP 409)"), True),
-        (_Run(1, "", "gh: Not Found (HTTP 404)"), True),
+        (_Run(1, "", "gh: Not Found (HTTP 404)"), False),
         (_Run(1, "", "error connecting to api.github.com"), False),
         (_Run(1, "", "gh: Bad credentials (HTTP 401)"), False),
     ],
 )
-def test_item2_only_an_empty_or_missing_repository_counts_as_a_first_publish(monkeypatch, emitted, result, expected):
+def test_item2_only_an_empty_repository_counts_as_a_first_publish(monkeypatch, emitted, result, expected):
     _stub_gh_api(monkeypatch, emitted, result)
     assert emitted._plugin_repo_has_no_commits("o/r") is expected
 
