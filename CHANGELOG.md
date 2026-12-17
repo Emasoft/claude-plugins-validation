@@ -2,6 +2,16 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.7] - 2026-12-17
+
+### Bug Fixes
+
+- Every CPV skill is named in cpv-the-skills-menu, enforced by a test (card JV1Z1EI5)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests for the menu and oxlint fixes
+
 ## [5.38.6] - 2026-12-17
 
 ### Documentation
