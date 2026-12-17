@@ -410,3 +410,29 @@ def test_generated_readme_never_has_two_blank_lines_in_a_row(owner: str, marketp
     assert "\n\n\n" not in readme
     assert "## License" in readme
     assert ("## Marketplace" in readme) == bool(marketplace)
+
+
+def test_generated_readme_code_fences_all_have_a_language() -> None:
+    """markdownlint MD040: the Project Structure fence of a generated README had no language tag.
+
+    Strict validation of a scaffold reported "Code block at line 113 missing language tag" for that
+    fence. Every opening fence must now carry a language (text for the tree).
+    """
+    from generate_plugin_repo import gen_readme  # noqa: PLC0415
+
+    params = PluginParams(
+        name="demo-plugin",
+        description="demo",
+        author="Emasoft",
+        author_email="demo@example.com",
+        github_owner="Emasoft",
+        marketplace="demo-mp",
+    )
+    inside = False
+    untagged = []
+    for number, line in enumerate(gen_readme(params).splitlines(), start=1):
+        if line.startswith("```"):
+            if not inside and line.strip() == "```":
+                untagged.append(number)
+            inside = not inside
+    assert untagged == [], f"opening code fences without a language at README lines {untagged}"

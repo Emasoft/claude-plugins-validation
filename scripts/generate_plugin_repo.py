@@ -1353,7 +1353,7 @@ uv run mypy scripts/
 
 ## Project Structure
 
-```
+```text
 {repo}/
 ├── .claude-plugin/
 │   └── plugin.json          # Plugin manifest
