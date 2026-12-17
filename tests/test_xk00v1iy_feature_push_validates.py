@@ -385,3 +385,28 @@ def test_generated_readme_with_an_owner_and_no_marketplace_has_no_empty_link_tex
         marketplace="demo-mp",
     )
     assert "[demo-mp marketplace](https://github.com/Emasoft/demo-mp)" in gen_readme(with_mp)
+
+
+@pytest.mark.parametrize("owner", ["Emasoft", ""])
+@pytest.mark.parametrize("marketplace", ["", "demo-mp"])
+def test_generated_readme_never_has_two_blank_lines_in_a_row(owner: str, marketplace: str) -> None:
+    """markdownlint MD012: dropping the empty Marketplace section must not leave a double blank line.
+
+    The 5.39.0 guard removed the empty "[ marketplace]" link but left the template's own blank lines
+    around the empty section, so a plugin generated without --marketplace still failed strict
+    validation with two MD012 NITs at the section's place.
+    """
+    from generate_plugin_repo import gen_readme  # noqa: PLC0415
+
+    params = PluginParams(
+        name="demo-plugin",
+        description="demo",
+        author="Emasoft",
+        author_email="demo@example.com",
+        github_owner=owner,
+        marketplace=marketplace,
+    )
+    readme = gen_readme(params)
+    assert "\n\n\n" not in readme
+    assert "## License" in readme
+    assert ("## Marketplace" in readme) == bool(marketplace)
