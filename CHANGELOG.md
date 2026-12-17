@@ -2,6 +2,26 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.0] - 2026-12-17
+
+### Bug Fixes
+
+- **hooks:** Rename the generated hook loop variable so a fresh scaffold passes cspell (TRDD-XK00V1IY)
+
+### Features
+
+- **hooks:** Validate the pushed commit on feature-branch pushes (TRDD-XK00V1IY, #283)
+
+### Miscellaneous Tasks
+
+- Re-derive the CLAUDE.md test-file count and regenerate both hash manifests (TRDD-XK00V1IY)
+- Regenerate both hash manifests after the generated-hook rename (TRDD-XK00V1IY)
+- Regenerate both hash manifests after the glob test cases (TRDD-XK00V1IY)
+
+### Testing
+
+- **hooks:** Reject glob-like commit ids in --validate-commit (TRDD-XK00V1IY)
+
 ## [5.38.9] - 2026-12-17
 
 ### Bug Fixes
