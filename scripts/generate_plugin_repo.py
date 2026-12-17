@@ -4998,7 +4998,10 @@ def _gh_json(args: list[str]) -> "object | None":
     if res.returncode != 0:
         return None
     try:
-        return json.loads(res.stdout)
+        # Why: json.loads returns Any, and the generated pyproject sets warn_return_any, so returning
+        # it directly fails the plugin mypy gate (no-any-return) at publish time.
+        parsed: object = json.loads(res.stdout)
+        return parsed
     except ValueError:
         return None
 

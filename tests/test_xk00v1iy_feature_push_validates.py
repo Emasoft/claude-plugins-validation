@@ -436,3 +436,37 @@ def test_generated_readme_code_fences_all_have_a_language() -> None:
                 untagged.append(number)
             inside = not inside
     assert untagged == [], f"opening code fences without a language at README lines {untagged}"
+
+
+def test_generated_publish_py_passes_the_generated_mypy_settings(tmp_path: Path) -> None:
+    """The publisher a scaffold gets must pass the mypy settings the same scaffold ships.
+
+    The generated pyproject sets warn_return_any, and the generated publish.py returned the Any of
+    json.loads from a function declared "object | None" (mypy no-any-return at scripts/publish.py).
+    publish.py runs mypy as gate 3, so --prepare and --release-reviewed stopped there on a fresh
+    scaffold. CPV runs mypy only on its own scripts, so nothing caught it.
+    """
+    pytest.importorskip("mypy")
+    from generate_plugin_repo import gen_publish_py  # noqa: PLC0415
+
+    params = PluginParams(
+        name="demo-plugin",
+        description="demo",
+        author="Emasoft",
+        author_email="demo@example.com",
+        github_owner="Emasoft",
+        marketplace="demo-mp",
+    )
+    target = tmp_path / "publish.py"
+    target.write_text(gen_publish_py(params), encoding="utf-8")
+    config = tmp_path / "mypy.ini"
+    config.write_text("[mypy]\npython_version = 3.12\nwarn_return_any = True\nignore_missing_imports = True\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "mypy", "--config-file", str(config), "--cache-dir", str(tmp_path / ".mypy"), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    assert "no-any-return" not in result.stdout, result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
