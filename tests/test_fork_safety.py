@@ -264,6 +264,17 @@ def test_gate_3c_timeout_is_typo_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     assert publish._fork_parity_timeout() == 42.5
 
 
+def test_gate_3c_default_is_never_below_the_suite_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gate 3c re-runs the whole suite, so its default deadline may not be shorter than
+    the Gate 2 suite budget. A shorter one failed a slow but healthy run on 2026-12-17
+    (5.38.7 publish at host load 66-83); the generated publisher already ties the two."""
+    sys.path.insert(0, str(_SCRIPTS))
+    import publish  # noqa: PLC0415
+
+    monkeypatch.delenv("PLUGIN_FORK_PARITY_TIMEOUT", raising=False)
+    assert publish._fork_parity_timeout() >= publish._TEST_SUITE_TIMEOUT_SEC
+
+
 def test_both_known_pool_sites_are_compliant() -> None:
     """Name the two sites explicitly so a refactor that moves them somewhere
     unpoliced is visible rather than silently losing coverage."""

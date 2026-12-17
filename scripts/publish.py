@@ -1892,11 +1892,15 @@ def stage_ci_preflight(plugin_root: Path) -> int:
 
 
 _FORK_PARITY_TIMEOUT_ENV = "PLUGIN_FORK_PARITY_TIMEOUT"
-# ~11x the 162s measured on CPV's own suite. Generous on purpose: this deadline
-# exists to catch a DEADLOCK (unbounded), not to police a slow machine, and a
-# budget tight enough to trip under load would be the timing-calibrated-test
-# mistake this repo has already paid for three times.
-_DEFAULT_FORK_PARITY_TIMEOUT = 1800.0
+# Same budget as the Gate 2 suite run (_TEST_SUITE_TIMEOUT_SEC): this probe re-runs
+# that very suite, so a deadline below it fails a slow-but-healthy run. History:
+# 1800s was ~11x the 162s the suite took once; the suite is now ~21k tests and Gate 2
+# alone measured 1666s on a loaded host (TRDD-JXAW21GA), and the 2026-12-17 5.38.7
+# publish timed out here at 1800s at host load 66-83, then passed at load 4 with
+# identical code. The deadline exists to catch a DEADLOCK (unbounded), not to police
+# a slow machine; a real hang still blocks, only after the suite budget. Patience only:
+# the suite still runs in full and must pass.
+_DEFAULT_FORK_PARITY_TIMEOUT = _TEST_SUITE_TIMEOUT_SEC
 
 
 def _fork_parity_timeout() -> float:
