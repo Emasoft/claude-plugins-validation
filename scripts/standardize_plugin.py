@@ -618,6 +618,19 @@ def _canon_tuple(version: str) -> tuple[int, int, int] | None:
     return None if parsed == (0, 0, 0) else parsed
 
 
+def _missing_canon_functions(text: str) -> list[str] | None:
+    """Top-level functions the freshly rendered canon publish.py defines and ``text`` does not.
+
+    None when the canon cannot be rendered (nothing to compare against). Order follows the canon.
+    """
+    canon = _canonical_publish_py()
+    if canon is None:
+        return None
+    pattern = re.compile(r"^def (\w+)\(", re.MULTILINE)
+    have = set(pattern.findall(text))
+    return [name for name in pattern.findall(canon) if name not in have]
+
+
 def audit_publisher_canon(plugin_path: Path) -> list[AuditItem]:
     """Report whether the plugin's own ``scripts/publish.py`` carries the current canon.
 
@@ -645,7 +658,11 @@ def audit_publisher_canon(plugin_path: Path) -> list[AuditItem]:
         text = publish.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return [AuditItem("publisher", "scripts/publish.py", "WARN", "publish.py is unreadable; its canon version is UNKNOWN")]
-    fix = f"regenerate with: standardize_plugin.py {plugin_path} --force-templates (the old file is kept as publish.py.bak)"
+    fix = (
+        f"regenerate with: standardize_plugin.py {plugin_path} --force-templates "
+        "(the old file is kept as publish.py.bak; add --no-skills-menu for publishing only; "
+        "--force-templates also moves legacy pipeline scripts to scripts_dev/)"
+    )
     m = _PUBLISHER_CANON_RE.search(text)
     if m is None:
         return [
@@ -674,8 +691,8 @@ def audit_publisher_canon(plugin_path: Path) -> list[AuditItem]:
             AuditItem(
                 "publisher",
                 "scripts/publish.py",
-                "PASS",
-                f"publish.py carries canon {baked}; this CPV has no release version ('{want_ref}'), so it was not compared",
+                "WARN",
+                f"publish.py carries canon {baked}, but this CPV has no release version ('{want_ref}'): UNVERIFIED whether that is current",
             )
         ]
     if have < want:
@@ -688,6 +705,23 @@ def audit_publisher_canon(plugin_path: Path) -> list[AuditItem]:
             )
         ]
     note = "" if have == want else f" (newer than this CPV, {want_ref.lstrip('v')}; update CPV, do not regenerate)"
+    if have == want:
+        # The label alone proves nothing: a plain --fix migration stamps the CURRENT version
+        # into an old file. So also check the file still defines what the canon defines.
+        missing = _missing_canon_functions(text)
+        if missing is None:
+            note = " (function cross-check unavailable: the canon could not be rendered)"
+        elif missing:
+            shown = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
+            return [
+                AuditItem(
+                    "publisher",
+                    "scripts/publish.py",
+                    "WARN",
+                    f"publish.py is labelled canon {baked} but lacks {len(missing)} function(s) the canon defines "
+                    f"({shown}): a partial migration, or a deliberate removal; {fix}",
+                )
+            ]
     return [AuditItem("publisher", "scripts/publish.py", "PASS", f"publish.py carries canon {baked}{note}")]
 
 

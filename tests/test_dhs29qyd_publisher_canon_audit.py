@@ -9,6 +9,7 @@ come out differently, and the audit must never write.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -55,9 +56,36 @@ def test_unpinned_canon_warns_as_unknown(tmp_path: Path) -> None:
     assert item.status == "WARN" and "UNKNOWN" in item.message
 
 
+def _current_canon_text() -> str:
+    """The real rendered canon publisher, labelled as the current canon."""
+    canon = sp._canonical_publish_py()
+    assert canon is not None, "the canon must render for this test to mean anything"
+    labelled = re.sub(
+        r'^CANON_VERSION\s*=\s*"[^"\n]*"', f'CANON_VERSION = "{CURRENT}"', canon, count=1, flags=re.MULTILINE
+    )
+    assert f'CANON_VERSION = "{CURRENT}"' in labelled
+    return labelled
+
+
 def test_current_canon_passes(tmp_path: Path) -> None:
-    (item,) = sp.audit_publisher_canon(_plugin(tmp_path, f'CANON_VERSION = "{CURRENT}"\n'))
+    (item,) = sp.audit_publisher_canon(_plugin(tmp_path, _current_canon_text()))
     assert item.status == "PASS" and "newer" not in item.message
+
+
+def test_current_label_on_a_partially_migrated_publisher_warns(tmp_path: Path) -> None:
+    """A plain --fix stamps the current version into an old file. The label alone must not pass."""
+    text = _current_canon_text()
+    assert "def _stage_release_and_wait_for_checks(" in text
+    stale = text.replace("def _stage_release_and_wait_for_checks(", "def _renamed_away(")
+    (item,) = sp.audit_publisher_canon(_plugin(tmp_path, stale))
+    assert item.status == "WARN"
+    assert "_stage_release_and_wait_for_checks" in item.message and "partial migration" in item.message
+
+
+def test_unresolvable_cpv_version_is_unverified_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sp, "_resolved_cpv_ref", lambda: "master")
+    (item,) = sp.audit_publisher_canon(_plugin(tmp_path, f'CANON_VERSION = "{CURRENT}"\n'))
+    assert item.status == "WARN" and "UNVERIFIED" in item.message
 
 
 def test_newer_publisher_passes_and_never_tells_anyone_to_regenerate(tmp_path: Path) -> None:
