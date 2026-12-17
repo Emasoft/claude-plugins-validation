@@ -190,7 +190,7 @@ def test_generated_hook_is_valid_posix_sh(tmp_path: Path) -> None:
 
 # ── (e): --validate-commit accepts only a full lowercase hex id ──
 
-_BAD_IDS = ["HEAD", "main", "-x", "abc123", "A" * 40, "g" * 40, "a" * 41]
+_BAD_IDS = ["HEAD", "main", "-x", "abc123", "A" * 40, "g" * 40, "a" * 41, "*", "a" * 39 + "?", "a" * 38 + "[a]"]
 
 
 @pytest.mark.parametrize("bad", _BAD_IDS)
