@@ -2,6 +2,21 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.1] - 2026-12-17
+
+### Bug Fixes
+
+- **generator:** A README with no marketplace or no GitHub owner has no double blank line (TRDD-XK00V1IY)
+
+### Miscellaneous Tasks
+
+- **hashes:** Regenerate self-hash manifests for the README spacing fix (TRDD-XK00V1IY)
+- **hashes:** Regenerate self-hash manifests for the README spacing fix (TRDD-XK00V1IY)
+
+### Testing
+
+- **hooks:** Raise the hang-detector ceiling of the parallel validate_hooks test from 60s to 300s
+
 ## [5.39.0] - 2026-12-17
 
 ### Bug Fixes
