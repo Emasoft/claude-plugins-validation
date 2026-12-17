@@ -2,6 +2,28 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.8] - 2026-12-17
+
+### Bug Fixes
+
+- **publish:** Gate 3c deadline defaults to the Gate 2 suite budget
+- **standardize:** Publisher audit also catches a partial migration and an unverifiable comparison (card DHS29QYD)
+- **standardize:** Audit message names the profile limit; guidance lists files moved to scripts_dev (card DHS29QYD)
+
+### Documentation
+
+- CLAUDE.md test-file count 806 after the publisher-canon audit test
+
+### Features
+
+- **standardize:** Audit reports a plugin publisher that is behind the canon (card DHS29QYD)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests for the Gate 3c deadline and publisher-canon audit
+- Regenerate self-hash manifests after the publisher audit review fixes
+- Regenerate self-hash manifests
+
 ## [5.38.7] - 2026-12-17
 
 ### Bug Fixes
