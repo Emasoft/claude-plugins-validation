@@ -2,6 +2,25 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.9] - 2026-12-17
+
+### Bug Fixes
+
+- **publish:** Validate the exact committed release candidate before the push ([#283](https://github.com/Emasoft/claude-plugins-validation/issues/283))
+
+### Documentation
+
+- CLAUDE.md test-file count 807 after the committed-candidate gate test
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests
+- Regenerate self-hash manifests
+
+### Testing
+
+- **publish:** Behaviour tests for Gate 11b, a blocking gate stops the release before any push ([#283](https://github.com/Emasoft/claude-plugins-validation/issues/283))
+
 ## [5.38.8] - 2026-12-17
 
 ### Bug Fixes
