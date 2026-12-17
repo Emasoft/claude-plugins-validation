@@ -54,7 +54,7 @@ def _make_plugin(
         subprocess.run(["git", "-C", str(plugin), "config", "user.email", "t@t.t"], capture_output=True, check=False)
         subprocess.run(["git", "-C", str(plugin), "config", "user.name", "T"], capture_output=True, check=False)
         subprocess.run(["git", "-C", str(plugin), "add", "."], capture_output=True, check=False)
-        subprocess.run(["git", "-C", str(plugin), "commit", "-m", "initial"], capture_output=True, check=False)
+        subprocess.run(["git", "-C", str(plugin), "-c", "core.hooksPath=/dev/null", "commit", "-m", "initial"], capture_output=True, check=False)
     return plugin
 
 
@@ -481,7 +481,7 @@ def _make_source_repo(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "s@s.s"], capture_output=True, check=False)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "S"], capture_output=True, check=False)
     subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=False)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", "content"], capture_output=True, check=False)
+    subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "commit", "-m", "content"], capture_output=True, check=False)
     sha = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
