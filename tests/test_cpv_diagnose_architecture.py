@@ -62,7 +62,7 @@ def _init_git(root: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env)
     subprocess.run(["git", "add", "-A"], cwd=root, check=True, env=env)
     subprocess.run(
-        ["git", "commit", "-q", "-m", "init", "--no-gpg-sign"],
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "init", "--no-gpg-sign"],
         cwd=root,
         check=True,
         env=env,
@@ -77,7 +77,7 @@ def _git_add_commit(root: Path, *paths: str) -> None:
     env["GIT_COMMITTER_EMAIL"] = "t@t"
     subprocess.run(["git", "add", "-f", *paths], cwd=root, check=True, env=env)
     subprocess.run(
-        ["git", "commit", "-q", "-m", "more", "--no-gpg-sign"],
+        ["git", "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "more", "--no-gpg-sign"],
         cwd=root,
         check=True,
         env=env,
