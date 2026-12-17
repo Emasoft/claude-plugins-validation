@@ -8144,11 +8144,12 @@ fi
 # Feature-branch-only push, every secret scan passed. TRDD-XK00V1IY: a passing secret scan is
 # not enough: every distinct pushed commit must also pass strict validation of its committed
 # tree (publish.py --validate-commit), or the push is blocked. This runs after the stdin loop,
-# so the validator can never consume git's ref lines; its own stdin is /dev/null as well. The
-# ids were hex-validated when read, so the unquoted list splits into plain words only.
-for vsha in $feature_shas; do
-	if ! run_validate_commit "$vsha"; then
-		echo "BLOCKED: pushed commit $vsha failed strict validation (see above)." >&2
+# so the validator can never consume git's ref lines; its own stdin is /dev/null as well. git hands
+# the hook full object ids; publish.py itself refuses anything that is not a full hex id (exit 2), so
+# a malformed word in the unquoted list below can only block the push, never run anything.
+for pushed_commit in $feature_shas; do
+	if ! run_validate_commit "$pushed_commit"; then
+		echo "BLOCKED: pushed commit $pushed_commit failed strict validation (see above)." >&2
 		echo "         Fix the findings and commit, then push again." >&2
 		exit 1
 	fi

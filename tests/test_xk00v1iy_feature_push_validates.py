@@ -173,7 +173,7 @@ def test_generated_hook_validates_after_the_scan_and_before_the_final_exit() -> 
     text = gen_pre_push_hook(_PARAMS)
     scan = text.index('secret_scan_range "$localsha" "$remotesha" "$short" || scan_failed=1')
     gate = text.index("\trun_release_gate\n\texit $?\nfi\n")
-    validate = text.index('if ! run_validate_commit "$vsha"; then')
+    validate = text.index('if ! run_validate_commit "$pushed_commit"; then')
     final = text.rindex("\nexit 0\n")
     assert scan < gate < validate < final
     assert text.endswith("exit 0\n")
