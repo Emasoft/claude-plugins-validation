@@ -1235,6 +1235,8 @@ Add to your Claude Code configuration:
   ]
 }}
 ```"""
+        # The section brings its own trailing blank line, so an empty section leaves no double blank (MD012).
+        from_github += "\n\n"
         # TRDD-XK00V1IY: guarded like the no-owner branch below. With an empty --marketplace (the CLI
         # default) this rendered "[ marketplace](...)", an MD039 NIT that now blocks the plugin's first
         # feature push, because feature pushes are strict-validated.
@@ -1242,6 +1244,7 @@ Add to your Claude Code configuration:
             f"""## Marketplace
 
 This plugin is available on the [{p.marketplace} marketplace](https://github.com/{owner}/{p.marketplace})."""
+            + "\n\n"
             if p.marketplace
             else ""
         )
@@ -1254,6 +1257,7 @@ This plugin is available on the [{p.marketplace} marketplace](https://github.com
             f"""## Marketplace
 
 This plugin is available on the {p.marketplace} marketplace."""
+            + "\n\n"
             if p.marketplace
             else ""
         )
@@ -1283,9 +1287,7 @@ claude plugin install {p.name}@{p.marketplace if p.marketplace else repo}
 # 3. Restart Claude Code (or run /reload-plugins) to activate
 ```
 
-{from_github}
-
-## Uninstall
+{from_github}## Uninstall
 
 ```bash
 claude plugin uninstall {p.name}
@@ -1367,9 +1369,7 @@ uv run mypy scripts/
 └── .gitignore               # Git ignore rules
 ```
 
-{marketplace_section}
-
-## License
+{marketplace_section}## License
 
 This project is licensed under the {p.license} License. See [LICENSE](LICENSE) for details.
 
