@@ -733,3 +733,13 @@ def test_layout_a_without_origin_only_starts_marketplace_prefetch(tmp_path: Path
         prefetch.marketplace_json.result(timeout=5)
     finally:
         prefetch.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _stub_committed_candidate_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gate 11b needs a real git repository and the real validator; these tests exercise other
+    behaviour of stage_commit_tag_push on fakes. The gate has its own tests in
+    test_issue_283_own_publish_validates_commit.py, including that it runs before the push."""
+    import publish as _publish  # noqa: PLC0415
+
+    monkeypatch.setattr(_publish, "stage_validate_committed_candidate", lambda _root: 0)

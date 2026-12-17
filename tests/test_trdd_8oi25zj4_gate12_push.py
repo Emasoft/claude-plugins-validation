@@ -95,3 +95,13 @@ def test_failed_push_prints_stdout_and_stderr(
     shown = captured.out + captured.err
     assert "HOOK-STDOUT-REFUSAL-MARKER" in shown
     assert "GIT-STDERR-MARKER" in shown
+
+
+@pytest.fixture(autouse=True)
+def _stub_committed_candidate_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gate 11b needs a real git repository and the real validator; these tests exercise other
+    behaviour of stage_commit_tag_push on fakes. The gate has its own tests in
+    test_issue_283_own_publish_validates_commit.py, including that it runs before the push."""
+    import publish as _publish  # noqa: PLC0415
+
+    monkeypatch.setattr(_publish, "stage_validate_committed_candidate", lambda _root: 0)

@@ -40,6 +40,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -3456,6 +3457,75 @@ def stage_release_changes(plugin_root: Path) -> None:
         print(f"{YELLOW}  If one of these belongs in the release, `git add` it BY NAME and re-run.{NC}")
 
 
+def stage_validate_committed_candidate(plugin_root: Path) -> int:
+    """Gate 11b (issue #283): strict-validate the exact COMMITTED release candidate before the push.
+
+    Gate 3 validates the working tree BEFORE the version bump, the manifest refresh and the release
+    commit, so the tree that will actually be released was never validated by this script itself; only
+    the pre-push hook validated it, and a clone without that hook installed (or a reset
+    ``core.hooksPath``) pushes with nothing in between. This checks out HEAD, the commit about to be
+    pushed, detached, in a scratch folder named like the repository, so edited or untracked
+    working-tree files cannot change the verdict, and runs the same strict validator with the integrity
+    check ON and the release-candidate anchor computed for that commit. The scratch folder is NOT under a
+    ``.git`` path: scanners skip such paths, which would turn the check into a vacuous pass.
+
+    Returns 0 only for a clean verdict. A verdict of 1-4, a validator that fails to run (exit 5 or
+    more is not a verdict) and a checkout that cannot be made all BLOCK: an unanswered question is
+    never "clean". The checkout is always removed and pruned afterwards.
+    """
+    print(f"\n{BLUE}═══ Gate 11b: Validate the committed release candidate (issue #283) ═══{NC}")
+    sha = subprocess.run(
+        [_exe("git"), "-C", str(plugin_root), "rev-parse", "--verify", "HEAD^{commit}"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=_RUN_DEFAULT_TIMEOUT_SEC,
+    )
+    if sha.returncode != 0 or not sha.stdout.strip():
+        print(f"{RED}✗ PUBLISH BLOCKED: cannot read HEAD, so the release commit cannot be validated.{NC}",
+              file=sys.stderr)
+        return 1
+    commit = sha.stdout.strip()
+    scratch = Path(tempfile.mkdtemp(prefix="publish-candidate-"))
+    checkout = scratch / (plugin_root.name or "candidate")
+    try:
+        added = subprocess.run(
+            [_exe("git"), "-C", str(plugin_root), "worktree", "add", "--detach", str(checkout), commit],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_RUN_DEFAULT_TIMEOUT_SEC,
+        )
+        if added.returncode != 0:
+            print(f"{RED}✗ PUBLISH BLOCKED: cannot check out the release commit {commit[:8]} to validate it.{NC}",
+                  file=sys.stderr)
+            return 1
+        vresult = run(
+            ["uv", "run", "python", "scripts/validate_plugin.py", ".", "--strict"],
+            cwd=checkout,
+            check=False,
+            env=_release_push_env(checkout),
+            timeout=_VALIDATOR_TIMEOUT_SEC,
+        )
+    finally:
+        subprocess.run([_exe("git"), "-C", str(plugin_root), "worktree", "remove", "--force", str(checkout)],
+                       capture_output=True, text=True, check=False, timeout=_RUN_DEFAULT_TIMEOUT_SEC)
+        shutil.rmtree(scratch, ignore_errors=True)
+        subprocess.run([_exe("git"), "-C", str(plugin_root), "worktree", "prune"], capture_output=True,
+                       text=True, check=False, timeout=_RUN_DEFAULT_TIMEOUT_SEC)
+    if vresult.returncode == 0:
+        print(f"{GREEN}✓ Release commit {commit[:8]} validated (zero blocking issues){NC}")
+        return 0
+    labels = {1: "CRITICAL", 2: "MAJOR", 3: "MINOR", 4: "NIT"}
+    if vresult.returncode in labels:
+        print(f"{RED}✗ PUBLISH BLOCKED: {labels[vresult.returncode]} issues found in the release commit "
+              f"{commit[:8]}.{NC}", file=sys.stderr)
+    else:
+        print(f"{RED}✗ PUBLISH BLOCKED: the validator FAILED TO RUN on the release commit "
+              f"(exit {vresult.returncode}); nothing was validated.{NC}", file=sys.stderr)
+    return vresult.returncode or 1
+
+
 def stage_commit_tag_push(
     plugin_root: Path,
     tag_name: str,
@@ -3585,6 +3655,13 @@ def stage_commit_tag_push(
     # dependent then installed a tree the gates never validated.
     elif not _ensure_tag_at_head(plugin_root, dep_tag_name, dep_tag_name.replace("--v", " ")):
         return 1
+
+    # Issue #283: validate the exact COMMITTED release candidate before anything is pushed. Gate 3
+    # ran before the bump and the release commit, and the pre-push hook that validates again is only
+    # as good as its installation (a fresh clone, or a reset core.hooksPath, has none). A blocking
+    # verdict, a validator that cannot run, or a checkout that cannot be made stops the release here.
+    if (rc := stage_validate_committed_candidate(plugin_root)) != 0:
+        return rc
 
     print(f"\n{BLUE}═══ Gate 12: Push to origin (branch + tags) ═══{NC}")
     # TRDD-bbff5bc5: gh-auth precheck — fail fast with actionable error if
