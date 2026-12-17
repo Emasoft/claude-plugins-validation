@@ -66,6 +66,18 @@ def _stub_bin(
     binp = tmp_path / "bin"
     binp.mkdir(exist_ok=True)
     (binp / "python3").symlink_to(sys.executable)
+    # TRDD-XK00V1IY: the CPV hook validates a feature push with `uv run python scripts/publish.py
+    # --validate-commit <sha>` and blocks when uv is absent. This stub uv forwards
+    # `uv run python ARGS` to the test interpreter (and answers `uv --version`), so the
+    # fixture's stub scripts/publish.py is what runs.
+    uv_stub = binp / "uv"
+    uv_stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "uv 0.0.0-stub"; exit 0; fi\n'
+        'if [ "$1" = "run" ] && [ "$2" = "python" ]; then shift 2; exec python3 "$@"; fi\n'
+        "exit 127\n"
+    )
+    uv_stub.chmod(0o755)
     git_real = shutil.which("git")
     assert git_real, "git must be installed to run these tests"
     if git_eats_stdin or ls_remote_head_branch is not None:
@@ -151,6 +163,19 @@ def _make_repo(
     if set_head:
         _git(repo, "remote", "set-head", remote, default)
     _git(repo, "branch", "feat")
+    # TRDD-XK00V1IY: a feature push now runs `scripts/publish.py --validate-commit <sha>` after a
+    # clean scan. An UNTRACKED stub stands in for it: it appends the sha to VALIDATE_CALLED and
+    # exits with the number in VALIDATE_EXIT (0 when that file is absent).
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "publish.py").write_text(
+        "import pathlib, sys\n"
+        "if sys.argv[1:2] == ['--validate-commit']:\n"
+        "    with open('VALIDATE_CALLED', 'a') as fh:\n"
+        "        fh.write(sys.argv[2] + '\\n')\n"
+        "    p = pathlib.Path('VALIDATE_EXIT')\n"
+        "    sys.exit(int(p.read_text()) if p.exists() else 0)\n"
+        "sys.exit(99)\n"
+    )
     return repo, _git(repo, "rev-parse", "HEAD").stdout.strip()
 
 

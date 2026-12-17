@@ -479,6 +479,9 @@ def run(
 _RELEASE_CANDIDATE_ENV = "PLUGIN_INTEGRITY_RELEASE_CANDIDATE"
 _INTEGRITY_SKIP_VARS = ("PLUGIN_SKIP_GITHUB_INTEGRITY", "CPV_SKIP_GITHUB_INTEGRITY")
 _release_anchor: str | None = None
+# TRDD-XK00V1IY: the only form `--validate-commit` accepts: a full lowercase SHA-1 or SHA-256
+# object id, which is what git hands a pre-push hook. Never a ref name or an option-like value.
+_COMMIT_ID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def _compute_release_anchor(plugin_root: Path) -> str:
@@ -3457,7 +3460,7 @@ def stage_release_changes(plugin_root: Path) -> None:
         print(f"{YELLOW}  If one of these belongs in the release, `git add` it BY NAME and re-run.{NC}")
 
 
-def stage_validate_committed_candidate(plugin_root: Path) -> int:
+def stage_validate_committed_candidate(plugin_root: Path, sha: str = "HEAD") -> int:
     """Gate 11b (issue #283): strict-validate the exact COMMITTED release candidate before the push.
 
     Gate 3 validates the working tree BEFORE the version bump, the manifest refresh and the release
@@ -3469,23 +3472,28 @@ def stage_validate_committed_candidate(plugin_root: Path) -> int:
     check ON and the release-candidate anchor computed for that commit. The scratch folder is NOT under a
     ``.git`` path: scanners skip such paths, which would turn the check into a vacuous pass.
 
+    ``sha`` (TRDD-XK00V1IY): the commit to check, HEAD by default. ``--validate-commit <sha>`` passes
+    the commit a FEATURE-branch push sends, so the pre-push hook can hold a feature push to the same
+    strict validation as a release (owner rule: nothing invalid may reach GitHub by any route). The
+    caller validates the value as a full hex object id first; here it is only ever resolved as a commit.
+
     Returns 0 only for a clean verdict. A verdict of 1-4, a validator that fails to run (exit 5 or
     more is not a verdict) and a checkout that cannot be made all BLOCK: an unanswered question is
     never "clean". The checkout is always removed and pruned afterwards.
     """
     print(f"\n{BLUE}═══ Gate 11b: Validate the committed release candidate (issue #283) ═══{NC}")
-    sha = subprocess.run(
-        [_exe("git"), "-C", str(plugin_root), "rev-parse", "--verify", "HEAD^{commit}"],
+    sha_result = subprocess.run(
+        [_exe("git"), "-C", str(plugin_root), "rev-parse", "--verify", f"{sha}^{{commit}}"],
         capture_output=True,
         text=True,
         check=False,
         timeout=_RUN_DEFAULT_TIMEOUT_SEC,
     )
-    if sha.returncode != 0 or not sha.stdout.strip():
-        print(f"{RED}✗ PUBLISH BLOCKED: cannot read HEAD, so the release commit cannot be validated.{NC}",
+    if sha_result.returncode != 0 or not sha_result.stdout.strip():
+        print(f"{RED}✗ PUBLISH BLOCKED: cannot read {sha}, so the release commit cannot be validated.{NC}",
               file=sys.stderr)
         return 1
-    commit = sha.stdout.strip()
+    commit = sha_result.stdout.strip()
     scratch = Path(tempfile.mkdtemp(prefix="publish-candidate-"))
     checkout = scratch / (plugin_root.name or "candidate")
     try:
@@ -3500,13 +3508,20 @@ def stage_validate_committed_candidate(plugin_root: Path) -> int:
             print(f"{RED}✗ PUBLISH BLOCKED: cannot check out the release commit {commit[:8]} to validate it.{NC}",
                   file=sys.stderr)
             return 1
-        vresult = run(
-            ["uv", "run", "python", "scripts/validate_plugin.py", ".", "--strict"],
-            cwd=checkout,
-            check=False,
-            env=_release_push_env(checkout),
-            timeout=_VALIDATOR_TIMEOUT_SEC,
-        )
+        try:
+            vresult = run(
+                ["uv", "run", "python", "scripts/validate_plugin.py", ".", "--strict"],
+                cwd=checkout,
+                check=False,
+                env=_release_push_env(checkout),
+                timeout=_VALIDATOR_TIMEOUT_SEC,
+            )
+        except OSError as exc:
+            # TRDD-XK00V1IY: a validator that cannot even start (no `uv` on PATH) is a BLOCK with a
+            # plain message, not a traceback; returning here still runs the cleanup below.
+            print(f"{RED}✗ PUBLISH BLOCKED: the validator could not start on {commit[:8]} ({exc}); "
+                  f"nothing was validated.{NC}", file=sys.stderr)
+            return 1
     finally:
         subprocess.run([_exe("git"), "-C", str(plugin_root), "worktree", "remove", "--force", str(checkout)],
                        capture_output=True, text=True, check=False, timeout=_RUN_DEFAULT_TIMEOUT_SEC)
@@ -4274,12 +4289,23 @@ Examples:
   %(prog)s --dry-run            # preview only, stops before bump commit
   %(prog)s --print-gates        # print gate list and exit
   %(prog)s --canon-version      # report installed vs latest canon, then exit
+  %(prog)s --validate-commit <sha>  # strict-validate one commit (pre-push hook), no bump/tag/push
         """,
     )
     bump_group = parser.add_mutually_exclusive_group()
     bump_group.add_argument("--major", action="store_true", help="Force a major bump (override auto-detection)")
     bump_group.add_argument("--minor", action="store_true", help="Force a minor bump (override auto-detection)")
     bump_group.add_argument("--patch", action="store_true", help="Force a patch bump (override auto-detection)")
+    # TRDD-XK00V1IY: in the bump group so it can never be combined with a release bump.
+    bump_group.add_argument(
+        "--validate-commit",
+        metavar="SHA",
+        dest="validate_commit",
+        default=None,
+        help="Strict-validate the committed tree of SHA (full 40/64-char hex) in a detached scratch "
+        "checkout and exit with its verdict; no bump, tag or push (used by the pre-push hook for "
+        "feature-branch pushes)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview without making changes")
     parser.add_argument("--print-gates", action="store_true", help="Print gate list and exit")
     parser.add_argument(
@@ -4303,6 +4329,25 @@ Examples:
         # instead reports its baked CANON_VERSION constant, which records the
         # canon it was generated from (and may lag this repo's version).
         return print_canon_version(get_current_version(get_plugin_root()))
+
+    # TRDD-XK00V1IY: the pre-push hook validates every commit a FEATURE-branch push sends
+    # (owner rule: nothing invalid or unsafe may reach GitHub by any route), so a feature push
+    # gets the same strict, integrity-ON validation of the committed tree as Gate 11b gives a
+    # release. Only a full lowercase hex object id is accepted (what git hands the hook): a ref
+    # name or an option-like value exits 2 before anything runs. Gate 0 still runs first, so a
+    # skip variable cannot reach the validator through this mode. No bump, tag or push.
+    if args.validate_commit is not None:
+        if not _COMMIT_ID_RE.fullmatch(args.validate_commit):
+            print(
+                f"{RED}✗ --validate-commit needs a full lowercase hex commit id (40 or 64 characters), "
+                f"got {args.validate_commit!r}.{NC}",
+                file=sys.stderr,
+            )
+            return 2
+        rc = stage_bypass_guard()
+        if rc != 0:
+            return rc
+        return stage_validate_committed_candidate(get_plugin_root(), args.validate_commit)
 
     # ── Gate 0: bypass guard ──
     rc = stage_bypass_guard()

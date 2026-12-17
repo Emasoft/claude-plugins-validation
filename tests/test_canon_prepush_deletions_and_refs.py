@@ -117,7 +117,14 @@ class _World:
         hook.chmod(0o755)
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts" / "publish.py").write_text(
-            f"import pathlib, sys\npathlib.Path('GATE_CALLED').write_text('x')\nsys.exit({GATE_EXIT})\n"
+            # TRDD-XK00V1IY: `--validate-commit <sha>` (the feature-push validation) records the sha
+            # in VALIDATE_CALLED and passes; any other call is the release gate.
+            "import pathlib, sys\n"
+            "if sys.argv[1:2] == ['--validate-commit']:\n"
+            "    with open('VALIDATE_CALLED', 'a') as fh:\n"
+            "        fh.write(sys.argv[2] + '\\n')\n"
+            "    sys.exit(0)\n"
+            f"pathlib.Path('GATE_CALLED').write_text('x')\nsys.exit({GATE_EXIT})\n"
         )
 
     def trufflehog(self, exit_code: int, *, drain_stdin: bool = False) -> None:

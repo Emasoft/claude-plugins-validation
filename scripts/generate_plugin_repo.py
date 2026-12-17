@@ -1235,9 +1235,16 @@ Add to your Claude Code configuration:
   ]
 }}
 ```"""
-        marketplace_section = f"""## Marketplace
+        # TRDD-XK00V1IY: guarded like the no-owner branch below. With an empty --marketplace (the CLI
+        # default) this rendered "[ marketplace](...)", an MD039 NIT that now blocks the plugin's first
+        # feature push, because feature pushes are strict-validated.
+        marketplace_section = (
+            f"""## Marketplace
 
 This plugin is available on the [{p.marketplace} marketplace](https://github.com/{owner}/{p.marketplace})."""
+            if p.marketplace
+            else ""
+        )
         author_section = f"""## Author
 
 **{p.author}** - [GitHub](https://github.com/{owner})"""
@@ -6853,6 +6860,10 @@ def main() -> int:
                             help="Force a minor bump (override auto-detection)")
     mode_group.add_argument("--major", action="store_const", dest="bump", const="major",
                             help="Force a major bump (override auto-detection)")
+    mode_group.add_argument("--validate-commit", metavar="SHA", dest="validate_commit", default=None,
+                            help="Strict-validate the committed tree of SHA (full 40/64-char hex) in a "
+                                 "detached scratch checkout and exit with the verdict; no bump, tag or "
+                                 "push (used by the pre-push hook for feature-branch pushes)")
     parser.add_argument("--prepare", action="store_true",
                         help="Commit the version bump, badges and changelog on a feature branch for a pull request; "
                              "no tag, no push (issue #313)")
@@ -6888,7 +6899,23 @@ def main() -> int:
     if args.print_gates:
         return print_gates()
 
+    # TRDD-XK00V1IY: refuse anything but a full hex object id BEFORE any lookup, so a ref name
+    # or an option-like value never reaches git.
+    if args.validate_commit is not None and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.validate_commit):
+        cprint(f"{RED}--validate-commit needs a full lowercase hex commit id (40 or 64 characters), "
+               f"got {args.validate_commit!r}.{NC}")
+        return 2
+
     root = get_repo_root()
+
+    # TRDD-XK00V1IY: the pre-push hook validates every commit a FEATURE-branch push sends
+    # (owner rule: nothing invalid or unsafe may reach GitHub by any route): the exact committed
+    # tree, checked out detached, gets the same strict validation as the release candidate. Only a
+    # full lowercase hex object id is accepted (checked above); the bypass guard still runs first.
+    # No bump, tag or push.
+    if args.validate_commit is not None:
+        stage_bypass_guard()
+        return _validate_committed_candidate(root, args.validate_commit)
 
     # Issue #284: resolve the publish remote ONCE, right after the repo root is
     # known and before any mode runs, so --install-branch-rules, the full
@@ -7507,7 +7534,10 @@ def gen_pre_push_hook(p: PluginParams) -> str:
       being pushed. The scan is trufflehog over just the new commit range (so
       inherited history / test fixtures are never re-flagged). If trufflehog is
       not installed the push FAILS CLOSED — an unscanned push is never silently
-      allowed. This holds only when the pushed remote's default branch is known;
+      allowed. Once the scan passes, every pushed commit is also strict-validated
+      (``publish.py --validate-commit <sha>``, its committed tree checked out
+      detached; TRDD-XK00V1IY) and a non-zero verdict blocks the push. This holds
+      only when the pushed remote's default branch is known;
       when it is unknown the branch is gated as a release, like any unknown ref
       (issue #311, TRDD-44AU5TPZ). The PUSH side decides (TRDD-Y0Z9RUCU): the
       local ``refs/remotes/<remote>/HEAD`` is read only while ``git remote
@@ -7556,6 +7586,8 @@ def gen_pre_push_hook(p: PluginParams) -> str:
 #     remote's default branch is known (local refs/remotes/<remote>/HEAD only while it
 #     matches the push url, else asked from the push url). Unknown default => gated as a release.
 #     trufflehog absent => FAIL CLOSED (an unscanned push is never silently allowed).
+#     After the scan passes, each pushed commit must pass `publish.py --validate-commit
+#     <sha>` (strict validation of the committed tree, TRDD-XK00V1IY); non-zero blocks.
 #   * a failed feature scan blocks the whole push, release refs included.
 #   * deleting a tag, main/master or the default branch (any branch when the
 #     default is unknown) -> full publish.py --gate.
@@ -7739,6 +7771,25 @@ run_release_gate() {
 	else
 		python3 scripts/publish.py --gate
 	fi
+}
+
+# TRDD-XK00V1IY: strict-validate ONE pushed commit ($1, a hex-validated id) through the
+# publisher, which checks that committed tree out detached and runs the strict validator.
+# The repository-local git variables are unset in a subshell: git exports GIT_DIR to a hook
+# run from a linked worktree, and inherited by the validator it would read the pushing
+# worktree's index instead of the scratch checkout's. Non-zero, or a run that cannot start,
+# blocks the push.
+run_validate_commit() {
+	(
+		unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+		unset GIT_COMMON_DIR GIT_PREFIX GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_GRAFT_FILE
+		unset GIT_IMPLICIT_WORK_TREE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
+		if command -v uv >/dev/null 2>&1; then
+			uv run python scripts/publish.py --validate-commit "$1" </dev/null
+		else
+			python3 scripts/publish.py --validate-commit "$1" </dev/null
+		fi
+	)
 }
 
 # Is the remote-tracking tip $1 still what the remote holds? Returns 0 only when the
@@ -7974,6 +8025,7 @@ EOT
 release_push=0
 saw_feature=0
 scan_failed=0
+feature_shas=""
 
 # git feeds "<local ref> <local sha> <remote ref> <remote sha>" lines on stdin.
 while read -r localref localsha remoteref remotesha; do
@@ -8050,6 +8102,12 @@ while read -r localref localsha remoteref remotesha; do
 			release_push=1
 		else
 			saw_feature=1
+			# TRDD-XK00V1IY: remember each distinct pushed commit for the strict validation
+			# that runs after this loop.
+			case " $feature_shas " in
+			*" $localsha "*) ;;
+			*) feature_shas="$feature_shas $localsha" ;;
+			esac
 			secret_scan_range "$localsha" "$remotesha" "$short" || scan_failed=1
 		fi
 		;;
@@ -8083,7 +8141,18 @@ if [ "$release_push" -eq 1 ] || [ "$saw_feature" -eq 0 ]; then
 	exit $?
 fi
 
-# Feature-branch-only push, every secret scan passed.
+# Feature-branch-only push, every secret scan passed. TRDD-XK00V1IY: a passing secret scan is
+# not enough: every distinct pushed commit must also pass strict validation of its committed
+# tree (publish.py --validate-commit), or the push is blocked. This runs after the stdin loop,
+# so the validator can never consume git's ref lines; its own stdin is /dev/null as well. The
+# ids were hex-validated when read, so the unquoted list splits into plain words only.
+for vsha in $feature_shas; do
+	if ! run_validate_commit "$vsha"; then
+		echo "BLOCKED: pushed commit $vsha failed strict validation (see above)." >&2
+		echo "         Fix the findings and commit, then push again." >&2
+		exit 1
+	fi
+done
 exit 0
 """
 

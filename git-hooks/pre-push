@@ -1215,10 +1215,111 @@ def _run_feature_secret_gate(
             cprint(f"{YELLOW}NOTE: '{name}' sends no commit past the scan start (all already on the remote).{NC}")
     if feature:
         cprint(f"{GREEN}========================================{NC}")
-        cprint(f"{GREEN}  Secret scan clean — feature push allowed.{NC}")
+        cprint(f"{GREEN}  Secret scan clean — validating the pushed commit(s) next.{NC}")
         cprint(f"{GREEN}========================================{NC}")
     else:
         cprint(f"{GREEN}Secret scan clean (release gate continues).{NC}")
+    return 0
+
+
+# Repository-local git variables (the set `git rev-parse --local-env-vars` names). Git exports
+# GIT_DIR to a hook run from a LINKED worktree; inherited by the validator inside the scratch
+# checkout, it would make every git call there read the pushing worktree's index and HEAD instead
+# of the checkout's own, so the verdict would describe the wrong tree. Removed for the child only.
+_GIT_LOCAL_ENV_VARS = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+)
+
+# The validator's own budget is 1800 s (publish._VALIDATOR_TIMEOUT_SEC); this outer bound adds the
+# checkout, `uv run` start-up and cleanup on top of it.
+_FEATURE_VALIDATE_TIMEOUT_SEC = 3600
+
+
+def _run_feature_validate_gate(repo_root: Path, feature_refs: list[Push]) -> int:
+    """Strict-validate every distinct commit a FEATURE-branch-only push sends (TRDD-XK00V1IY).
+
+    WHY: a feature push used to be allowed after the secret scan alone, so a commit that fails
+    strict validation could reach GitHub on any branch that is not the default one. Owner rule:
+    nothing invalid or unsafe may reach GitHub by any route. Each pushed commit is handed to
+    ``scripts/publish.py --validate-commit <sha>``, which checks that exact COMMITTED tree out
+    detached in a scratch folder and runs the same strict, integrity-ON validator as Gate 11b of a
+    release, so working-tree edits cannot change the verdict. Called only after the secret scan
+    passed. Returns 0 to allow; any non-zero verdict, a malformed id, a missing ``uv``, a timeout
+    or a run that cannot start BLOCKS: an unanswered question is never "clean". The release path
+    and the mixed path do not use this: they take the full release gate.
+    """
+    shas: list[str] = []
+    for _kind, local_sha, _remote_sha, _name, _local_name in feature_refs:
+        if local_sha not in shas:
+            shas.append(local_sha)
+    if not shas:
+        cprint(f"{RED}  BLOCKED: a feature push with no pushed commit to validate.{NC}")
+        return 1
+    # Step 3 of the card: always `uv run python`, never a python3 fallback. Without uv the pushed
+    # commit cannot be validated the way a release is, so the push is BLOCKED here.
+    uv = shutil.which("uv")
+    if uv is None:
+        cprint(f"{RED}========================================{NC}")
+        cprint(f"{RED}  BLOCKED: uv is not installed, so the pushed commit(s) cannot be validated.{NC}")
+        cprint(f"{RED}  Install uv (https://docs.astral.sh/uv/) and push again.{NC}")
+        cprint(f"{RED}========================================{NC}")
+        return 1
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCAL_ENV_VARS}
+    for sha in shas:
+        if not _HEX_SHA.fullmatch(sha):
+            cprint(f"{RED}  BLOCKED: pushed object id {sha!r} is not a full hex id; it cannot be validated.{NC}")
+            return 1
+        cprint(f"{BLUE}Validating pushed commit {sha[:12]} (strict, committed tree)...{NC}")
+        try:
+            # WHY safe: argv is a LIST (no shell), `sha` passed the full-hex check above, stdin is
+            # closed so the child cannot read anything, and the run is time-bounded.
+            result = subprocess.run(  # ubs:ignore
+                [uv, "run", "python", "scripts/publish.py", "--validate-commit", sha],
+                cwd=str(repo_root),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                timeout=_FEATURE_VALIDATE_TIMEOUT_SEC,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            cprint(f"{RED}========================================{NC}")
+            cprint(
+                f"{RED}  BLOCKED: validating {sha[:12]} exceeded {_FEATURE_VALIDATE_TIMEOUT_SEC}s; "
+                f"the verdict is UNKNOWN (not clean).{NC}"
+            )
+            cprint(f"{RED}========================================{NC}")
+            return 1
+        except (OSError, subprocess.SubprocessError) as exc:
+            cprint(f"{RED}========================================{NC}")
+            cprint(f"{RED}  BLOCKED: the validation of {sha[:12]} could not run ({exc}).{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
+        if result.returncode != 0:
+            cprint(f"{RED}========================================{NC}")
+            cprint(
+                f"{RED}  BLOCKED: pushed commit {sha[:12]} failed strict validation "
+                f"(publish.py --validate-commit exit {result.returncode}).{NC}"
+            )
+            cprint(f"{RED}  Fix the findings above and commit, then push again.{NC}")
+            cprint(f"{RED}========================================{NC}")
+            return 1
+    cprint(f"{GREEN}========================================{NC}")
+    cprint(f"{GREEN}  Secret scan clean and pushed commit(s) validated — feature push allowed.{NC}")
+    cprint(f"{GREEN}========================================{NC}")
     return 0
 
 
@@ -1358,11 +1459,17 @@ def main() -> int:
 
     # ── Feature-branch-only push (issue #169): NO publish.py ancestry required.
     #    Fleets / reviewers / CI must be able to share a feature branch. Allowed
-    #    only after a passing secret scan of the pushed commits. A release ref
+    #    only after a passing secret scan AND a passing strict validation of each
+    #    pushed commit (TRDD-XK00V1IY). A release ref
     #    (default branch or tag) — or an empty/unparseable push — falls through
     #    to the full release gate below.
     if feature_refs and not release_refs:
-        return _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, url)
+        feature_exit = _run_feature_secret_gate(repo_root, feature_refs, default_branch, remote, url)
+        if feature_exit != 0:
+            return feature_exit
+        # TRDD-XK00V1IY: a passing secret scan is not enough: every pushed commit must also pass
+        # strict validation of its committed tree, or the push is blocked.
+        return _run_feature_validate_gate(repo_root, feature_refs)
 
     # ── Release path: default branch and/or tags (or nothing parsed). ──
     # Pipeline enforcement: only publish.py may push. Uses PROCESS ANCESTRY,

@@ -118,7 +118,30 @@ def _init_repo(tmp_path: Path) -> tuple[Path, str]:
     # blocks — while claiming to test the ordinary clean push.
     _git(repo, "branch", "feat")
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    # TRDD-XK00V1IY: both hooks now run `scripts/publish.py --validate-commit <sha>` after a clean
+    # feature scan. An UNTRACKED stub stands in for it (it is not part of any pushed commit).
+    (repo / "scripts").mkdir(exist_ok=True)
+    (repo / "scripts" / "publish.py").write_text(_publish_stub(7))
     return repo, head
+
+
+def _publish_stub(gate_exit: int) -> str:
+    """A stub scripts/publish.py.
+
+    ``--validate-commit <sha>`` (TRDD-XK00V1IY) appends the sha to ``VALIDATE_CALLED`` and exits
+    with the number in ``VALIDATE_EXIT`` (0 when that file is absent). Any other call is the
+    release gate: it records ``GATE_CALLED`` and exits ``gate_exit``.
+    """
+    return (
+        "import sys, pathlib\n"
+        "if sys.argv[1:2] == ['--validate-commit']:\n"
+        "    with open('VALIDATE_CALLED', 'a') as fh:\n"
+        "        fh.write(sys.argv[2] + '\\n')\n"
+        "    p = pathlib.Path('VALIDATE_EXIT')\n"
+        "    sys.exit(int(p.read_text()) if p.exists() else 0)\n"
+        "pathlib.Path('GATE_CALLED').write_text(' '.join(sys.argv[1:]))\n"
+        f"sys.exit({gate_exit})\n"
+    )
 
 
 def _stub_bin(tmp_path: Path, *, trufflehog_exit: int | None) -> Path:
@@ -127,14 +150,26 @@ def _stub_bin(tmp_path: Path, *, trufflehog_exit: int | None) -> Path:
     Contains real ``python3``/``git``, a benign stub ``ps`` (so CPV's ancestry
     check finds NO publish.py), and — when ``trufflehog_exit`` is not None — a
     stub ``trufflehog`` exiting with that code. Passing None omits trufflehog
-    entirely to exercise the fail-closed path. No ``uv`` is provided, so the
-    hooks fall back to invoking ``python3`` directly.
+    entirely to exercise the fail-closed path. A stub ``uv`` forwards ``uv run
+    python ARGS`` to ``python3``, so both hooks run the fixture's scripts/publish.py.
     """
     binp = tmp_path / "bin"
     binp.mkdir(exist_ok=True)
     # python3 -> the interpreter running the tests (guaranteed modern: the hook
     # uses PEP-604 unions that the macOS system python 3.9 cannot parse).
     (binp / "python3").symlink_to(sys.executable)
+    # TRDD-XK00V1IY: the CPV hook validates a feature push with `uv run python scripts/publish.py
+    # --validate-commit <sha>` and blocks when uv is absent. This stub uv forwards
+    # `uv run python ARGS` to the test interpreter (and answers `uv --version`), so the
+    # fixture's stub scripts/publish.py is what runs.
+    uv_stub = binp / "uv"
+    uv_stub.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "uv 0.0.0-stub"; exit 0; fi\n'
+        'if [ "$1" = "run" ] && [ "$2" = "python" ]; then shift 2; exec python3 "$@"; fi\n'
+        "exit 127\n"
+    )
+    uv_stub.chmod(0o755)
     git_real = shutil.which("git")
     assert git_real, "git must be installed to run these tests"
     (binp / "git").symlink_to(git_real)
@@ -173,11 +208,7 @@ def _write_generated_hook(repo: Path, gate_exit: int = 7) -> Path:
     hook.chmod(0o755)
     scripts = repo / "scripts"
     scripts.mkdir(exist_ok=True)
-    (scripts / "publish.py").write_text(
-        "import sys, pathlib\n"
-        "pathlib.Path('GATE_CALLED').write_text(' '.join(sys.argv[1:]))\n"
-        f"sys.exit({gate_exit})\n"
-    )
+    (scripts / "publish.py").write_text(_publish_stub(gate_exit))
     return hook
 
 
