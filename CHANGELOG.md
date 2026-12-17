@@ -2,6 +2,17 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.2] - 2026-12-17
+
+### Bug Fixes
+
+- **generator:** The Project Structure code fence of a generated README has a language tag (TRDD-XK00V1IY)
+- **generator:** The generated publish.py passes the mypy settings the same scaffold ships (TRDD-XK00V1IY, issue 313)
+
+### Miscellaneous Tasks
+
+- **hashes:** Regenerate self-hash manifests for the README spacing fix (TRDD-XK00V1IY)
+
 ## [5.39.1] - 2026-12-17
 
 ### Bug Fixes
