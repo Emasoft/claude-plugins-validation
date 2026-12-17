@@ -113,3 +113,43 @@ def test_the_release_flow_calls_the_gate_before_the_push_and_stops_on_it() -> No
     push = src.index("Gate 12: Push to origin")
     assert call < push
     assert "return rc" in src[call:push]
+
+
+def _stub_gates_10_11(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """No-op Gates 10-11 and record every `git push` the release flow would run."""
+    ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    monkeypatch.setattr(publish, "run", lambda cmd, *_a, **_k: ok)
+    monkeypatch.setattr(publish, "_head_commit_message", lambda _root: "feat: unrelated")
+    monkeypatch.setattr(publish, "_git_porcelain_clean", lambda _root: False)
+    monkeypatch.setattr(publish, "_local_tag_exists", lambda _root, _tag: False)
+    monkeypatch.setattr(publish, "_remote_tag_exists", lambda _root, _tag: False)
+    monkeypatch.setattr(publish, "_resolve_owner_repo", lambda _root: ("Alice", "repo"))
+    monkeypatch.setattr(publish, "_ensure_gh_auth", lambda _o, _r: None)
+    monkeypatch.setattr(publish, "_ensure_submodules_pushed", lambda _root: None)
+    pushes: list[list[str]] = []
+
+    def fake_git_with_retry(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["git", "push"]:
+            pushes.append(cmd)
+        return ok
+
+    monkeypatch.setattr(publish, "git_with_retry", fake_git_with_retry)
+    return pushes
+
+
+@pytest.mark.parametrize("code", [1, 3, 5])
+def test_a_blocking_gate_stops_the_release_before_any_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    pushes = _stub_gates_10_11(monkeypatch)
+    monkeypatch.setattr(publish, "stage_validate_committed_candidate", lambda _root: code)
+    assert publish.stage_commit_tag_push(tmp_path, "v1.0.1") == code
+    assert pushes == []
+
+
+def test_a_clean_gate_lets_the_push_happen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positive control for the test above: same flow, gate clean, the push is attempted."""
+    pushes = _stub_gates_10_11(monkeypatch)
+    monkeypatch.setattr(publish, "stage_validate_committed_candidate", lambda _root: 0)
+    assert publish.stage_commit_tag_push(tmp_path, "v1.0.1") == 0
+    assert len(pushes) == 1
