@@ -2,6 +2,27 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.38.6] - 2026-12-17
+
+### Documentation
+
+- CLAUDE.md test-file count 802 after the issue 363 test file
+
+### Features
+
+- **canon:** The generated publisher stages the release commit and waits for the required checks before moving the default branch (issue 363)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests for the issue 362/363 candidate
+- Regenerate self-hash manifests after the fixture hook fix
+- Regenerate self-hash manifests after the strip-dev fixture fix
+
+### Testing
+
+- Fixture repos in test_cpv_diagnose_architecture ignore the host's global git hooks
+- Strip-dev fixture repos ignore the host's global git hooks
+
 ## [5.38.5] - 2026-12-16
 
 ### Bug Fixes
