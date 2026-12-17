@@ -101,7 +101,7 @@ per-skill inputs and return contracts are in
 
 | # | Domain | Skills |
 |---|--------|--------|
-| 1 | Validate / diagnose | `cpv-plugin-validation-skill`, `cpv-skill-validation-skill`, `cpv-cache-validation-skill`, `cpv-semantic-validation-skill` |
+| 1 | Validate / diagnose | `cpv-plugin-validation-skill`, `cpv-skill-validation-skill`, `cpv-cache-validation-skill`, `cpv-semantic-validation-skill`, `cpv-diagnose-plugin-architecture`, `cpv-evaluate-agent-variants` |
 | 2 | Fix / migrate | `cpv-fix-validation`, `cpv-fix-marketplace-validation`, `cpv-migrate-marketplace-architecture`, `cpv-canonical-pipeline`, `cpv-batch-fix-protocol`, `cpv-deterministic-codemod`, `cpv-marketplace-authoring-contract`, `cpv-devitalize-threats`, `cpv-harden-and-redact` |
 | 3 | Scaffold / build | `cpv-standardize-plugin`, `cpv-create-plugin`, `cpv-setup-plugin-repo`, `cpv-setup-github-marketplace`, `cpv-setup-marketplace-auto-notification`, `cpv-link-plugin-marketplace`, `cpv-pack-components`, `cpv-add-component-to-plugin`, `cpv-add-dependency`, `cpv-add-hook`, `cpv-register-mcp`, `cpv-scaffold-agent`, `cpv-scaffold-command`, `cpv-scaffold-skill`, `cpv-create-mono-agent`, `cpv-create-micro-agents-workflow` |
 | 4 | Publish / release | `cpv-strip-dev-submodules`, `cpv-refresh-readme`, `cpv-bump-version`, `cpv-show-version`, `cpv-publish-to-marketplace` |
