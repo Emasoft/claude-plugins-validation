@@ -719,7 +719,8 @@ def audit_publisher_canon(plugin_path: Path) -> list[AuditItem]:
                     "scripts/publish.py",
                     "WARN",
                     f"publish.py is labelled canon {baked} but lacks {len(missing)} function(s) the canon defines "
-                    f"({shown}): a partial migration, or a deliberate removal; {fix}",
+                    f"({shown}): a partial migration, or a deliberate removal, or a plugin profile that differs from the "
+                    f"default Python profile this comparison renders; read the diff preview before regenerating. {fix}",
                 )
             ]
     return [AuditItem("publisher", "scripts/publish.py", "PASS", f"publish.py carries canon {baked}{note}")]
