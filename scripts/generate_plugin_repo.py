@@ -8314,6 +8314,25 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
+      # Issue #366: CPV ships no TypeScript parser, so --strict reports MAJOR
+      # "oxlint is not on PATH" for a plugin with TypeScript files unless oxlint
+      # is installed. Pinned to 1.51.0 (the version CPV's oxlint config was
+      # measured on), its registry integrity checked against the value below
+      # (fails closed if it changed), install scripts off, installed outside the
+      # checkout. Skipped when the plugin has no TypeScript file.
+      - name: Install oxlint (pinned, TypeScript plugins only)
+        if: hashFiles('**/*.ts', '**/*.tsx', '**/*.mts', '**/*.cts') != ''
+        run: |
+          set -euo pipefail
+          want='sha512-g6DNPaV9/WI9MoX2XllafxQuxwY1TV++j7hP8fTJByVBuCoVtm3dy9f/2vtH/HU40JztcgWF4G7ua+gkainklQ=='
+          got="$(npm view oxlint@1.51.0 dist.integrity)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::oxlint 1.51.0 registry integrity changed; refusing to install"
+            exit 1
+          fi
+          npm install --ignore-scripts --no-fund --prefix "$RUNNER_TEMP/oxlint" oxlint@1.51.0
+          echo "$RUNNER_TEMP/oxlint/node_modules/.bin" >> "$GITHUB_PATH"
+
       # Cross-run CPV scan-cache (optional, big win for fix loops).
       # The cache key includes the hash of .cpv-self-hashes.json so any
       # change to the validator's own source busts the cache automatically;
@@ -8565,6 +8584,25 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --extra dev
+
+      # Issue #366: CPV ships no TypeScript parser, so --strict reports MAJOR
+      # "oxlint is not on PATH" for a plugin with TypeScript files unless oxlint
+      # is installed. Pinned to 1.51.0 (the version CPV's oxlint config was
+      # measured on), its registry integrity checked against the value below
+      # (fails closed if it changed), install scripts off, installed outside the
+      # checkout. Skipped when the plugin has no TypeScript file.
+      - name: Install oxlint (pinned, TypeScript plugins only)
+        if: hashFiles('**/*.ts', '**/*.tsx', '**/*.mts', '**/*.cts') != ''
+        run: |
+          set -euo pipefail
+          want='sha512-g6DNPaV9/WI9MoX2XllafxQuxwY1TV++j7hP8fTJByVBuCoVtm3dy9f/2vtH/HU40JztcgWF4G7ua+gkainklQ=='
+          got="$(npm view oxlint@1.51.0 dist.integrity)"
+          if [ "$got" != "$want" ]; then
+            echo "::error::oxlint 1.51.0 registry integrity changed; refusing to install"
+            exit 1
+          fi
+          npm install --ignore-scripts --no-fund --prefix "$RUNNER_TEMP/oxlint" oxlint@1.51.0
+          echo "$RUNNER_TEMP/oxlint/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Run full plugin validation (remote CPV, --strict)
         # Fetches CPV from GitHub so downstream plugins do not need to vendor
