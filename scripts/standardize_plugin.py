@@ -604,6 +604,93 @@ def audit_drift(plugin_path: Path) -> list[AuditItem]:
     return items
 
 
+_PUBLISHER_CANON_RE = re.compile(r'^CANON_VERSION\s*=\s*"([^"\n]*)"', re.MULTILINE)
+_CPV_OWN_MANIFEST_NAMES = frozenset({"claude-plugins-validation", "complete-plugin-validation"})
+
+
+def _canon_tuple(version: str) -> tuple[int, int, int] | None:
+    """Parse ``[v]X.Y.Z[-suffix]`` into ints, or None when it is not a release version."""
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", version.strip())
+    if m is None:
+        return None
+    parsed = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    # 0.0.0 is the template placeholder ("0.0.0-unpinned"), not a canon release.
+    return None if parsed == (0, 0, 0) else parsed
+
+
+def audit_publisher_canon(plugin_path: Path) -> list[AuditItem]:
+    """Report whether the plugin's own ``scripts/publish.py`` carries the current canon.
+
+    WHY (card DHS29QYD): a plugin carries a COPY of the publishing pipeline, rendered
+    once. Every later canon change (for example the staged push of issue 363) reaches
+    that copy only when the agents regenerate it, and nothing told them it was behind.
+    The baked ``CANON_VERSION`` constant is the one fact in the copy that names the
+    canon it was rendered from, so this compares it with the CPV doing the audit.
+
+    Only reports; it never rewrites. The fix is the existing, backup-making
+    ``--force-templates`` run, named in the message. CPV's own tree is skipped (its
+    ``publish.py`` IS the canon). A publisher that is NEWER than this CPV is a PASS with a
+    note, never a WARN: telling a user to downgrade would be wrong.
+    """
+    publish = plugin_path / "scripts" / "publish.py"
+    if not publish.is_file():
+        return []
+    try:
+        manifest = json.loads((plugin_path / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        if isinstance(manifest, dict) and manifest.get("name") in _CPV_OWN_MANIFEST_NAMES:
+            return []
+    except (OSError, ValueError):
+        pass  # no readable manifest: audit the publisher anyway
+    try:
+        text = publish.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return [AuditItem("publisher", "scripts/publish.py", "WARN", "publish.py is unreadable; its canon version is UNKNOWN")]
+    fix = f"regenerate with: standardize_plugin.py {plugin_path} --force-templates (the old file is kept as publish.py.bak)"
+    m = _PUBLISHER_CANON_RE.search(text)
+    if m is None:
+        return [
+            AuditItem(
+                "publisher",
+                "scripts/publish.py",
+                "WARN",
+                f"publish.py has no CANON_VERSION, so it predates canon tracking and misses every later canon change; {fix}",
+            )
+        ]
+    baked = m.group(1).strip()
+    have = _canon_tuple(baked)
+    want_ref = _resolved_cpv_ref()
+    want = _canon_tuple(want_ref)
+    if have is None:
+        return [
+            AuditItem(
+                "publisher",
+                "scripts/publish.py",
+                "WARN",
+                f"publish.py CANON_VERSION is '{baked}', not a release, so which canon it carries is UNKNOWN; {fix}",
+            )
+        ]
+    if want is None:
+        return [
+            AuditItem(
+                "publisher",
+                "scripts/publish.py",
+                "PASS",
+                f"publish.py carries canon {baked}; this CPV has no release version ('{want_ref}'), so it was not compared",
+            )
+        ]
+    if have < want:
+        return [
+            AuditItem(
+                "publisher",
+                "scripts/publish.py",
+                "WARN",
+                f"publish.py carries canon {baked}, behind the current canon {want_ref.lstrip('v')}; {fix}",
+            )
+        ]
+    note = "" if have == want else f" (newer than this CPV, {want_ref.lstrip('v')}; update CPV, do not regenerate)"
+    return [AuditItem("publisher", "scripts/publish.py", "PASS", f"publish.py carries canon {baked}{note}")]
+
+
 # =============================================================================
 # RUN FULL AUDIT
 # =============================================================================
@@ -623,6 +710,7 @@ def run_audit(plugin_path: Path) -> list[AuditItem]:
     results.extend(audit_inverted_private_usernames(plugin_path))
     results.extend(audit_python_version(plugin_path))
     results.extend(audit_drift(plugin_path))
+    results.extend(audit_publisher_canon(plugin_path))
     return results
 
 
@@ -653,6 +741,7 @@ def print_audit_report(results: list[AuditItem], plugin_path: Path) -> None:
         "ci-env": "CI Validate Env (inverted CLAUDE_PRIVATE_USERNAMES)",
         "python": "Python Version",
         "drift": "Project Drift (deps vs imports)",
+        "publisher": "Publisher canon (scripts/publish.py vs current canon)",
     }
 
     total_pass = 0
@@ -715,6 +804,7 @@ def save_report_to_file(results: list[AuditItem], plugin_path: Path, report_path
         "ci-env": "CI Validate Env (inverted CLAUDE_PRIVATE_USERNAMES)",
         "python": "Python Version",
         "drift": "Project Drift (deps vs imports)",
+        "publisher": "Publisher canon (scripts/publish.py vs current canon)",
     }
 
     categories: dict[str, list[AuditItem]] = {}
