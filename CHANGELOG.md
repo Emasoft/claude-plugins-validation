@@ -2,6 +2,17 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.3] - 2026-12-18
+
+### Bug Fixes
+
+- **generator:** A second publish.py --prepare finds nothing to commit (TRDD-MZ8ZWRZ4, issue 313)
+- **generator:** The changelog skips only the publisher bump commit (TRDD-MZ8ZWRZ4)
+
+### Miscellaneous Tasks
+
+- **hashes:** Regenerate self-hash manifests for the prepare idempotence fix (TRDD-MZ8ZWRZ4)
+
 ## [5.39.2] - 2026-12-17
 
 ### Bug Fixes
