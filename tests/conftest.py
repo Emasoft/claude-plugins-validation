@@ -40,7 +40,7 @@ os.environ["PLUGIN_SKIP_GITHUB_INTEGRITY"] = "1"
 #
 # The replacement config turns off automatic maintenance: a commit starts it detached, and its short-lived
 # .git/objects/maintenance.lock vanished while a test copied or archived the repository (two releases blocked).
-# It is a throwaway file, not the null device, so a test may still set it aside with its own value.
+# It is a throwaway file, not the null device, because it has to carry maintenance.auto=false.
 _git_config_fd, _git_config_path = tempfile.mkstemp(prefix="cpv-test-gitconfig-")
 os.write(_git_config_fd, b"[maintenance]\n\tauto = false\n")
 os.close(_git_config_fd)

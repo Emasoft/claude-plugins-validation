@@ -2,6 +2,7 @@
 
 Two releases were blocked by a `git commit` in a temporary repository; the global
 pre-commit hook is the likely, not proven, cause (timeouts in one, an exit 1 in the other; see tests/conftest.py).
+The suite also turns off automatic git maintenance, whose maintenance.lock vanished while tests copied or archived a repository.
 """
 
 from __future__ import annotations
