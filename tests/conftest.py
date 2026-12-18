@@ -33,8 +33,8 @@ os.environ["PLUGIN_SKIP_GITHUB_INTEGRITY"] = "1"
 
 
 # ----------------------------------------------------------------------------
-# Temporary test repositories must not run the developer's global git hooks. A global pre-commit ran on
-# them and blocked two releases (a commit timed out once and exited 1 once; its error text was not kept).
+# Temporary test repositories must not run the developer's global git hooks. A global pre-commit runs on
+# them and is the likely, not proven, cause of two blocked releases (a commit timed out once, exited 1 once).
 # This hides the WHOLE global config from the test process tree, never from the publisher or real commits.
 os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
 

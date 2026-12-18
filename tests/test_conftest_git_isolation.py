@@ -1,7 +1,7 @@
 """The suite must not run the developer's global git hooks on its temporary repositories.
 
-Two releases were blocked by a `git commit` in a temporary repository that ran the global
-pre-commit hook (one timed out, one exited 1; see tests/conftest.py).
+Two releases were blocked by a `git commit` in a temporary repository; the global
+pre-commit hook is the likely, not proven, cause (one timed out, one exited 1; see tests/conftest.py).
 """
 
 from __future__ import annotations
