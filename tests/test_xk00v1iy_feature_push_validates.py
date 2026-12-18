@@ -510,6 +510,7 @@ def test_generated_changelog_config_skips_the_prepare_bump_commit(tmp_path: Path
     git("init", "-q", "-b", "main")
     git("commit", "-q", "--allow-empty", "-m", "feat: add the widget")
     git("commit", "-q", "--allow-empty", "-m", "chore: bump version to 0.1.1", "-m", "Agent: demo-plugin")
+    git("commit", "-q", "--allow-empty", "-m", "chore: bump version of ruff")
     result = subprocess.run(
         [cliff, "--config", "cliff.toml", "--tag", "v0.1.1"],
         cwd=tmp_path,
@@ -521,4 +522,5 @@ def test_generated_changelog_config_skips_the_prepare_bump_commit(tmp_path: Path
     )
     assert result.returncode == 0, result.stderr
     assert "add the widget" in result.stdout.lower(), result.stdout
-    assert "bump version" not in result.stdout.lower(), result.stdout
+    assert "bump version of ruff" in result.stdout.lower(), result.stdout
+    assert "bump version to" not in result.stdout.lower(), result.stdout
