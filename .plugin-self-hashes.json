@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-18T23:10:39+00:00",
+  "computed_at": "2026-12-18T23:46:23+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:1eda922ca19c9e77da52164a5d211ff9b19c57d89eafecdc6339ab39da089d04",
@@ -744,7 +744,7 @@
     "tests/audit/fixtures/grid/29-monitors-field/monitors/example.json": "sha256:d77d7e093c9bcc310f12f5825d8a97c4c1346c957157747189ed4b74d569e88c",
     "tests/audit/fixtures/grid/30-outputstyle-field/.claude-plugin/plugin.json": "sha256:ef1ba08895e7314234e08f0d54102ce9b6f240f3981c2a4ea0e15c2ae47b015e",
     "tests/audit/fixtures/grid/30-outputstyle-field/README.md": "sha256:a66a92a35b6a061e5c5886c8aa7008ad7864361fcb66a2b148b224d3b2cebd3b",
-    "tests/conftest.py": "sha256:0d6ea615e8d29c494fba306e10272d05d78ace50630d3e40b50f41d154035c1c",
+    "tests/conftest.py": "sha256:0256abb8bee4fca092a21c9e3d571a878d25dd317805e90dff795de04a0c4de0",
     "tests/fixtures/__init__.py": "sha256:4b38a2851b06afdc42b896d9a66d6c1ff2fbd0ec7b12b76e3a90c78a41dd31c0",
     "tests/fixtures/channel_source/chat_id_only_gated_ts/.claude-plugin/plugin.json": "sha256:60152a74f8d7267c86db41c2d9cfbe969540df7ecdc0f083b80e02e25f1c5960",
     "tests/fixtures/channel_source/chat_id_only_gated_ts/servers/telegram/src/server.ts": "sha256:716f31cec3016b9508858948a1385f209cb342c084acb8a3763300378268d077",
@@ -1761,7 +1761,7 @@
     "tests/test_claude_env_poison_cli_abuse.py": "sha256:74b0a18d7d0c9a4cf70b44836a28715a94f898d557d2af624eaeb58bb5ac746b",
     "tests/test_claude_md_inventory_pins.py": "sha256:b44a9817a41a883bc8d559aec0c48e9dc6171a2e6685f6444fa6a1db2429f024",
     "tests/test_code_review_v530_fixes.py": "sha256:e49d7b735f358b9b219518187187ad007d7fd6b3e26f020a4a371b79698ed113",
-    "tests/test_conftest_git_isolation.py": "sha256:973ae1bd4318fa5fe25c1788e91d6f36e0b68f253e294c16b9fe7b5c409b84a0",
+    "tests/test_conftest_git_isolation.py": "sha256:d414150917eee48bfe49f75db72f93bc9ee89a57d4eef532729c9b9b5ee2a5f9",
     "tests/test_consolidation_v211.py": "sha256:955b41b27d88f975d460187c433edb82422c2f753fe0c2cb8c43303627dbc95d",
     "tests/test_convert_agent.py": "sha256:e95662c4a75713582caaf40c14feca72d45dabb215a343c180b005366665c468",
     "tests/test_coverage_audit.py": "sha256:55f40c5ccae72e303abddfd873dec3a110584f831068fd7195da839716074e6e",
