@@ -52,6 +52,9 @@ def _hostile_repo(tmp_path: Path, kind: str) -> tuple[Path, Path]:
     (root / ".gitattributes").write_text("* filter=cpvlog\n", encoding="utf-8")
     for args in (
         ("init", "-q"),
+        # git starts background maintenance after a commit; its short-lived lock file raced the copytree
+        # in _positive_control and failed the release fork probe.
+        ("config", "maintenance.auto", "false"),
         ("config", "user.email", "t@example.invalid"),
         ("config", "user.name", "t"),
         ("add", "-A"),
