@@ -2,6 +2,30 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.4] - 2026-12-18
+
+### Bug Fixes
+
+- **publish:** --release-reviewed validates the commit it tags (issue 283, TRDD-8B4V0I49)
+
+### Miscellaneous Tasks
+
+- Refresh self-hash manifests for the issue 283 fix
+- Refresh self-hash manifests for the test isolation change
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+
+### Testing
+
+- Temporary test repositories do not read the developer's global git config
+- Bound the subprocess calls of the git isolation check
+- Say the hook is the likely, not proven, cause of the blocked releases
+- Two commits timed out in the first blocked release, not one
+- No background git maintenance in the fsmonitor fixture repo
+- No background git maintenance in any test repository
+
 ## [5.39.3] - 2026-12-18
 
 ### Bug Fixes
