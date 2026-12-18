@@ -33,6 +33,23 @@ os.environ["PLUGIN_SKIP_GITHUB_INTEGRITY"] = "1"
 
 
 # ----------------------------------------------------------------------------
+# Temporary test repositories must not run the developer's global git hooks. A global pre-commit ran on
+# them and blocked two releases (a commit timed out once and exited 1 once; its error text was not kept).
+# This hides the WHOLE global config from the test process tree, never from the publisher or real commits.
+os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    """Put the stderr of a failed subprocess into the report: CalledProcessError does not print it."""
+    outcome = yield
+    error = call.excinfo.value if call.excinfo else None
+    stderr = getattr(error, "stderr", None)
+    if stderr:
+        outcome.get_result().sections.append(("subprocess stderr", str(stderr)))
+
+
+# ----------------------------------------------------------------------------
 # TRDD-fa70f9b8 — suite-pollution defence.
 #
 # Two tests historically failed only when run via the full `pytest tests/`
