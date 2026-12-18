@@ -29,6 +29,13 @@ def _stub_github(emitted, monkeypatch) -> None:
     monkeypatch.setattr(emitted, "_ensure_gh_auth", lambda owner, repo: None)
 
 
+def _push_prepared_release(repo) -> None:
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n## [0.1.0] - 2026-12-13\n\n- prepared\n")
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-q", "-m", "chore: bump version to 0.1.0")
+    _git(repo, "push", "-q", "origin", "HEAD")
+
+
 def test_prepare_refuses_on_the_default_branch(emitted, rerun_repo) -> None:
     (rerun_repo / "a.txt").write_text("changed\n")
     with pytest.raises(SystemExit) as exc:
@@ -89,13 +96,14 @@ def test_release_reviewed_refuses_a_tip_with_no_changelog_section(emitted, monke
 
 def test_release_reviewed_tags_the_merged_commit_and_pushes_only_tags(emitted, monkeypatch, rerun_repo) -> None:
     _stub_github(emitted, monkeypatch)
-    (rerun_repo / "CHANGELOG.md").write_text("# Changelog\n\n## [0.1.0] - 2026-12-13\n\n- prepared\n")
-    _git(rerun_repo, "add", "CHANGELOG.md")
-    _git(rerun_repo, "commit", "-q", "-m", "chore: bump version to 0.1.0")
-    _git(rerun_repo, "push", "-q", "origin", "HEAD")
+    validated: list[str] = []
+    # The remote validator itself is covered by test_issue_283_validate_committed_candidate.py.
+    monkeypatch.setattr(emitted, "_validate_committed_candidate", lambda root, sha: validated.append(sha) or 0)
+    _push_prepared_release(rerun_repo)
     head_before = _git(rerun_repo, "rev-parse", "HEAD").strip()
     released = emitted.stage_release_reviewed(rerun_repo, False)
     assert released == "0.1.0"
+    assert validated == [head_before], "the tagged commit was not the validated one"
     assert _git(rerun_repo, "rev-parse", "HEAD").strip() == head_before, "a new commit was made"
     tags = _remote_tags(rerun_repo)
     assert any(t.endswith("refs/tags/v0.1.0") for t in tags)
@@ -103,6 +111,20 @@ def test_release_reviewed_tags_the_merged_commit_and_pushes_only_tags(emitted, m
     for name in ("v0.1.0", "p--v0.1.0"):
         local = _git(rerun_repo, "rev-parse", f"{name}^{{commit}}").strip()
         assert local == head_before
+
+
+def test_release_reviewed_stops_before_tagging_when_the_commit_fails_validation(
+    emitted, monkeypatch, rerun_repo
+) -> None:
+    _stub_github(emitted, monkeypatch)
+    monkeypatch.setattr(emitted, "_validate_committed_candidate", lambda root, sha: 1)
+    _push_prepared_release(rerun_repo)
+    with pytest.raises(SystemExit) as exc:
+        emitted.stage_release_reviewed(rerun_repo, False)
+    assert exc.value.code == 1
+    assert not emitted._local_tag_exists(rerun_repo, "v0.1.0")
+    assert not emitted._local_tag_exists(rerun_repo, "p--v0.1.0")
+    assert _remote_tags(rerun_repo) == []
 
 
 def test_the_two_modes_exclude_each_other(emitted, monkeypatch, rerun_repo) -> None:

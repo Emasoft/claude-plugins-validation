@@ -6133,6 +6133,10 @@ def stage_release_reviewed(root: Path, dry_run: bool) -> str:
     if dry_run:
         cprint(f"  Would tag {head[:8]} as {' and '.join(tags)} and push only those tags to {publish_remote}")
         return new_ver
+    # Issue #283: this mode makes no commit, so what gets tagged is the merged tip. stage_validate read
+    # the working tree; check a clean checkout of exactly that commit before any tag exists.
+    if _validate_committed_candidate(root, head) != 0:
+        sys.exit(1)
     for _t, _msg in [(tag, f"Release {tag}"), *([(dep_tag, f"{_plugin_name(root)} {new_ver}")] if dep_tag else [])]:
         if not _ensure_tag_at_head(root, _t, _msg):
             sys.exit(1)

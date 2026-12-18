@@ -64,6 +64,7 @@ def test_prepare_accepts_a_branch_named_main_when_the_default_is_trunk(emitted, 
 
 def test_release_reviewed_works_on_a_trunk_default_branch(emitted, monkeypatch, rerun_repo) -> None:
     _stub_github(emitted, monkeypatch)
+    monkeypatch.setattr(emitted, "_validate_committed_candidate", lambda root, sha: 0)
     _make_trunk_default(rerun_repo)
     _prepared_release(rerun_repo)
     assert emitted.stage_release_reviewed(rerun_repo, False) == "0.1.0"
