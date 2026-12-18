@@ -470,3 +470,55 @@ def test_generated_publish_py_passes_the_generated_mypy_settings(tmp_path: Path)
     )
     assert "no-any-return" not in result.stdout, result.stdout
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_generated_changelog_config_skips_the_prepare_bump_commit(tmp_path: Path) -> None:
+    """Issue 313: a second publish.py --prepare must not find a changelog change to commit.
+
+    --prepare commits "chore: bump version to X". With the previous cliff.toml the next run
+    regenerated CHANGELOG.md with that commit as an entry, so the staged diff was never empty and
+    every rerun committed again. The generated cliff.toml now skips the bump commit.
+    """
+    import shutil  # noqa: PLC0415
+
+    from generate_plugin_repo import gen_cliff_toml  # noqa: PLC0415
+
+    cliff = shutil.which("git-cliff")
+    if cliff is None:
+        pytest.skip("git-cliff is not installed")
+    params = PluginParams(
+        name="demo-plugin",
+        description="demo",
+        author="Emasoft",
+        author_email="demo@example.com",
+        github_owner="Emasoft",
+        marketplace="demo-mp",
+    )
+    (tmp_path / "cliff.toml").write_text(gen_cliff_toml(params), encoding="utf-8")
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Probe",
+        "GIT_AUTHOR_EMAIL": "probe@example.com",
+        "GIT_COMMITTER_NAME": "Probe",
+        "GIT_COMMITTER_EMAIL": "probe@example.com",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, env=git_env, check=True, capture_output=True, timeout=60)
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "feat: add the widget")
+    git("commit", "-q", "--allow-empty", "-m", "chore: bump version to 0.1.1", "-m", "Agent: demo-plugin")
+    result = subprocess.run(
+        [cliff, "--config", "cliff.toml", "--tag", "v0.1.1"],
+        cwd=tmp_path,
+        env=git_env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "add the widget" in result.stdout.lower(), result.stdout
+    assert "bump version" not in result.stdout.lower(), result.stdout
