@@ -20,3 +20,15 @@ def test_a_fresh_temporary_repo_sees_no_global_hooks_path(tmp_path: Path) -> Non
         timeout=60,
     )
     assert found.returncode == 1, f"a hooks path reaches temporary repos: {found.stdout.strip()}"
+
+
+def test_a_temporary_repo_starts_no_background_maintenance(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, timeout=60)
+    found = subprocess.run(
+        ["git", "-C", str(tmp_path), "config", "--get", "maintenance.auto"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert found.stdout.strip() == "false", "a commit would start background maintenance"

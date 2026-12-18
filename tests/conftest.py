@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -36,7 +37,15 @@ os.environ["PLUGIN_SKIP_GITHUB_INTEGRITY"] = "1"
 # Temporary test repositories must not run the developer's global git hooks. A global pre-commit runs on
 # them and is the likely, not proven, cause of two blocked releases (two commits timed out in one, one exited 1).
 # This hides the WHOLE global config from the test process tree, never from the publisher or real commits.
-os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+#
+# The replacement config turns off automatic maintenance: a commit starts it detached, and its short-lived
+# .git/objects/maintenance.lock vanished while a test copied or archived the repository (two releases blocked).
+# It is a throwaway file, not the null device, so a test may still set it aside with its own value.
+_git_config_fd, _git_config_path = tempfile.mkstemp(prefix="cpv-test-gitconfig-")
+os.write(_git_config_fd, b"[maintenance]\n\tauto = false\n")
+os.close(_git_config_fd)
+atexit.register(Path(_git_config_path).unlink, missing_ok=True)
+os.environ["GIT_CONFIG_GLOBAL"] = _git_config_path
 
 
 @pytest.hookimpl(hookwrapper=True)
