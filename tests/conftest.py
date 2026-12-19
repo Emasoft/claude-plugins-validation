@@ -326,6 +326,24 @@ def _cancel_leaked_watchdog():
         watchdog._reset()
 
 
+def _sys_path_restored():
+    """Save sys.path, yield, restore it in place (P3V2YA7P)."""
+    saved = list(sys.path)
+    yield
+    sys.path[:] = saved
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _restore_sys_path_per_module():
+    """Keep one test file from leaving sys.path entries for the next.
+
+    A generated publisher puts its own folder at sys.path[0] when loaded, and that folder holds a
+    publish.py, so a later `import publish` got the generated one instead of scripts/publish.py.
+    Module scope: the entry stays while the file that loaded it is running.
+    """
+    yield from _sys_path_restored()
+
+
 @pytest.fixture
 def temp_dir():
     """Create a temporary directory for test files.
