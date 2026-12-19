@@ -742,7 +742,8 @@ TOOL_POLICY: dict[str, ToolPolicy] = {
         config_names=(".yamllint", ".yamllint.yaml", ".yamllint.yml"),
         env_vars=("YAMLLINT_CONFIG_FILE",),
         no_discovery_args=("--config-file", str(config_path("yamllint"))),
-        allowed_extra_args=("-d", "relaxed", "--format", "parsable", "--version"),
+        # -d is not allowed: yamllint refuses -d together with --config-file, and the CPV config already extends relaxed.
+        allowed_extra_args=("--format", "parsable", "--version"),
         measured=True,
     ),
     # measured=True (commit B2b): test_b3_hadolint_ignores_ancestor_and_home_config, hadolint 2.15.1 on macOS:

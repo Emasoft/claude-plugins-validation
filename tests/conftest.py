@@ -40,7 +40,7 @@ os.environ["PLUGIN_SKIP_GITHUB_INTEGRITY"] = "1"
 #
 # The replacement config turns off automatic maintenance: a commit starts it detached, and its short-lived
 # .git/objects/maintenance.lock vanished while a test copied or archived the repository (two releases blocked).
-# It is a throwaway file, not the null device, so a test may still set it aside with its own value.
+# It is a throwaway file, not the null device, because it has to carry maintenance.auto=false.
 _git_config_fd, _git_config_path = tempfile.mkstemp(prefix="cpv-test-gitconfig-")
 os.write(_git_config_fd, b"[maintenance]\n\tauto = false\n")
 os.close(_git_config_fd)
@@ -324,6 +324,24 @@ def _cancel_leaked_watchdog():
     watchdog = sys.modules.get("cpv_watchdog")
     if watchdog is not None:
         watchdog._reset()
+
+
+def _sys_path_restored():
+    """Save sys.path, yield, restore it in place (P3V2YA7P)."""
+    saved = list(sys.path)
+    yield
+    sys.path[:] = saved
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _restore_sys_path_per_module():
+    """Keep one test file from leaving sys.path entries for the next.
+
+    A generated publisher puts its own folder at sys.path[0] when loaded, and that folder holds a
+    publish.py, so a later `import publish` got the generated one instead of scripts/publish.py.
+    Module scope: the entry stays while the file that loaded it is running.
+    """
+    yield from _sys_path_restored()
 
 
 @pytest.fixture

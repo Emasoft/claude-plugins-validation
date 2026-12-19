@@ -2,6 +2,42 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.5] - 2026-12-19
+
+### Bug Fixes
+
+- **skillaudit:** Read a slash after => as a regex in the doubt check (issue 359, TRDD-LNQXKHVB)
+- **skill:** Do not call 'tool' vague in a skill about the mod tool API (issue 268 item 2, TRDD-654LBA4K)
+- **lint:** Report every linter line and never pass a failed run silently (TRDD-P6138VNO)
+- **lint:** Count only cargo diagnostic headers as clippy findings (TRDD-P6138VNO)
+- **lint:** Strip colour codes before matching cargo diagnostic headers (TRDD-P6138VNO)
+- **lint:** Drop -d relaxed from the yamllint call (TRDD-P6138VNO)
+
+### Documentation
+
+- **claude-md:** Re-derive the test-file count, 808 to 814 (TRDD-P6138VNO)
+
+### Miscellaneous Tasks
+
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Refresh self-hash manifests
+- Regenerate self-hash manifests (TRDD-P6138VNO)
+- Regenerate self-hash manifests (TRDD-P6138VNO)
+- Regenerate self-hash manifests (TRDD-P6138VNO)
+- **manifests:** Regenerate self-hash manifests after the yamllint fix (TRDD-P6138VNO)
+- **manifests:** Regenerate self-hash manifests after the CLAUDE.md count fix (TRDD-P6138VNO)
+
+### Testing
+
+- Correct the git isolation comments
+- A second --prepare adds no second bump commit (TRDD-MZ8ZWRZ4)
+- Loading a generated publisher leaves no sys.path entry (TRDD-P3V2YA7P)
+- Restore sys.path after each test file, replacing per-loader restores (TRDD-P3V2YA7P)
+
 ## [5.39.4] - 2026-12-18
 
 ### Bug Fixes

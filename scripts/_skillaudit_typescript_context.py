@@ -2116,10 +2116,11 @@ _REGEX_TEXT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 
-def _js_regex_literal_spans(line: str) -> list[tuple[int, int, int]] | None:
+def _js_regex_literal_spans(line: str, after_arrow: bool = False) -> list[tuple[int, int, int]] | None:
     """``(open, body_end, end)`` of each regex literal on ``line`` opening in
     regex position (after one of ``_JS_REGEX_POSITION_CHARS``, ``return`` or the
-    line start), or ``None`` when an opener is unterminated (doubt).
+    line start), or ``None`` when an opener is unterminated (doubt). With
+    ``after_arrow`` a slash after ``=>`` opens one too (issue 359).
 
     Issue #317: the scan used to treat a ``/`` inside a ``//`` comment or inside
     a string or template literal as a regex opener, so prose such as a pathspec
@@ -2159,7 +2160,9 @@ def _js_regex_literal_spans(line: str) -> list[tuple[int, int, int]] | None:
         word_return = (
             p >= 5 and line[p - 5 : p + 1] == "return" and (p < 6 or not (line[p - 6].isalnum() or line[p - 6] in "_$"))
         )
-        if prev and prev not in _JS_REGEX_POSITION_CHARS and not word_return:
+        # Issue 359: `=>` opens a regex too, but only the doubt check asks for it; a bare `>` never does.
+        arrow = after_arrow and p >= 1 and line[p - 1 : p + 1] == "=>"
+        if prev and prev not in _JS_REGEX_POSITION_CHARS and not word_return and not arrow:
             i += 1
             continue
         j = i + 1
@@ -2215,7 +2218,7 @@ def _lexer_may_misread_strings_uncached(source: str) -> bool:
     whole = {(start, end) for kind, start, end in toks if kind == "other"}
     offset = 0
     for text in "".join(chars).split("\n"):
-        spans = _js_regex_literal_spans(text)
+        spans = _js_regex_literal_spans(text, after_arrow=True)
         if spans is None:
             return True
         for opener, body_end, end in spans:
@@ -5377,12 +5380,12 @@ def _regex_literal_end(source: str, pos: int) -> int | None:
 def _ts_regex_position(toks: list[tuple[str, int, int]], source: str) -> bool:
     """True iff a slash after the tokens lexed so far starts a regex literal: the
     last non-comment token ends in one of ``_JS_REGEX_POSITION_CHARS`` or is the word
-    ``return``, or there is none (same rule as ``_js_regex_literal_spans``)."""
+    ``return``, the token ends in ``=>`` (issue 359), or there is none."""
     for kind, start, end in reversed(toks):
         if kind == "comment":
             continue
         text = source[start:end]
-        return text == "return" or text[-1:] in _JS_REGEX_POSITION_CHARS
+        return text == "return" or text[-1:] in _JS_REGEX_POSITION_CHARS or source[max(end - 2, 0) : end] == "=>"
     return True
 
 

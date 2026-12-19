@@ -662,6 +662,7 @@ def validate_name_field(
     report: ValidationReport,
     strict_openspec: bool = False,
     skip_dir_name_check: bool = False,
+    body: str = "",
 ) -> None:
     """Validate the 'name' frontmatter field with AgentSkills OpenSpec rules.
 
@@ -719,6 +720,9 @@ def validate_name_field(
     # Vague/generic name check (Anthropic docs)
     name_parts = set(name.split("-"))
     vague_matches = name_parts & VAGUE_NAME_WORDS
+    # Issue 268 item 2: in a skill whose body mentions the mod tool API, `tool` names the subject.
+    if re.search(r"\$\.tool\.|\btool\.register\b|\bregisterTool\b", body):
+        vague_matches -= {"tool", "tools"}
     if vague_matches:
         report.minor(
             f"Skill name uses vague/generic word(s): {', '.join(sorted(vague_matches))} - "
@@ -2784,7 +2788,7 @@ def validate_skill(
 
         # Validate individual frontmatter fields
         validate_name_field(
-            frontmatter, skill_path.name, report, strict_openspec, skip_dir_name_check=skip_dir_name_check
+            frontmatter, skill_path.name, report, strict_openspec, skip_dir_name_check=skip_dir_name_check, body=body
         )
         validate_description_field(frontmatter, body, report, strict_mode)
         validate_context_field(frontmatter, report)
