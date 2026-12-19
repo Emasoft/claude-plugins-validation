@@ -48,6 +48,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from pathlib import Path
+from typing import Any
 
 # Local helpers — the scripts/ dir is on sys.path when validate_plugin.py
 # imports us; tests insert it explicitly via conftest.
@@ -763,6 +764,17 @@ def _run_sandboxed(
         mirror.cleanup()
 
 
+# A cargo status line, e.g. "Compiling thiserror v1.0.50".
+_CARGO_PROGRESS_RE = re.compile(r"^(?:Compiling|Checking|Downloaded|Locking|Adding|Updating|Fresh)\s+[\w-]+ v\d")
+
+
+def _silent_failure(tool: str, result: Any) -> str:
+    """The finding text for a run that failed but printed no line the caller reports, so it never passes."""
+    output = "\n".join((result.stderr or "", result.stdout or ""))
+    detail = " | ".join(line.strip() for line in output.splitlines() if line.strip())
+    return f"{tool} exited {result.returncode} without a finding line: {detail or 'no output'}"
+
+
 def _sandbox_missing_tool(
     report: ValidationReport,
     *,
@@ -805,11 +817,16 @@ def _lint_mypy_sandboxed(
     if result.returncode == 0:
         report.passed(f"mypy passed for {len(mypy_targets)} script file(s)")
         return
-    for line in result.stdout.splitlines()[:20]:
+    rows_before = len(report.results)
+    for line in result.stdout.splitlines():
         stripped = line.strip()
         if not stripped or stripped.startswith(("Success", "Found")):
             continue
         report.minor(f"Mypy: {stripped}")
+    if len(report.results) == rows_before:
+        report.minor(_silent_failure("mypy", result))
+
+
 def _shebang_language(path: Path) -> str | None:
     """Return the lint bucket declared by a file's shebang, or None.
 
@@ -1830,9 +1847,12 @@ def lint_go(
 
     if (result.stdout or "").strip():
         # gofmt -l prints the path of each file that needs reformatting.
-        for line in result.stdout.splitlines()[:10]:
+        for line in result.stdout.splitlines():
             rel = _relpath(repo_root, line.strip())
             report.major(f"gofmt: {rel} needs formatting", rel)
+        ok = False
+    elif result.returncode != 0:
+        report.minor(_silent_failure("gofmt", result))
         ok = False
 
     if not (repo_root / "go.mod").exists():
@@ -1858,10 +1878,13 @@ def lint_go(
     if not vet_ran:
         return False
     if vet_result is not None and vet_result.returncode not in (0, None):
-        for line in (vet_result.stderr or vet_result.stdout).splitlines()[:10]:
+        rows_before = len(report.results)
+        for line in (vet_result.stderr or vet_result.stdout).splitlines():
             stripped = line.strip()
             if stripped:
                 report.minor(f"go vet: {stripped}")
+        if len(report.results) == rows_before:
+            report.minor(_silent_failure("go vet", vet_result))
         # vet diagnostics are reported as MINOR (matches the validate_scripts
         # pre-refactor severity); treat any failure as a soft regression but
         # don't block strict mode.
@@ -1951,10 +1974,16 @@ def lint_rust(
         return ok
 
     if clippy_result.returncode != 0:
-        for line in (clippy_result.stderr or "").splitlines()[:10]:
+        rows_before = len(report.results)
+        for line in (clippy_result.stderr or "").splitlines():
             stripped = line.strip()
+            # Cargo progress lines name crates such as thiserror; they are not diagnostics.
+            if _CARGO_PROGRESS_RE.match(stripped):
+                continue
             if "error" in stripped.lower() or "warning" in stripped.lower():
                 report.minor(f"clippy: {stripped}")
+        if len(report.results) == rows_before:
+            report.minor(_silent_failure("clippy", clippy_result))
     return ok
 
 
@@ -2340,7 +2369,8 @@ def lint_yaml(
         return True
 
     ok = True
-    for line in (result.stdout or "").splitlines()[:30]:
+    rows_before = len(report.results)
+    for line in (result.stdout or "").splitlines():
         stripped = line.strip()
         if not stripped:
             continue
@@ -2349,6 +2379,8 @@ def lint_yaml(
             ok = False
         else:
             report.minor(f"yamllint: {stripped}")
+    if len(report.results) == rows_before:
+        report.minor(_silent_failure("yamllint", result))
     return ok
 
 
@@ -2395,11 +2427,15 @@ def lint_dockerfile(
             continue
         if result.returncode is None:
             continue
-        for line in (result.stdout or result.stderr or "").splitlines()[:5]:
+        rows_before = len(report.results)
+        for line in (result.stdout or result.stderr or "").splitlines():
             stripped = line.strip()
             if stripped:
                 report.major(f"hadolint: {stripped}", rel)
                 ok = False
+        if len(report.results) == rows_before:
+            report.major(_silent_failure("hadolint", result), rel)
+            ok = False
     return ok
 
 
@@ -2508,10 +2544,13 @@ def lint_css(
     if result.returncode == 0:
         report.passed(f"stylelint passed for {len(files)} CSS/SCSS file(s)")
         return True
-    for line in (result.stdout or "").splitlines()[:20]:
+    rows_before = len(report.results)
+    for line in (result.stdout or "").splitlines():
         stripped = line.strip()
         if stripped:
             report.minor(f"stylelint: {stripped}")
+    if len(report.results) == rows_before:
+        report.minor(_silent_failure("stylelint", result))
     # Return True: only MINOR findings were added (audit MED #15).
     return True
 
@@ -2562,8 +2601,11 @@ def lint_html(
         if stripped.startswith("Scanned ") and " file" in stripped:
             continue
         error_lines.append(stripped)
-    for stripped in error_lines[:20]:
+    for stripped in error_lines:
         report.minor(f"htmlhint: {stripped}")
+    # A run whose own summary says it is clean carries no hidden finding (issue #132).
+    if not error_lines and "no errors found" not in (result.stdout or ""):
+        report.minor(_silent_failure("htmlhint", result))
     # Return True: only MINOR findings were added (audit MED #15).
     return True
 
@@ -2607,10 +2649,13 @@ def lint_sql(
     if result.returncode == 0:
         report.passed(f"sqlfluff passed for {len(files)} SQL file(s)")
         return True
-    for line in (result.stdout or "").splitlines()[:20]:
+    rows_before = len(report.results)
+    for line in (result.stdout or "").splitlines():
         stripped = line.strip()
         if stripped:
             report.minor(f"sqlfluff: {stripped}")
+    if len(report.results) == rows_before:
+        report.minor(_silent_failure("sqlfluff", result))
     # Return True: only MINOR findings were added (audit MED #15).
     return True
 
@@ -2694,10 +2739,13 @@ def lint_powershell(
         if result.returncode == 0 and not (result.stdout or "").strip():
             report.passed(f"PSScriptAnalyzer: {rel} OK")
             continue
-        for line in (result.stdout or result.stderr or "").splitlines()[:5]:
+        rows_before = len(report.results)
+        for line in (result.stdout or result.stderr or "").splitlines():
             stripped = line.strip()
             if stripped:
                 report.minor(f"PSScriptAnalyzer: {stripped}", rel)
+        if result.returncode not in (0, None) and len(report.results) == rows_before:
+            report.minor(_silent_failure("PSScriptAnalyzer", result), rel)
     # Return True: this linter only ever adds MINOR findings (audit MED #15).
     return True
 
