@@ -59,7 +59,13 @@ def _emitted(tmp_path: Path) -> Any:
     spec = importlib.util.spec_from_file_location("emitted_publish_284", path)
     assert spec is not None and spec.loader is not None
     module: Any = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # P3V2YA7P: the emitted publisher inserts its own folder at sys.path[0] when imported (to load
+    # its sibling cpv_network_resilience); restore sys.path so each test leaves no temp folder on it.
+    saved_path = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = saved_path
     module._publish_remote_override = None
     module._publish_remote_cache = None
     # Issue 283: the committed-candidate validation needs uvx and a network; it has its own tests in

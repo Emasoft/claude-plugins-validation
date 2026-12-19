@@ -47,7 +47,15 @@ def emitted(tmp_path_factory):
     path.write_text(_render(), encoding="utf-8")
     spec = importlib.util.spec_from_file_location("emitted_publish_283", path)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # P3V2YA7P: the emitted publisher inserts its own folder at sys.path[0] when imported (to load
+    # its sibling cpv_network_resilience). That folder holds a file named publish.py, so leaving the
+    # entry behind made a later `import publish` in this process load this generated publisher
+    # instead of scripts/publish.py. Restore sys.path so the import leaves nothing behind.
+    saved_path = list(sys.path)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path[:] = saved_path
     return mod
 
 
