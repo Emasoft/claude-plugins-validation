@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-19T03:13:04+00:00",
+  "computed_at": "2026-12-19T03:37:04+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:1eda922ca19c9e77da52164a5d211ff9b19c57d89eafecdc6339ab39da089d04",
@@ -331,7 +331,7 @@
     "scripts/cpv_lint_configs/cpv-stylelint.json": "sha256:f1b508d9975c573a791175fe5a461834ad18d41186cfa245fdeea48c5faf231f",
     "scripts/cpv_lint_configs/cpv-yamllint.yaml": "sha256:cfbf84458704d4b1720f3f84844fc8f7e569c76dcde8c007d10868697044412a",
     "scripts/cpv_lint_configs/rustfmt.toml": "sha256:37b2ef916f656a6cce10c46ec7966fb9b808d33e06834e385ef114f9183e7621",
-    "scripts/cpv_lint_engine.py": "sha256:03e0f42a93f79cd0c7aabcfdbf8aaa45dd5c7685dc95558e803394fa917f1687",
+    "scripts/cpv_lint_engine.py": "sha256:6a4799a8af1786798e0f3401c8954213ba8206279225a19f8367ed86d5beecde",
     "scripts/cpv_lint_sandbox.py": "sha256:50d0cedfd5092196a132024e483ca90f5fa2d141cdedda991c47f82a425dc74d",
     "scripts/cpv_management_common.py": "sha256:a7af09a1e36af921af7664b4a9e2e136f8bc921effe60781dd3938f3539a54fe",
     "scripts/cpv_marketplace_input.py": "sha256:0b2126a1e473d70499751909e75d3fb1fb08141c848b566532e58e13d742d9cc",
@@ -2203,6 +2203,7 @@
     "tests/test_ns1xjnph_dead_constants_and_hook_paths.py": "sha256:d884643e2769614f02678fdf29e13aee5a81f291ad0339fd756f92a3261ebd53",
     "tests/test_own_release_gate_is_fail_closed.py": "sha256:9df700b154e3325a1570f75f8c9edffecb52c8649c9e1f09df312a35b9fbd48c",
     "tests/test_p3v2ya7p_sys_path_restore.py": "sha256:89bf9353f4d0a14c839472556ced81b651ed5530c4dc5521f678efaa0944f29f",
+    "tests/test_p6138vno_lint_output_not_cut.py": "sha256:5a678782f93763ea7369da1f197e972930868a7f453c32dd03d2e4e7c5d5455c",
     "tests/test_pep723_invocations.py": "sha256:f9687e3210e63b275b215d5a87f4f8d8eaf2ef387dfd71fb4d286c598b201778",
     "tests/test_permission_rule_syntax.py": "sha256:dab2e83ab67ba548d54094414de21da6bb72fab2a3c875e8a3d0b4a30c0bc9f6",
     "tests/test_persistence_daemon_scan.py": "sha256:e7d04b9b0ee57cc60eb4cef39484d88505e9e8ba95ed185e683b0f782bd9dd62",
