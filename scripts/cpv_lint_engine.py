@@ -2355,7 +2355,7 @@ def lint_yaml(
         files,
         report,
         timeout=_LINTER_TIMEOUT_DEFAULT,
-        extra_args=("-d", "relaxed", "--format", "parsable"),
+        extra_args=("--format", "parsable"),
         own_repo=own_repo,
     )
     if not ran:
