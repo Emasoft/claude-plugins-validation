@@ -764,8 +764,8 @@ def _run_sandboxed(
         mirror.cleanup()
 
 
-# A cargo status line, e.g. "Compiling thiserror v1.0.50".
-_CARGO_PROGRESS_RE = re.compile(r"^(?:Compiling|Checking|Downloaded|Locking|Adding|Updating|Fresh)\s+[\w-]+ v\d")
+# The header of a cargo diagnostic, e.g. "warning: unused variable" or "error[E0425]: ...".
+_CARGO_DIAGNOSTIC_RE = re.compile(r"^(?:error|warning)(?:\[[^\]]*\])?:")
 
 
 def _silent_failure(tool: str, result: Any) -> str:
@@ -1977,10 +1977,8 @@ def lint_rust(
         rows_before = len(report.results)
         for line in (clippy_result.stderr or "").splitlines():
             stripped = line.strip()
-            # Cargo progress lines name crates such as thiserror; they are not diagnostics.
-            if _CARGO_PROGRESS_RE.match(stripped):
-                continue
-            if "error" in stripped.lower() or "warning" in stripped.lower():
+            # Only diagnostic headers are findings; crate names and source paths also contain "error".
+            if _CARGO_DIAGNOSTIC_RE.match(stripped):
                 report.minor(f"clippy: {stripped}")
         if len(report.results) == rows_before:
             report.minor(_silent_failure("clippy", clippy_result))

@@ -78,7 +78,8 @@ def test_gofmt_reports_every_file_and_go_vet_every_line(monkeypatch: pytest.Monk
 def test_clippy_reports_a_late_diagnostic_and_skips_cargo_progress(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    lines = ["   Compiling thiserror v1.0.50", "    Checking proc-macro-error v1.0.4"]
+    lines = ["   Compiling thiserror v1.0.50", "    Checking proc-macro-error v1.0.4", "  --> src/error.rs:3:5"]
+    lines += ["    Removing error-chain v0.12.4", "3 | fn f() -> Result<(), Error> {"]
     lines += [f"note {i}" for i in range(NOISE)] + ["error[E0425]: LAST-FINDING"]
     _setup(monkeypatch, 101, "", "\n".join(lines))
     # rustfmt shares the fake, so its own MAJOR row is expected here; only the clippy rows are checked.
@@ -98,6 +99,7 @@ def test_clippy_reports_a_late_diagnostic_and_skips_cargo_progress(
         ("lint_dockerfile", "MAJOR", "hadolint"),
         ("lint_yaml", "MINOR", "yamllint"),
         ("lint_go", "MINOR", "gofmt"),
+        ("lint_go", "MINOR", "go vet"),
         ("lint_rust", "MINOR", "clippy"),
     ],
 )
