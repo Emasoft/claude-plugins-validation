@@ -6,10 +6,17 @@ mode has a refusal case and a success case, so a test can fail on either side.
 
 from __future__ import annotations
 
+import importlib
+import shutil
+
 import pytest
 
 from tests import test_issues_299_300_301_313_canon_publish as canon
 from tests.test_issues_299_300_301_313_canon_publish import _git
+
+# Imported after canon, which puts scripts/ on sys.path (an import statement here would be
+# sorted above it by ruff and fail).
+_generator = importlib.import_module("generate_plugin_repo")
 
 # Same shared fixtures as the 283 test: bound by plain assignment, see that file.
 emitted = canon.emitted
@@ -131,3 +138,78 @@ def test_the_two_modes_exclude_each_other(emitted, monkeypatch, rerun_repo) -> N
     monkeypatch.chdir(rerun_repo)
     monkeypatch.setattr("sys.argv", ["publish.py", "--prepare", "--release-reviewed"])
     assert emitted.main() == 1
+
+
+# The gate stages --prepare runs before the bump. Each needs tools or network (ruff, the plugin
+# test suite, uvx CPV, GitHub), and none of them decides whether a second --prepare commits.
+_PREPARE_GATE_STAGES = (
+    "stage_bypass_guard",
+    "stage_lint",
+    "stage_tests",
+    "stage_validate",
+    "stage_secret_scan",
+    "stage_fork_parity",
+    "stage_ci_preflight",
+    "stage_marketplace_registration",
+    "stage_consistency",
+)
+
+
+@pytest.mark.skipif(
+    shutil.which("git-cliff") is None,
+    reason="git-cliff is not installed: the double --prepare check needs the real changelog step",
+)
+def test_a_second_prepare_adds_no_second_bump_commit(emitted, monkeypatch, tmp_path) -> None:
+    """Issue 313: --prepare run twice on a feature branch leaves ONE bump commit.
+
+    Real git, real git-cliff and the generated cliff.toml: before the skip rule
+    `^chore: bump version to [0-9]` the second changelog listed the first bump commit,
+    so the staged diff was never empty and every rerun committed again.
+    """
+    # tests/conftest.py already points GIT_CONFIG_GLOBAL at a throwaway file (maintenance.auto=false);
+    # overriding it brings back the git maintenance race. Only the system config is cut off here.
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("CPV_PUBLISH_REMOTE", raising=False)
+    for var in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(var, "t")
+    for var in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(var, "t@example.com")
+    bare = tmp_path / "remote.git"
+    _git(tmp_path, "init", "-q", "--bare", str(bare))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    (repo / ".claude-plugin").mkdir()
+    (repo / ".claude-plugin" / "plugin.json").write_text('{"name": "p", "version": "0.1.0"}\n')
+    (repo / "pyproject.toml").write_text('[project]\nname = "p"\nversion = "0.1.0"\n')
+    params = _generator.PluginParams(
+        name="p",
+        description="d",
+        author="a",
+        author_email="a@example.com",
+        license="MIT",
+        python_version="3.12",
+        github_owner="o",
+        marketplace="m",
+        version="0.1.0",
+    )
+    (repo / "cliff.toml").write_text(_generator.gen_cliff_toml(params), encoding="utf-8")
+    # The release notes go to reports_dev/, which a generated plugin repo ignores.
+    (repo / ".gitignore").write_text("reports_dev/\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "feat: initial")
+    _git(repo, "remote", "add", "origin", str(bare))
+    _git(repo, "push", "-q", "origin", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "release/0.2.0")
+    for stage in _PREPARE_GATE_STAGES:
+        monkeypatch.setattr(emitted, stage, lambda *args, **kwargs: None)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("sys.argv", ["publish.py", "--prepare", "--minor"])
+
+    assert emitted.main() == 0
+    assert emitted.main() == 0
+
+    subjects = _git(repo, "log", "--format=%s").splitlines()
+    assert subjects.count("chore: bump version to 0.2.0") == 1, subjects
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _remote_tags(repo) == []
