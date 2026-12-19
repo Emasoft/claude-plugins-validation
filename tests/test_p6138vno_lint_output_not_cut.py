@@ -81,11 +81,12 @@ def test_clippy_reports_a_late_diagnostic_and_skips_cargo_progress(
     lines = ["   Compiling thiserror v1.0.50", "    Checking proc-macro-error v1.0.4", "  --> src/error.rs:3:5"]
     lines += ["    Removing error-chain v0.12.4", "3 | fn f() -> Result<(), Error> {"]
     lines += [f"note {i}" for i in range(NOISE)] + ["error[E0425]: LAST-FINDING"]
+    lines += ["\x1b[1m\x1b[33mwarning\x1b[0m: COLOURED"]
     _setup(monkeypatch, 101, "", "\n".join(lines))
     # rustfmt shares the fake, so its own MAJOR row is expected here; only the clippy rows are checked.
     _ok, report = _run("lint_rust", tmp_path)
     clippy = [m for m in _messages(report, "MINOR") if m.startswith("clippy")]
-    assert clippy == ["clippy: error[E0425]: LAST-FINDING"]
+    assert clippy == ["clippy: error[E0425]: LAST-FINDING", "clippy: warning: COLOURED"]
 
 
 @pytest.mark.parametrize(

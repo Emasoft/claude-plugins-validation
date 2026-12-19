@@ -1976,7 +1976,7 @@ def lint_rust(
     if clippy_result.returncode != 0:
         rows_before = len(report.results)
         for line in (clippy_result.stderr or "").splitlines():
-            stripped = line.strip()
+            stripped = _ANSI_RE.sub("", line).strip()
             # Only diagnostic headers are findings; crate names and source paths also contain "error".
             if _CARGO_DIAGNOSTIC_RE.match(stripped):
                 report.minor(f"clippy: {stripped}")
