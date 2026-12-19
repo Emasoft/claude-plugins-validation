@@ -177,7 +177,14 @@ class GitignoreFilter:
     symlink whose resolved target leaves `plugin_root`.
     """
 
-    def __init__(self, plugin_root: Path, *, follow_symlinks: bool = False, tracked_safe: bool = False) -> None:
+    def __init__(
+        self,
+        plugin_root: Path,
+        *,
+        follow_symlinks: bool = False,
+        tracked_safe: bool = False,
+        scan_dot_dirs: bool = False,
+    ) -> None:
         self.root = plugin_root.resolve()
         self.follow_symlinks = follow_symlinks
         # TRDD-AQDK6633 phase 2: OPT-IN tracked-aware mode, default False so every existing caller keeps
@@ -185,10 +192,18 @@ class GitignoreFilter:
         # `git add payload` + `.gitignore payload` pair leaves the payload shipping in `git archive` yet
         # invisible to every pattern-only walker (scan evasion). With tracked_safe=True a path git tracks
         # (and every directory holding one) is never reported ignored. Loaded lazily on first use, once
-        # per instance, so the default path never spawns git. Fail-open to today: when git is unusable
-        # (no repo, git error, timeout, plugin inside an unrelated repo) the tracked sets stay None and
-        # the verdict is the pattern-only one, i.e. exactly what tracked_safe=False gives.
+        # per instance, so the default path never spawns git. When git proves nothing (no repo, git error, timeout,
+        # plugin inside an unrelated repo, no commit or nothing tracked) the tracked sets stay None and NOTHING is
+        # ignored (see `_proven_sets`): not the pattern-only verdict tracked_safe=False gives.
         self.tracked_safe = tracked_safe
+        # TRDD-AQDK6633 (dot folders): OPT-IN, default False, so every walker that does not pass it keeps its
+        # name-based pruning byte-for-byte. WHY: walk() skips every dot folder (skip_hidden) and rglob() prunes the
+        # VCS/cache names, so a TRACKED `.helpers/x.sh` or `.cache/x.py` shipped in every install while no security
+        # check read it. With scan_dot_dirs=True no folder is pruned for its NAME: is_dir_ignored / is_ignored alone
+        # decide. Together with tracked_safe=True that means: tracked files and untracked files .gitignore does not
+        # match are walked, untracked ignored ones are not, and where git proves nothing every folder is walked. The
+        # one name rule kept: `.git` is VCS metadata (pruned) unless git proves nothing (`_git_unproven`).
+        self.scan_dot_dirs = scan_dot_dirs
         self._tracked_loaded = False
         self._tracked_files: frozenset[str] | None = None
         self._tracked_dirs: frozenset[str] | None = None
@@ -417,7 +432,12 @@ class GitignoreFilter:
                 continue
             if entry.is_dir():
                 # TRDD-AQDK6633 WHY: same as rglob, an unproven `.git` is scanned content, not VCS metadata.
-                if skip_hidden and entry.name.startswith(".") and not (entry.name == ".git" and self._git_unproven()):
+                if self.scan_dot_dirs:
+                    # TRDD-AQDK6633: with scan_dot_dirs the folder NAME prunes nothing (see __init__); only `.git` is
+                    # still treated as VCS metadata, and only where git proves the tree.
+                    if entry.name == ".git" and not self._git_unproven():
+                        continue
+                elif skip_hidden and entry.name.startswith(".") and not (entry.name == ".git" and self._git_unproven()):
                     continue
                 if entry.name in skip_dirs:
                     continue
@@ -516,7 +536,12 @@ class GitignoreFilter:
                     # all dot-dirs silently hid them (audit finding).
                     # TRDD-AQDK6633 WHY: when git proves nothing (no git, no commit, nothing tracked) a `.git` folder is
                     # ordinary content of the artifact (an archive's .git, a plain folder named .git): scan it.
-                    if entry.name in _VCS_CACHE_DIR_NAMES and not (entry.name == ".git" and self._git_unproven()):
+                    if self.scan_dot_dirs:
+                        # TRDD-AQDK6633: with scan_dot_dirs the folder NAME prunes nothing (see __init__); only
+                        # `.git` is still treated as VCS metadata, and only where git proves the tree.
+                        if entry.name == ".git" and not self._git_unproven():
+                            continue
+                    elif entry.name in _VCS_CACHE_DIR_NAMES and not (entry.name == ".git" and self._git_unproven()):
                         continue
                     if self.is_dir_ignored(entry):
                         continue

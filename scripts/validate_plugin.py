@@ -4949,7 +4949,10 @@ def _check_unauthorized_install_combo(plugin_root: Path, report: ValidationRepor
     # scan — direct callers (tests) have no module-global `_gi`.
     # TRDD-AQDK6633 WHY tracked_safe + dedicated filter: scan evasion, `git add payload` + `.gitignore payload` ships the file but a
     # pattern-only walk skips it. The module-global `_gi` is built pattern-only in main(), so it must NOT be reused here.
-    gi = GitignoreFilter(plugin_root, tracked_safe=True)
+    # TRDD-AQDK6633 (dot folders): scan_dot_dirs for parity with the other security sites. This scan walks with
+    # os.walk and asks the filter only is_ignored / is_dir_ignored, so the flag changes no verdict here today; it
+    # keeps any future gi.walk()/gi.rglob() use from pruning dot folders by NAME.
+    gi = GitignoreFilter(plugin_root, tracked_safe=True, scan_dot_dirs=True)
     # TRDD-AQDK6633 WHY (scan evasion): the build/dependency/venv names prune only what git PROVES does not ship.
     # `git_proves_tree` is the same cached verdict the filter above uses (no second git call): None = git proves
     # nothing (no git, no commit, nothing tracked, distrusted archive .git) = prune nothing on name grounds.

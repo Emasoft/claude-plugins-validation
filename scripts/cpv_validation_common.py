@@ -7361,7 +7361,7 @@ def _is_path_gitignored_fallback(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
-def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False):  # noqa: ANN201
+def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False, scan_dot_dirs: bool = False):  # noqa: ANN201
     """Create a GitignoreFilter for the given plugin root.
 
     Returns a GitignoreFilter instance that respects .gitignore patterns.
@@ -7370,7 +7370,14 @@ def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False):  # n
     ``tracked_safe=True`` (TRDD-AQDK6633) is the opt-in mode for SECURITY
     scanners: a path git tracks is never reported ignored or pruned, because
     ``.gitignore`` does not untrack a file and a tracked-but-gitignored payload
-    still ships. Default False keeps the pattern-only behaviour unchanged.
+    still ships. Where git proves nothing (no repo, no commit, nothing tracked)
+    it ignores NOTHING. Default False keeps the pattern-only behaviour unchanged.
+
+    ``scan_dot_dirs=True`` (TRDD-AQDK6633, dot folders) is the opt-in mode for
+    SECURITY and leak scanners: walk() / rglob() prune no folder for its NAME
+    (dot folders, cache names), only ``.git`` where git proves the tree. A
+    tracked ``.helpers/x.sh`` ships, so a scan that skips it is blind to it.
+    Default False keeps the name-based pruning unchanged for every other caller.
 
     Usage:
         gi = get_gitignore_filter(plugin_root)
@@ -7381,7 +7388,7 @@ def get_gitignore_filter(plugin_root: Path, *, tracked_safe: bool = False):  # n
     """
     from gitignore_filter import GitignoreFilter
 
-    return GitignoreFilter(plugin_root, tracked_safe=tracked_safe)
+    return GitignoreFilter(plugin_root, tracked_safe=tracked_safe, scan_dot_dirs=scan_dot_dirs)
 
 
 def get_skip_dirs_with_gitignore(root_path: Path, additional_skip: set[str] | None = None) -> set[str]:
@@ -9635,7 +9642,9 @@ def scan_directory_for_private_info(
     caller_skip = set(skip_dirs or ())
     if respect_gitignore:
         # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
-        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None)
+        # TRDD-AQDK6633 (dot folders): scan_dot_dirs, so a tracked `.helpers/notes.md` is read like any shipped file;
+        # `.git` and the build/cache names stay pruned below (skip_dirs and _keep_walk_dir).
+        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None, scan_dot_dirs=True)
         walker = gi.walk(root_path, skip_dirs={".git"} | caller_skip)
     else:
 
@@ -10124,7 +10133,9 @@ def validate_no_absolute_paths(
     caller_skip = set(skip_dirs or ())
     if respect_gitignore:
         # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
-        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None)
+        # TRDD-AQDK6633 (dot folders): scan_dot_dirs, so a tracked `.helpers/notes.md` is read like any shipped file;
+        # `.git` and the build/cache names stay pruned below (skip_dirs and _keep_walk_dir).
+        gi = GitignoreFilter(root_path, tracked_safe=git_proves_tree(root_path) is None, scan_dot_dirs=True)
         walker = gi.walk(root_path, skip_dirs={".git"} | caller_skip)
     else:
 

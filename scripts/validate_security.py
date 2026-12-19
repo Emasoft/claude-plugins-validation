@@ -6557,7 +6557,8 @@ def check_dangerous_files(plugin_path: Path, report: ValidationReport) -> int:
     """Check for presence of dangerous files in the plugin. Returns count found."""
     issues_found = 0
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
+    # TRDD-AQDK6633 WHY scan_dot_dirs: a tracked file in a dot folder (`.helpers/x.sh`, `.cache/`) ships; no NAME prune.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True, scan_dot_dirs=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6574,7 +6575,8 @@ def check_script_permissions(plugin_path: Path, report: ValidationReport) -> int
     """Check script files for proper permissions. Returns count of issues found."""
     issues_found = 0
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
+    # TRDD-AQDK6633 WHY scan_dot_dirs: a tracked file in a dot folder (`.helpers/x.sh`, `.cache/`) ships; no NAME prune.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True, scan_dot_dirs=True)
 
     for root, _dirs, files in gi.walk(plugin_path):
         for filename in files:
@@ -6874,13 +6876,15 @@ def _collect_files_for_scan(plugin_path: Path) -> list[Path]:
     them. Centralising the walk lets us pre-count the file set for the
     parallel-vs-serial threshold decision.
 
-    TRDD-PXP6Y8V3 (S4) / TRDD-VZNART7G (S4b): the gitignore walk skips dot folders and
-    gitignore-matched paths, but Claude Code runs a hooks module wherever its hooks.json names it
+    TRDD-PXP6Y8V3 (S4) / TRDD-VZNART7G (S4b): the gitignore walk skips gitignore-matched paths
+    (since TRDD-AQDK6633 no longer dot folders by name), but Claude Code runs a hooks module
+    wherever its hooks.json names it
     (./.mod/index.ts, a force-added dist/index.js). The executed mod files are added after the walk
     (``executed_mod_scan_extras``: every one, except an untracked gitignored one in a real repository).
     """
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
+    # TRDD-AQDK6633 WHY scan_dot_dirs: a tracked file in a dot folder (`.helpers/x.sh`, `.cache/`) ships; no NAME prune.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True, scan_dot_dirs=True)
     files: list[Path] = []
     for root, _dirs, filenames in gi.walk(plugin_path):
         for filename in filenames:
@@ -7182,9 +7186,9 @@ def scan_all_files(
 # =============================================================================
 
 # IDE-specific configuration files that commonly leak secrets.
-# gi.walk() defaults to skip_hidden=True, so dot-prefixed directories like
-# .vscode, .idea, .cursor, .zed are NEVER visited by scan_all_files. We must
-# scan them explicitly here. Entries may be literal file paths or glob
+# These live in dot folders; scan_all_files walks them since TRDD-AQDK6633 (scan_dot_dirs),
+# and scan_ide_config_files keeps a targeted pass for the files that scan does not
+# secret-scan (see its skip_content_scanned). Entries may be literal file paths or glob
 # patterns (e.g. ".idea/*.xml").
 IDE_CONFIG_PATHS: tuple[str, ...] = (
     ".vscode/settings.json",
@@ -7256,14 +7260,50 @@ def scan_one_target(
     return scan_all_files(target, report, hard_kill_after_s=float(timeout_seconds))
 
 
-def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[str, int]:
+def _resolved_content_scan_set(plugin_path: Path) -> set[Path]:
+    """Resolved paths of the files scan_all_files walks (``_collect_files_for_scan``), TRDD-AQDK6633."""
+    out: set[Path] = set()
+    for walked in _collect_files_for_scan(plugin_path):
+        try:
+            out.add(walked.resolve())
+        except (OSError, RuntimeError):
+            continue
+    return out
+
+
+def _content_scan_secret_scans(file_path: Path, plugin_path: Path) -> bool:
+    """True iff scan_all_files runs scan_for_secrets on ``file_path``, a file its walk yields.
+
+    Mirrors the skips of ``_scan_one_file_collect`` that come before the scanners: a binary file,
+    a hash-verified CPV self-scan file and a file over ``MAX_SCAN_BYTES`` are NOT secret-scanned
+    there, so scan_ide_config_files must still scan them (TRDD-AQDK6633: no IDE config file that
+    was checked before stops being checked).
+    """
+    try:
+        if file_path.stat().st_size > MAX_SCAN_BYTES:
+            return False
+        rel_path = str(file_path.relative_to(plugin_path))
+    except (OSError, ValueError):
+        return False
+    if is_binary_file(file_path) or cpv_self_scan_skip(rel_path):
+        return False
+    return True
+
+
+def scan_ide_config_files(
+    plugin_path: Path, report: ValidationReport, *, skip_content_scanned: bool = False
+) -> dict[str, int]:
     """Scan IDE configuration files for secrets.
 
-    IDE config directories (.vscode, .idea, .cursor, .zed) are hidden and
-    therefore skipped by the default gi.walk() used in scan_all_files. This
+    IDE config directories (.vscode, .idea, .cursor, .zed) are hidden. This
     function walks them explicitly and runs the existing SECRET_PATTERNS regex
     suite via scan_for_secrets — matching the severity used for other secret
     leaks (CRITICAL).
+
+    ``skip_content_scanned=True`` (validate_security, TRDD-AQDK6633): the
+    content scan (scan_all_files) now walks dot folders too, so a file it
+    already secret-scanned is skipped here and each secret is reported once.
+    Default False: a standalone call scans every IDE config file, as before.
 
     Respects .gitignore: if a matched IDE config file is gitignored, it is
     skipped (gitignored secrets are not shipped to git / the marketplace).
@@ -7271,6 +7311,7 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
     Args:
         plugin_path: Plugin root directory
         report: ValidationReport to append findings to
+        skip_content_scanned: skip files scan_all_files secret-scans
 
     Returns:
         Dict with keys: files_scanned, files_skipped, secret_issues
@@ -7279,6 +7320,9 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
 
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
     gi = get_gitignore_filter(plugin_path, tracked_safe=True)
+    # TRDD-AQDK6633: the files the content scan walks (the same walk, so the same verdicts), resolved; built on
+    # the first IDE config match only, so a plugin without one pays no second walk.
+    content_scanned: set[Path] | None = None
     # Deduplicate — glob patterns can overlap with literal filenames
     # (e.g. ".idea/*.xml" matches ".idea/workspace.xml").
     seen: set[Path] = set()
@@ -7300,6 +7344,15 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
             if gi.is_ignored(match):
                 stats["files_skipped"] += 1
                 continue
+
+            # TRDD-AQDK6633: scan_all_files already ran scan_for_secrets on this file (same text, same rel path,
+            # same findings); scanning it again here would report every secret twice. Not counted as skipped:
+            # it WAS scanned, by the content scan.
+            if skip_content_scanned:
+                if content_scanned is None:
+                    content_scanned = _resolved_content_scan_set(plugin_path)
+                if resolved in content_scanned and _content_scan_secret_scans(match, plugin_path):
+                    continue
 
             # Skip binary files defensively (XML/JSON should always be text,
             # but e.g. .idea/ may contain non-config files if the glob widens).
@@ -8623,7 +8676,8 @@ def check_phase1_mcp_rules(plugin_path: Path, report: ValidationReport) -> int:
     # `gi.root`, NOT `plugin_path` — using `plugin_path` here would raise
     # ValueError on every file and silently skip the whole scan.
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
+    # TRDD-AQDK6633 WHY scan_dot_dirs: a tracked file in a dot folder (`.helpers/x.sh`, `.cache/`) ships; no NAME prune.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True, scan_dot_dirs=True)
     for mcp_path in gi.rglob(".mcp.json"):
         rel_path = str(mcp_path.relative_to(gi.root))
         # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
@@ -9730,7 +9784,8 @@ def check_phase3_all(plugin_path: Path, report: ValidationReport) -> int:
     # `plugin_path`, or every `relative_to` raises ValueError and the
     # whole RC-30/RC-33 scan silently skips.
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = get_gitignore_filter(plugin_path, tracked_safe=True)
+    # TRDD-AQDK6633 WHY scan_dot_dirs: a tracked file in a dot folder (`.helpers/x.sh`, `.cache/`) ships; no NAME prune.
+    gi = get_gitignore_filter(plugin_path, tracked_safe=True, scan_dot_dirs=True)
     for manifest_path in list(gi.rglob("package.json")) + list(gi.rglob("requirements*.txt")):
         rel_parts = manifest_path.relative_to(gi.root).parts
         # TRDD-AQDK6633 WHY: a vendored-name skip drops only content git does not track (see _vendored_name_skip).
@@ -11356,10 +11411,11 @@ def validate_security(
     scan_stats = scan_all_files(plugin_path, report)
 
     # Check 3b: IDE config files (.vscode, .idea, .cursor, .zed).
-    # These live in hidden directories that gi.walk() skips by default, so
-    # scan_all_files never sees them. Running a targeted pass ensures API
-    # keys / tokens leaked into IDE task runners or MCP configs are caught.
-    ide_stats = scan_ide_config_files(plugin_path, report)
+    # TRDD-AQDK6633: scan_all_files now walks dot folders too, so this pass skips
+    # every file that scan already secret-scanned (one secret, one finding) and
+    # still covers the ones it did not (not walked, over its size cap, or a
+    # hash-verified CPV self-scan file), so no IDE config loses its check.
+    ide_stats = scan_ide_config_files(plugin_path, report, skip_content_scanned=True)
     scan_stats["secret_issues"] += ide_stats["secret_issues"]
 
     # Report scan statistics
@@ -11603,11 +11659,10 @@ def validate_security(
         """
         if "merkle" in _tree_merkle_cache:
             return _tree_merkle_cache["merkle"]
-        # TRDD-AQDK6633: when git proves nothing the scanners read the gitignored files too, so the key must cover
-        # them, or a changed file would replay a stale cached result.
-        from cpv_validation_common import git_proves_tree  # noqa: PLC0415
-
-        gi = get_gitignore_filter(plugin_path, tracked_safe=git_proves_tree(plugin_path) is None)
+        # TRDD-AQDK6633: the key covers the files the security scans read: tracked_safe (a tracked gitignored file,
+        # and every file where git proves nothing) and scan_dot_dirs (a tracked `.helpers/x.sh`), or a change in such
+        # a file would replay a stale cached result.
+        gi = get_gitignore_filter(plugin_path, tracked_safe=True, scan_dot_dirs=True)
         files: list[Path] = []
         for dirpath_s, _dirs, filenames in gi.walk():
             dp = Path(dirpath_s) if isinstance(dirpath_s, str) else dirpath_s
