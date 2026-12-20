@@ -276,6 +276,20 @@ class TestLintPython:
         majors = [r for r in report.results if r.level == "MAJOR"]
         assert any("Ruff:" in r.message for r in majors)
 
+    def test_ruff_crash_with_empty_stdout_still_adds_a_blocking_row(self, tmp_path: Path) -> None:
+        """P6138VNO: ruff exits 2 and writes only to stderr; the run must not be a silent False with no row."""
+        bad = tmp_path / "bad.py"
+        bad.write_text("x = 1\n")
+        report = ValidationReport()
+        with patch("cpv_lint_engine._resolve", side_effect=lambda t: ["/bin/" + t] if t == "ruff" else None):
+            with patch(
+                "cpv_lint_sandbox.run_tool",
+                side_effect=_make_run(FakeResult(2, "", "error: failed to parse config")),
+            ):
+                ok = lint_python(tmp_path, [bad], report)
+        assert ok is False
+        majors = [r.message for r in report.results if r.level == "MAJOR"]
+        assert any("rc=2" in m and "failed to parse config" in m for m in majors), majors
     def test_missing_ruff_strict_mode_fails(self, tmp_path: Path) -> None:
         report = ValidationReport()
         with patch("cpv_lint_engine._resolve", return_value=None):

@@ -1150,8 +1150,12 @@ def lint_python(
             header = f"Ruff: {count} error(s) in {rel}"
             body = "\n".join(f"  {d}" for d in details)
             report.major(f"{header}\n{body}", rel)
-        if not errors_by_file and (result.stdout or "").strip():
-            report.major("Ruff: error(s) across Python files")
+        if not errors_by_file:
+            # P6138VNO: a non-zero ruff run with no parsed finding line used to add a row only when stdout held
+            # text, so a ruff crash that wrote to stderr alone (rc 2, empty stdout) returned False with NO row.
+            # Always name the run and carry the first output lines so the failure is visible, never silent.
+            _detail = ((result.stdout or '').strip() or (result.stderr or '').strip())[:200]
+            report.major(f"Ruff: error(s) across Python files (rc={result.returncode}): {_detail or 'no output'}")
         ok = False
 
     # mypy - type warnings only (non-blocking). Scope limited to files under
