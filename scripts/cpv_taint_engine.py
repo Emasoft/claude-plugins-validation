@@ -1084,7 +1084,9 @@ def iter_python_files(root: Path) -> Iterable[Path]:
     from gitignore_filter import GitignoreFilter  # local — keeps cold path cheap
 
     # TRDD-AQDK6633 WHY tracked_safe: scan evasion, `git add payload` + `.gitignore payload` ships the file but a pattern-only walk skips it.
-    gi = GitignoreFilter(root, tracked_safe=True)
+    # TRDD-AQDK6633 (dot folders): scan_dot_dirs, so rglob prunes no folder by NAME (.cache/, .venv/, ...); a tracked
+    # `.cache/x.py` ships. The name skip below still drops what git proves untracked.
+    gi = GitignoreFilter(root, tracked_safe=True, scan_dot_dirs=True)
     skip_dirs = {
         "node_modules",
         ".venv",

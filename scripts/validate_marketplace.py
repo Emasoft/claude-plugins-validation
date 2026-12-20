@@ -3698,6 +3698,7 @@ def validate_marketplace_private_info(
             ALLOWED_DOC_PATH_PREFIXES,
             EXAMPLE_USERNAMES,
             PRIVATE_USERNAMES,
+            _keep_walk_dir,
             absolute_path_match_text,
             build_private_path_patterns,
             git_proves_tree,
@@ -3801,9 +3802,16 @@ def validate_marketplace_private_info(
         (wildcards, negations, directory-only rules, etc.).
         """
         # TRDD-AQDK6633: .gitignore may hide a file only in a repository git proves; else nothing is ignored.
-        gi = GitignoreFilter(root_dir, tracked_safe=git_proves_tree(root_dir) is None)
+        # TRDD-AQDK6633 (dot folders): scan_dot_dirs, so a shipped file in a nested dot folder is read like any other.
+        # WHY the prune (same as cpv_validation_common.scan_directory_for_private_info): `.git` is git plumbing and is
+        # always pruned, in an unproven tree too; a build or cache name (.venv, .mypy_cache, node_modules) is pruned
+        # only when git proves it holds no tracked file (_keep_walk_dir), so a tracked dot folder is still scanned.
+        gi = GitignoreFilter(root_dir, tracked_safe=git_proves_tree(root_dir) is None, scan_dot_dirs=True)
         files_scanned = 0
-        for dirpath, _dirnames, filenames in gi.walk(root_dir):
+        for dirpath, dirnames, filenames in gi.walk(root_dir, skip_dirs={".git"}):
+            rel_walk_dir = Path(dirpath).relative_to(root_dir)
+            # In-place prune: the walk descends only into the names left here.
+            dirnames[:] = [d for d in dirnames if _keep_walk_dir(root_dir, rel_walk_dir, d, set())]
             for filename in filenames:
                 filepath = Path(dirpath) / filename
                 # Point 1 (v2.114.0): scan EVERY text file, not an extension
