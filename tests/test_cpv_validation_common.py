@@ -1237,6 +1237,8 @@ class TestScanFileForAbsolutePaths:
             ("b.md", "DIR = \"/Users/realperson999/Documents/x\"\n"),
             ("c.md", "export P=/home/realperson999/bin/x\n"),
             ("d.md", "open file:///Users/realperson999/Documents/x\n"),
+            ("f.md", "PATH=a:/Users/realperson999/Documents/x\n"),
+            ("g.md", "x:/home/realperson999/work/x\n"),
             ("e.json", "{\"log\": \"a\\\\n/Users/realperson999/Documents/x\"}\n"),
         ):
             test_file = tmp_path / name
