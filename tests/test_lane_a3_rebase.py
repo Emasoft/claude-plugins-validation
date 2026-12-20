@@ -132,11 +132,14 @@ def test_d3_untracked_gitignored_module_stays_out(tmp_path: Path, rel: str, fold
     assert SCANNERS[scanner](root, rel) == []
 
 
-def test_d3_untracked_not_executed_dot_file_stays_out(tmp_path: Path) -> None:
-    """Control: an untracked dot-folder file no mod runs is not added by the executed-file extras."""
+def test_d3_untracked_not_executed_dot_file_is_scanned(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 Scope (1) supersedes the old stays-out control: no folder is skipped by its name, so an
+    untracked, NOT gitignored dot-folder file no mod runs is in the scan set like any other untracked,
+    non-ignored file and its payload fires. The gitignored case stays out (test above). The untracked,
+    non-ignored part of Scope (1) is a main-agent reading on the card, re-askable."""
     root = _plugin(tmp_path / "p", ["./register.ts"], {"hooks/register.ts": BENIGN, ".other/x.ts": PAYLOAD})
     _real_repo(root, ".claude-plugin/plugin.json", "hooks/hooks.json", "hooks/register.ts")
-    assert _security_hits(root, ".other/x.ts") == []
+    assert _security_hits(root, ".other/x.ts") == ["CRITICAL"]
 
 
 @pytest.mark.parametrize("scanner", sorted(SCANNERS))
