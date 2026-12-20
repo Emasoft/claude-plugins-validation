@@ -36,7 +36,7 @@ def test_eslint_uses_cpv_config_without_losing_diagnostics(tmp_path: Path, monke
         capture_output=True,
         encoding="utf-8",
         check=False,
-        timeout=10,
+        timeout=60,  # was 10 (issue 379): one parallel run timed out here; the cause was not reproduced
     )
     assert control.returncode == 1, (control.stdout, control.stderr)
     # A failing exit code alone does not prove that the local rule ran.

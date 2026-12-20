@@ -202,7 +202,7 @@ def _run(
         cwd=str(repo),
         input="".join(f"{ln}\n" for ln in lines),
         env={**_env(binp), **(extra_env or {})},
-        timeout=60,
+        timeout=180,  # was 60 (issue 379): one parallel run timed out here; the cause was not reproduced
         capture_output=True,
         text=True,
     )
