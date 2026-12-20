@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-20T00:28:47+00:00",
+  "computed_at": "2026-12-20T01:11:51+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:39ba42a94806563a3796dd42b9eb9c02b00133c0dafa3ad75d3237b49dbc1b2d",
@@ -2144,7 +2144,7 @@
     "tests/test_lane_a2_pxp6y8v3.py": "sha256:de09349d8f1df9ec166bdcfbce28b66387359ce1c4e5f4f34ae214491bea996e",
     "tests/test_lane_a2_vznart7g.py": "sha256:b245931427dcac444a895d6aa6ace18317d0ceabd4dbf0a856531bac4d3f3559",
     "tests/test_lane_a2_yxqgldvg.py": "sha256:1778b119674130355fbabd4f24bc7a283cf6522204a4f4fca9ae7220fc0600b1",
-    "tests/test_lane_a3_rebase.py": "sha256:ae0b0db99daa8c62bc093d8271c800ac9d20c981d437c9b640ec54c372fafe9a",
+    "tests/test_lane_a3_rebase.py": "sha256:4dd5cd8216fb09d9f7b3f866dbe168719c2eb03b9752a06b54ca4597e0d1f6be",
     "tests/test_lane_a3_review_fixes.py": "sha256:bbf169cd5293734bbb970177c6e2a01ff72f70f3070339a44b7b01ee6a6228b2",
     "tests/test_lane_a3_scope_leak.py": "sha256:c54bda639d531619a46ce3b67502ab8c37eaf372eb2cb1c78270fcbaaf3206ec",
     "tests/test_lane_a_skip_holes.py": "sha256:a90a4fd2b2a3e0adc481e1a741ce9f1618071dbd9cf1d008c28c591e41d5206d",
