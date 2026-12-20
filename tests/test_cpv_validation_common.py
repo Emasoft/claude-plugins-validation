@@ -1218,6 +1218,32 @@ class TestScanFileForAbsolutePaths:
         count = scan_file_for_absolute_paths(test_file, report, "clean.sh")
         assert count == 0
 
+    def test_issue_376_relative_paths_with_home_or_users_folder_are_not_reported(self, tmp_path):
+        """A relative path that merely contains a home/ or Users/ folder names no account."""
+        for name, line in (
+            ("a.md", "see src/home/components/a.ts\n"),
+            ("b.md", "see app/Users/Models/User.php\n"),
+            ("c.md", "see ../home/team/docs/x.md\n"),
+        ):
+            test_file = tmp_path / name
+            test_file.write_text(line)
+            report = ValidationReport()
+            assert scan_file_for_absolute_paths(test_file, report, name) == 0, line
+
+    def test_issue_376_real_absolute_home_paths_are_still_reported(self, tmp_path):
+        """The boundary must not let a real account path through: quote, space, =, URL and escaped forms."""
+        for name, line in (
+            ("a.md", "cd /home/realperson999/work/x\n"),
+            ("b.md", "DIR = \"/Users/realperson999/Documents/x\"\n"),
+            ("c.md", "export P=/home/realperson999/bin/x\n"),
+            ("d.md", "open file:///Users/realperson999/Documents/x\n"),
+            ("e.json", "{\"log\": \"a\\\\n/Users/realperson999/Documents/x\"}\n"),
+        ):
+            test_file = tmp_path / name
+            test_file.write_text(line)
+            report = ValidationReport()
+            assert scan_file_for_absolute_paths(test_file, report, name) >= 1, line
+
     def test_skips_env_var_references(self, tmp_path):
         """scan_file_for_absolute_paths should skip paths that use env var references."""
         test_file = tmp_path / "setup.sh"

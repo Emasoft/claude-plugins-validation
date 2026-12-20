@@ -3272,7 +3272,13 @@ USER_PATH_PATTERNS = [
 # Plugins should use relative paths or ${CLAUDE_PLUGIN_ROOT} / ${HOME}
 ABSOLUTE_PATH_PATTERNS = [
     # macOS/Linux home directory paths — CRITICAL portability issue
-    (re.compile(r'(?<![#!])(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
+    # Issue 376: the match must START a path. A word character, dot or tilde before
+    # the slash means the slash continues a RELATIVE path (src/home/a.ts,
+    # ../home/a/b, ~/Users/x/y), which names no account. A real absolute path is
+    # preceded by whitespace, a quote, a bracket, = or : and so still matches; a
+    # backslash escape such as \n before a JSON/source string path also still
+    # matches, so an escaped real path is not let through.
+    (re.compile(r'(?:(?<![#!\w.~])|(?<=\\[nrt]))(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
     # Windows home directory paths
     (re.compile(r'(?<!\$\{)(?<!\$)([A-Z]:[\\\/]Users[\\\/][^\s"\'`>\]})]+)', re.IGNORECASE), "Windows home path"),
     # Unix system paths — non-portable, use env vars or relative paths instead
