@@ -4,8 +4,8 @@ validate_security walks the plugin with GitignoreFilter.walk, which skips every 
 module a hooks.json `modules` array names at ./.mod/index.ts (a valid module path) was never read by
 CPV's own rules. The walk now adds the executed mod files (the hooks module, its relative-import
 closure and its Client modules): every tracked one in a real repository, every one with no git (owner
-answers on TRDD-AQDK6633). Two-sided: the executed dot-folder file fires, a dot-folder file no mod runs
-stays out of the walk as before. Every scan is real (a plugin built in tmp_path, the in-process scanners).
+answers on TRDD-AQDK6633). Two-sided: the executed dot-folder file fires, and since TRDD-AQDK6633 a
+dot-folder file no mod runs is walked and fires too (no folder is skipped by its name). Every scan is real (a plugin built in tmp_path, the in-process scanners).
 """
 
 from __future__ import annotations
@@ -126,11 +126,12 @@ def test_executed_walk_byte_bounds_are_stated(tmp_path: Path, monkeypatch) -> No
         assert {p.name for p in found.paths} == {"index.ts"}, name
 
 
-def test_dot_folder_file_no_mod_runs_stays_out(tmp_path: Path) -> None:
-    """Benign side: a dot-folder file that no mod executes keeps today's handling (not walked)."""
+def test_dot_folder_file_no_mod_runs_is_scanned_too(tmp_path: Path) -> None:
+    """TRDD-AQDK6633 supersedes the old "stays out" rule: no folder is skipped by its name, so a dot-folder
+    file that no mod executes is walked and its payload fires, with no git (nothing proves the tree) as well."""
     root = _plugin(tmp_path / "p", ["./register.ts"], {"hooks/register.ts": BENIGN, ".other/x.ts": PAYLOAD})
-    assert _security_hits(root, ".other/x.ts") == []
-    assert ".other/x.ts" not in _phase_walk(root)
+    assert _security_hits(root, ".other/x.ts") == ["CRITICAL"]
+    assert ".other/x.ts" in _phase_walk(root)
 
 
 def test_benign_dot_folder_module_has_no_finding(tmp_path: Path) -> None:
