@@ -5600,6 +5600,69 @@ def _name_used_only_for_membership(source: str, name: str, decl_name_pos: int) -
     return uses > 0
 
 
+# Issue 382: a guard that refuses to read credential files names them in a regex. The regex compares a path;
+# it is inert only when it is used here through ``.test(`` alone and the file reads or lists nothing at all.
+_REGEX_TEST_TAIL_RE: Final[re.Pattern[str]] = re.compile(r"\s*\.\s*test\s*\(")
+_REGEX_DECL_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?P<export>\bexport\s+)?\bconst\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*RegExp\s*)?=\s*\Z"
+)
+
+
+def _credential_name_only_in_tested_regex(source: str, line_idx: int, match: str) -> bool:
+    """True iff every occurrence of ``match`` on the line is inside a regex literal that is used only for
+    ``.test(``, inline or through a ``const`` that is not exported, in a file with no read, listing, exec
+    or outbound-body sink."""
+    lines = source.split("\n")
+    if not match or not (0 <= line_idx < len(lines)) or _CRED_FILE_SINK_RE.search(source):
+        return False
+    line_start = sum(len(x) + 1 for x in lines[:line_idx])
+    offsets = [line_start + m.start() for m in re.finditer(re.escape(match), lines[line_idx])]
+    toks = _ts_lex(source)
+    if not offsets or toks is None:
+        return False
+    for offset in offsets:
+        # The lexer gives a regex literal as one "other" token; a division sign is a token of length 1.
+        span = next(((s, e) for k, s, e in toks if k == "other" and s < offset < e and source[s] == "/"), None)
+        if span is None:
+            return False
+        start, end = span
+        if _REGEX_TEST_TAIL_RE.match(source, end):
+            continue
+        base = max(0, start - 300)
+        decl = _REGEX_DECL_RE.search(source[base:start])
+        if decl is None or decl.group("export") or _CRED_STMT_END_RE.match(source, end) is None:
+            return False
+        if not _regex_name_only_tested(source, decl.group("name"), base + decl.start("name")):
+            return False
+    return True
+
+
+def _regex_name_only_tested(source: str, name: str, decl_name_pos: int) -> bool:
+    """Every reference to ``name`` besides its declaration is ``name.test(``; at least one exists."""
+    uses = [
+        m
+        for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", source)
+        if m.start() != decl_name_pos
+    ]
+    return bool(uses) and all(
+        source[max(0, m.start() - 1) : m.start()] != "." and _REGEX_TEST_TAIL_RE.match(source, m.end()) for m in uses
+    )
+
+
+# Issue 385: asking whether one fixed flag was passed gives a yes or no about the own command line. It says
+# nothing about the machine, so a URL next to it carries no reconnaissance.
+_ARGV_FIXED_FLAG_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?<![\w$.])process\.argv\.includes\(\s*(?:\x27-{1,2}[\w-]+\x27|"-{1,2}[\w-]+")\s*\)"""
+)
+
+
+def _argv_only_asks_for_a_fixed_flag(line: str) -> bool:
+    """True iff the line has a ``process.argv.includes("--flag")`` and nothing else that ENV_RECON reports."""
+    rest, count = _ARGV_FIXED_FLAG_RE.subn("0", line)
+    patterns = _catalog_rule_patterns("ENV_RECON")
+    return count > 0 and patterns is not None and not any(p.search(rest) for p in patterns)
+
+
 def classify(
     file_path: str,
     source: str,
@@ -5922,7 +5985,10 @@ def classify(
     # Issue #267 — CREDENTIAL_DISCOVERY on a credential filename literal that is
     # only a deny-list entry (name comparison, no file access in the whole file).
     # See `_credential_literal_only_in_membership_list` for why it fails closed.
-    if rule_id == "CREDENTIAL_DISCOVERY" and _credential_literal_only_in_membership_list(source, line_idx, match):
+    if rule_id == "CREDENTIAL_DISCOVERY" and (
+        _credential_literal_only_in_membership_list(source, line_idx, match)
+        or _credential_name_only_in_tested_regex(source, line_idx, match)
+    ):
         return "safe_literal"
     # ── CRED_ENV_READ — "MCP server reading its own API key" FP. ──
     # The matched substring is a `process.env.<KNOWN_KEY>` read. If
@@ -6017,6 +6083,8 @@ def classify(
     # exfil-bundled catalog patterns (``env | curl``, ``printenv … curl``)
     # are not backtick/benign reads, so they fall through to keep.
     if rule_id == "ENV_RECON":
+        if _argv_only_asks_for_a_fixed_flag(line):
+            return "safe_literal"
         if _is_benign_env_read(line, match) and not _window_has_exfil_sink(source, line_idx, span=8):
             return "safe_literal"
         return "unknown"
