@@ -1218,18 +1218,6 @@ class TestScanFileForAbsolutePaths:
         count = scan_file_for_absolute_paths(test_file, report, "clean.sh")
         assert count == 0
 
-    def test_issue_376_relative_paths_with_home_or_users_folder_are_not_reported(self, tmp_path):
-        """A relative path that merely contains a home/ or Users/ folder names no account."""
-        for name, line in (
-            ("a.md", "see src/home/components/a.ts\n"),
-            ("b.md", "see app/Users/Models/User.php\n"),
-            ("c.md", "see ./src/home/team/docs/x.md\n"),
-        ):
-            test_file = tmp_path / name
-            test_file.write_text(line)
-            report = ValidationReport()
-            assert scan_file_for_absolute_paths(test_file, report, name) == 0, line
-
     def test_issue_376_real_absolute_home_paths_are_still_reported(self, tmp_path):
         """The boundary must not let a real account path through: quote, space, =, URL and escaped forms."""
         for name, line in (

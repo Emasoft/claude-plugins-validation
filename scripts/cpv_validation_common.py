@@ -3288,9 +3288,8 @@ USER_PATH_PATTERNS = [
 # Plugins should use relative paths or ${CLAUDE_PLUGIN_ROOT} / ${HOME}
 ABSOLUTE_PATH_PATTERNS = [
     # macOS/Linux home directory paths — CRITICAL portability issue
-    # Issue 376: a match that only continues a plain relative path (src/home/a.ts) is dropped by
-    # iter_absolute_path_matches, which reads the whole word before it. A left boundary here
-    # cannot do that: it also dropped /mnt/c/Users/x, /System/Volumes/Data/Users/x and ../../Users/x.
+    # Do not add a left boundary or a skip for relative paths (issue 376) without a comparison against the
+    # released version: three attempts each hid real homes (/mnt/c/Users/x, /Volumes/Macintosh HD/Users/x).
     (re.compile(r'(?<![#!])(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
     # Windows home directory paths: any drive, single or doubled (source-escaped)
     # backslashes, forward slashes, or a mix (TRDD-S46TB46A)
@@ -3338,71 +3337,6 @@ def absolute_path_match_text(match: re.Match[str], desc: str) -> str:
     if desc == "system absolute path":
         return text.rstrip(",;.:!?")
     return text
-
-
-# Issue 376: the word that runs up to a home folder, when it is one plain relative path (`src`, `./app/x`).
-# The last folder ends in a letter, digit or underscore: `rust-analyzer@/home/x` joins two things.
-_RELATIVE_WORD_RE = re.compile(r"(?:\./)?([A-Za-z0-9][\w@.+-]*(?:/[\w@.+-]+)*)(?<=\w)\Z")
-# An earlier word on the line that holds a slash and is a plain relative path too, punctuation aside.
-_PLAIN_WORD_RE = re.compile(
-    r"[(\[{<\"\x27`*]*(?:\./)?[A-Za-z0-9](?:[\w@.+-]*\w)?(?:/[\w@.+-]*\w)*/?[)\]}>\"\x27`*,.;:!?]*"
-)
-# First folders of a root path written without its leading slash (`HD`: the macOS volume Macintosh HD).
-_ROOT_FOLDERS = frozenset({"Volumes", "System", "mnt", "private", "cygdrive", "host_mnt", "HD"})
-_WORD_WINDOW = 300
-_LINE_WINDOW = 2000
-
-
-def _continues_relative_path(content: str, start: int, matched_text: str) -> bool:
-    """True when the home path at ``start`` is only the tail of a plain relative path (issue 376).
-
-    ``src/home/a.ts`` and ``app/Users/Models/User.php`` name no account. Doubt keeps the finding: a
-    climbing path (``../../Users/x``), a mount or drive prefix (``/mnt/c/Users/x``, ``c/Users/x``), a
-    flag (``-I/home/x``), a URL, a variable or an escape before the slash can all name a real login.
-
-    A folder name can hold a blank (``/Volumes/Macintosh HD/Users/x``), so a blank starts a new word
-    only when every earlier word on the line that holds a slash is itself a plain relative path.
-    """
-    window_start = max(0, start - _WORD_WINDOW)
-    word = _RELATIVE_WORD_RE.search(content, window_start, start)
-    if word is None:
-        return False
-    begin = word.start()
-    if begin == window_start and window_start > 0:
-        return False  # the start of the word is out of sight
-    folders = word.group(1).split("/")
-    if ".." in folders or folders[0] in _ROOT_FOLDERS:
-        return False
-    # `c/Users/x` is a drive letter; `a/` and `b/` are the two sides of a git diff.
-    if matched_text.startswith("/Users/") and re.fullmatch(r"[C-Zc-z]", folders[-1]):
-        return False
-    line_start = content.rfind("\n", max(0, begin - _LINE_WINDOW), begin) + 1
-    if line_start == 0 and begin > _LINE_WINDOW:
-        return False  # the start of the line is out of sight
-    before = content[line_start:begin]
-    if not before:
-        return True
-    if before[-1] in "\"\x27`":
-        # Only an opening quote starts a word: `"/Volumes/"Disk/Users/x` closes one.
-        return len(before) == 1 or before[-2] in " \t(=:,[{<>"
-    if before[-1] not in " \t\r(":
-        return False
-    return all(_PLAIN_WORD_RE.fullmatch(earlier) for earlier in before.split() if "/" in earlier or "\\" in earlier)
-
-
-def iter_absolute_path_matches(pattern: re.Pattern[str], desc: str, content: str) -> Iterator[re.Match[str]]:
-    """Yield the ``ABSOLUTE_PATH_PATTERNS`` matches that start a path.
-
-    A skipped match is searched again from its next character: the home pattern is greedy, so
-    ``src/home/a:/home/bob/x`` is one match that holds a real path in its tail.
-    """
-    position = 0
-    while (match := pattern.search(content, position)) is not None:
-        if desc == "home directory path" and _continues_relative_path(content, match.start(), match.group(0)):
-            position = match.start() + 1
-            continue
-        yield match
-        position = max(match.end(), match.start() + 1)
 
 
 # Allowed absolute path prefixes in documentation examples
@@ -10038,7 +9972,7 @@ def scan_file_for_absolute_paths(
 
     # Then check for ALL absolute paths (MAJOR)
     for pattern, desc in ABSOLUTE_PATH_PATTERNS:
-        for match in iter_absolute_path_matches(pattern, desc, content):
+        for match in pattern.finditer(content):
             matched_text = absolute_path_match_text(match, desc)
 
             # Skip if this looks like a regex pattern. Task G: a bare `.` is NOT

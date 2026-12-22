@@ -3705,7 +3705,6 @@ def validate_marketplace_private_info(
             git_proves_tree,
             is_scannable_text_file,
             is_system_profile_username,
-            iter_absolute_path_matches,
         )
         from gitignore_filter import GitignoreFilter
     except ImportError:
@@ -3752,7 +3751,7 @@ def validate_marketplace_private_info(
 
         # Check for ANY absolute paths (MAJOR) - stricter check
         for pattern, desc in absolute_patterns:
-            for match in iter_absolute_path_matches(pattern, desc, content):
+            for match in pattern.finditer(content):
                 matched_text = absolute_path_match_text(match, desc)
 
                 # Skip if this looks like a regex *pattern* rather than a real path.
