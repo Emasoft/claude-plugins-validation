@@ -61,7 +61,15 @@ def test_system_paths_are_judged_as_before(tmp_path: Path, path: str, count: int
 
 @pytest.mark.parametrize(
     "path",
-    ["/home/$USER/.config/x", "C:/Users/$USER/x.txt", "/home/" + B + "w+/.ssh/x", "/Users/[^/]+/x", "/home/*/x"],
+    [
+        "/home/$USER/.config/x",
+        "C:/Users/$USER/x.txt",
+        _windows(B, "%USERNAME%"),
+        _windows(B * 2, "%USERNAME%"),
+        "/home/" + B + "w+/.ssh/x",
+        "/Users/[^/]+/x",
+        "/home/*/x",
+    ],
 )
 def test_a_variable_or_posix_regex_source_is_still_skipped(tmp_path: Path, path: str) -> None:
     """Control: none of these was reported before the change, and none names a login."""

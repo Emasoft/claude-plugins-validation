@@ -3802,7 +3802,10 @@ def validate_marketplace_private_info(
                 if username_match:
                     extracted_username = username_match.group(1).lower()
                     # Skip example usernames in documentation
-                    # `$USER` names nobody. The `$` in the test above used to skip it whole.
+                    # A variable names nobody: `$USER`, or `%USERNAME%` as cmd.exe writes it. The
+                    # `$` or the backslash in the test above used to skip such a path whole.
+                    if "\\" in matched_text and re.fullmatch(r"%\w+%", extracted_username):
+                        continue
                     if extracted_username in example_usernames or extracted_username.startswith("$"):
                         continue
 
