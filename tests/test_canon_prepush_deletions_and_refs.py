@@ -964,6 +964,24 @@ def test_fetch_side_default_branch_is_a_feature_push_when_the_push_side_names_an
     assert "is unknown" not in r.stderr
 
 
+def test_a_dash_led_remote_name_never_speaks_for_the_push_side(world: _World) -> None:
+    """TRDD-Y0Z9RUCU: `git remote get-url -x` reads the name as an option, so the local HEAD of such a remote cannot
+    be checked against $2. It must not be trusted: $2 is asked, and its default (trunk) is gated as a release.
+    Trusting the local HEAD (develop) would class the same push as a feature push."""
+    push = _two_sided(world)
+    _git(world.repo, "config", "remote.-x.url", str(push))
+    _git(world.repo, "update-ref", "refs/remotes/-x/develop", world.head)
+    _git(world.repo, "symbolic-ref", "refs/remotes/-x/HEAD", "refs/remotes/-x/develop")
+    r = world.push(world.feature(DEFAULT), url=str(push), remote="-x")
+    assert r.returncode == GATE_EXIT, r.stderr
+    assert world.gate_ran()
+    assert world.scanned_branches() == []
+    (world.repo / "GATE_CALLED").unlink()
+    feature = world.push(world.feature("develop"), url=str(push), remote="-x")
+    assert feature.returncode == 0, feature.stderr
+    assert not world.gate_ran()
+
+
 def test_unreachable_push_url_leaves_the_default_unknown_and_does_not_advise_set_head(world: _World) -> None:
     """The push url differs from the fetch url and cannot be asked: unknown, so the branch is scanned and then gated as
     a release, and the NOTE says the push url could not be asked (no set-head advice: the local HEAD is not trusted)."""

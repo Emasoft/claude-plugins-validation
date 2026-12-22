@@ -2316,3 +2316,23 @@ def test_no_usable_push_url_leaves_the_default_branch_unknown_and_asks_nobody(tm
     assert not asked.exists(), "with no usable push url nobody is asked: " + (
         asked.read_text() if asked.exists() else ""
     )
+
+
+def test_a_dash_led_remote_name_never_speaks_for_the_push_side(tmp_path: Path) -> None:
+    """TRDD-Y0Z9RUCU: `git remote get-url -x` reads the name as an option, so the local HEAD of such a remote
+    cannot be checked against $2. It must not be trusted: $2 is asked, and its default (trunk) is a release.
+
+    The remote is configured with url == $2 and its local HEAD says develop, so trusting it would class the push
+    to trunk as a feature push."""
+    repo, head, push = _two_sided_repo(tmp_path)
+    _git(repo, "config", "remote.-x.url", str(push))
+    _git(repo, "update-ref", "refs/remotes/-x/develop", head)
+    _git(repo, "symbolic-ref", "refs/remotes/-x/HEAD", "refs/remotes/-x/develop")
+    binp = _stub_bin(tmp_path)
+    r = _run(repo, binp, "-x", str(push), _line("refs/heads/feat", head, "refs/heads/trunk"))
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert DIRECT in r.stdout
+    assert "Feature-branch push — secret scan" not in r.stdout
+    feature = _run(repo, binp, "-x", str(push), _line("refs/heads/feat", head, "refs/heads/feat"))
+    assert feature.returncode == 0, feature.stdout + feature.stderr
+    assert "Feature-branch push — secret scan" in feature.stdout
