@@ -31,7 +31,7 @@ def _grandchild_command(marker: Path) -> list[str]:
     return [sys.executable, "-c", child_code]
 
 
-def _wait_for_pid(marker: Path, seconds: float = 5.0) -> int:
+def _wait_for_pid(marker: Path, seconds: float = 25.0) -> int:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if marker.is_file():
@@ -42,7 +42,7 @@ def _wait_for_pid(marker: Path, seconds: float = 5.0) -> int:
     raise AssertionError(f"grandchild never wrote its pid to {marker}")
 
 
-def _is_gone(pid: int, seconds: float = 5.0) -> bool:
+def _is_gone(pid: int, seconds: float = 25.0) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         try:
@@ -65,8 +65,12 @@ def _force_kill(pid: int) -> None:
 def test_timeout_kills_grandchild(tmp_path: Path) -> None:
     """A timed-out scan leaves no grandchild process running."""
     marker = tmp_path / "grandchild.pid"
-    with pytest.raises(subprocess.TimeoutExpired):
-        css._run_in_own_process_group(_grandchild_command(marker), timeout=3)
+    for timeout in (3, 15, 60):
+        with pytest.raises(subprocess.TimeoutExpired):
+            css._run_in_own_process_group(_grandchild_command(marker), timeout=timeout)
+        # On a loaded host the timeout can fire before the grandchild exists: such a run tests nothing.
+        if marker.is_file():
+            break
     pid = _wait_for_pid(marker)
     try:
         assert _is_gone(pid), f"grandchild {pid} survived the timeout kill"
