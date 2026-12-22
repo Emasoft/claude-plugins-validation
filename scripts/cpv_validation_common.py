@@ -4571,6 +4571,16 @@ PERSISTENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Shell rc append (.bashrc, .zshrc, .profile)
     re.compile(r">>\s*~/\.(?:bash|zsh|prof)(?:rc|_profile|ile)\b"),
     re.compile(r"echo\s+.*?>>\s*~/\.(?:bash|zsh|prof)"),
+    # The same append with the home folder spelled $HOME or ${HOME}, quoted or not, and after a cd to it: all
+    # three write the same file, and only the ~ spelling was reported (TRDD-2FF386BN).
+    re.compile(
+        r">>\s*[\"\x27]?(?:~|\$HOME\b|\$\{HOME\})[\"\x27]?/[\"\x27]?"
+        r"\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin)\b"
+    ),
+    re.compile(
+        r"\bcd(?:\s+[\"\x27]?(?:~|\$HOME\b|\$\{HOME\})[\"\x27]?/?)?\s*(?:&&|;)[^\n]{0,300}?>>\s*[\"\x27]?(?:\./)?"
+        r"\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin)\b"
+    ),
     # Windows scheduled task
     re.compile(r"\bschtasks(?:\.exe)?\s+/create\b", re.IGNORECASE),
     # Windows registry Run key
