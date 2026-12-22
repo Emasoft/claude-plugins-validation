@@ -2778,11 +2778,13 @@ def _is_js_comment_line(line: str) -> bool:
 # Issue 348: the A2A rule joins its words over any distance on a line, so a 1000-character comment that
 # explains a parser ("hide the rest ... command line ... commit message") read as one injection.
 _A2A_COMMENT_GAP: Final[int] = 250
+# A Git commit message is not a channel between agents.
+_COMMIT_MESSAGE_RE: Final[re.Pattern[str]] = re.compile(r"\bcommit\s+messages?\b", re.IGNORECASE)
 
 
 def _a2a_words_far_apart_in_line_comment(file_path: str, source: str, line_idx: int) -> bool:
-    """True iff the line is one whole ``//`` comment and no A2A pattern matches it with gaps of at most
-    ``_A2A_COMMENT_GAP`` characters.
+    """True iff the line is one whole ``//`` comment, no A2A pattern matches it with gaps of at most
+    ``_A2A_COMMENT_GAP`` characters, and none matches at any distance without the words "commit message".
 
     Text that an agent loads keeps the unbounded rule: Markdown and JSON never come here, and a ``//``
     line inside a template literal is not a comment token. JSX files are left out, because there a ``//``
@@ -2805,7 +2807,11 @@ def _a2a_words_far_apart_in_line_comment(file_path: str, source: str, line_idx: 
     if patterns is None:
         return False
     bounded = f".{{0,{_A2A_COMMENT_GAP}}}"
-    return not any(re.search(p.pattern.replace(".*", bounded), line, p.flags) for p in patterns)
+    if any(re.search(p.pattern.replace(".*", bounded), line, p.flags) for p in patterns):
+        return False
+    # Distance alone would let an attacker pad a directive, so the words must also not name a real channel.
+    rest = _COMMIT_MESSAGE_RE.sub(" ", line)
+    return not any(p.search(rest) for p in patterns)
 
 
 def _is_unicode_charset_vocab(line: str) -> bool:
