@@ -3694,14 +3694,17 @@ def validate_marketplace_private_info(
     # Import the shared scanning functions
     try:
         from cpv_validation_common import (
+            _HOME_ROOT,
             ABSOLUTE_PATH_PATTERNS,
             ALLOWED_DOC_PATH_PREFIXES,
             EXAMPLE_USERNAMES,
             PRIVATE_USERNAMES,
+            _path_prefix_looks_like_regex,
             absolute_path_match_text,
             build_private_path_patterns,
             git_proves_tree,
             is_scannable_text_file,
+            is_system_profile_username,
         )
         from gitignore_filter import GitignoreFilter
     except ImportError:
@@ -3759,7 +3762,14 @@ def validate_marketplace_private_info(
                 # (file extensions, dotted dirs, 'build+test', 'my(project)') and
                 # skipping on them turned this security scanner into a false-negative
                 # for any real home-path leak that happened to contain one (m1).
-                if any(c in matched_text for c in r"[]\^$*?{}|"):
+                #
+                # TRDD-59SAO13K: alone, that test hid every Windows home (each holds a
+                # backslash) and any login with a star in the tail. A home path is skipped
+                # only when its username is regex syntax too, so this can add findings and
+                # never drops one.
+                if any(c in matched_text for c in r"[]\^$*?{}|") and (
+                    desc == "system absolute path" or _path_prefix_looks_like_regex(matched_text)
+                ):
                     continue
 
                 # Skip allowed documentation paths
@@ -3772,6 +3782,17 @@ def validate_marketplace_private_info(
 
                 # Extract username if it's a home path
                 username_match = re.search(r"/(?:Users|home)/([^/\s]+)/", matched_text)
+                if "\\" in matched_text:
+                    # Backslash spellings are new here (TRDD-59SAO13K), so they take the
+                    # plugin scanner exemptions: a system profile or a <name> is nobody.
+                    username_match = re.search(_HOME_ROOT + r"([^\\/\s]+)(?:[\\/]|$)", matched_text)
+                    if username_match and (
+                        username_match.group(1).startswith(("<", "$"))
+                        or is_system_profile_username(
+                            username_match.group(1), content[match.end() : match.end() + 16]
+                        )
+                    ):
+                        continue
                 if username_match:
                     extracted_username = username_match.group(1).lower()
                     # Skip example usernames in documentation
