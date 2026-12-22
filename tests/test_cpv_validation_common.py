@@ -1223,7 +1223,7 @@ class TestScanFileForAbsolutePaths:
         for name, line in (
             ("a.md", "see src/home/components/a.ts\n"),
             ("b.md", "see app/Users/Models/User.php\n"),
-            ("c.md", "see ../home/team/docs/x.md\n"),
+            ("c.md", "see ./src/home/team/docs/x.md\n"),
         ):
             test_file = tmp_path / name
             test_file.write_text(line)

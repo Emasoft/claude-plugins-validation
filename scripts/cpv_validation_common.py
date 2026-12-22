@@ -3288,13 +3288,10 @@ USER_PATH_PATTERNS = [
 # Plugins should use relative paths or ${CLAUDE_PLUGIN_ROOT} / ${HOME}
 ABSOLUTE_PATH_PATTERNS = [
     # macOS/Linux home directory paths — CRITICAL portability issue
-    # Issue 376: the match must START a path. A word character, dot or tilde before
-    # the slash means the slash continues a RELATIVE path (src/home/a.ts,
-    # ../home/a/b, ~/Users/x/y), which names no account. A real absolute path is
-    # preceded by whitespace, a quote, a bracket, = or : and so still matches; a
-    # backslash escape such as \n before a JSON/source string path also still
-    # matches, so an escaped real path is not let through.
-    (re.compile(r'(?:(?<![#!\w.~])|(?<=\\[nrt]))(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
+    # Issue 376: a match that only continues a plain relative path (src/home/a.ts) is dropped by
+    # iter_absolute_path_matches, which reads the whole word before it. A left boundary here
+    # cannot do that: it also dropped /mnt/c/Users/x, /System/Volumes/Data/Users/x and ../../Users/x.
+    (re.compile(r'(?<![#!])(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
     # Windows home directory paths: any drive, single or doubled (source-escaped)
     # backslashes, forward slashes, or a mix (TRDD-S46TB46A)
     (
@@ -3341,6 +3338,50 @@ def absolute_path_match_text(match: re.Match[str], desc: str) -> str:
     if desc == "system absolute path":
         return text.rstrip(",;.:!?")
     return text
+
+
+# Issue 376: the text before a match, back to the last blank, quote or opening parenthesis, when it is
+# one plain relative path (`src`, `./app/x`). No colon, comma, `$`, `~`, backslash or leading `-` or `/`.
+# The last folder must end in a letter, digit or underscore: `rust-analyzer@/home/x` joins two things.
+_RELATIVE_LEFT_RE = re.compile(r"(?:\A|[\s\"\x27`(])(?:\./)?([A-Za-z0-9][\w@.+-]*(?:/[\w@.+-]+)*)(?<=\w)\Z")
+# First folders of a root path written without its leading slash.
+_ROOT_FOLDERS = frozenset({"Volumes", "System", "mnt", "private", "cygdrive", "host_mnt"})
+
+
+def _continues_relative_path(content: str, start: int, matched_text: str) -> bool:
+    """True when the home path at ``start`` is only the tail of a plain relative path (issue 376).
+
+    ``src/home/a.ts`` and ``app/Users/Models/User.php`` name no account. Doubt keeps the finding: a
+    climbing path (``../../Users/x``), a mount or drive prefix (``/mnt/c/Users/x``, ``c/Users/x``), a
+    flag (``-I/home/x``), a URL, a variable or an escape before the slash can all name a real login.
+    """
+    window = 300
+    left = content[max(0, start - window) : start]
+    if start > window:
+        left = "\0" + left  # a cut window must not look like the start of the text
+    relative = _RELATIVE_LEFT_RE.search(left)
+    if relative is None:
+        return False
+    folders = relative.group(1).split("/")
+    if ".." in folders or folders[0] in _ROOT_FOLDERS:
+        return False
+    # `c/Users/x` is a drive letter; `a/` and `b/` are the two sides of a git diff.
+    return not (matched_text.startswith("/Users/") and re.fullmatch(r"[C-Zc-z]", folders[-1]))
+
+
+def iter_absolute_path_matches(pattern: re.Pattern[str], desc: str, content: str) -> Iterator[re.Match[str]]:
+    """Yield the ``ABSOLUTE_PATH_PATTERNS`` matches that start a path.
+
+    A skipped match is searched again from its next character: the home pattern is greedy, so
+    ``src/home/a:/home/bob/x`` is one match that holds a real path in its tail.
+    """
+    position = 0
+    while (match := pattern.search(content, position)) is not None:
+        if desc == "home directory path" and _continues_relative_path(content, match.start(), match.group(0)):
+            position = match.start() + 1
+            continue
+        yield match
+        position = max(match.end(), match.start() + 1)
 
 
 # Allowed absolute path prefixes in documentation examples
@@ -9976,7 +10017,7 @@ def scan_file_for_absolute_paths(
 
     # Then check for ALL absolute paths (MAJOR)
     for pattern, desc in ABSOLUTE_PATH_PATTERNS:
-        for match in pattern.finditer(content):
+        for match in iter_absolute_path_matches(pattern, desc, content):
             matched_text = absolute_path_match_text(match, desc)
 
             # Skip if this looks like a regex pattern. Task G: a bare `.` is NOT
