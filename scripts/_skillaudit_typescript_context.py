@@ -5454,9 +5454,13 @@ _CRED_FILE_SINK_RE: Final[re.Pattern[str]] = re.compile(
     | \bDeno\s*\.\s*(?:open|readDir)
     | \b(?:copyFile|cp|sendFile)\w*\s*\(
     | \$\s*`                                            # zx / Bun shell template
-    | \b(?:exec|spawn)\w*\s*\([^;]{0,300}?\b(?:cat|type|more|less|head|tail|base64|cp|curl|scp)\b
-    | \b(?:fetch|axios(?:\.\w+)?|got(?:\.\w+)?|https?\.request|\.post|\.put)\s*\([^;]{0,400}?\b(?:body|data|formData|FormData)\b
-    | \bnew\s+FormData\b
+    | \bchild_process\b                                 # any launch can list a folder ("ls -RA ~"), not only cat or cp
+    | \bexec(?:Sync|File|FileSync)\b | (?<!\.)\bexec\s*\(
+    | \b(?:execa|spawn|fork)\w*\s*\(
+    | \$\s*\.\s*(?:fs|process|http|net)\b                # the API of an executed mod
+    | \b(?:walk|scandir|traverse|listFiles)\w*\s*\(
+    | \bfetch\s*\( | \baxios\b | \bgot\s*[.(] | \bhttps?\s*\.\s*(?:get|request)\b   # a URL alone can carry a path
+    | \.(?:post|put)\s*\( | \b(?:XMLHttpRequest|WebSocket|sendBeacon|FormData)\b
     """,
     re.VERBOSE | re.DOTALL,
 )
@@ -5598,55 +5602,6 @@ def _name_used_only_for_membership(source: str, name: str, decl_name_pos: int) -
             return False
         uses += 1
     return uses > 0
-
-
-# Issue 382: a guard that refuses to read credential files names them in a regex. The regex compares a path;
-# it is inert only when it is used here through ``.test(`` alone and the file reads or lists nothing at all.
-_REGEX_TEST_TAIL_RE: Final[re.Pattern[str]] = re.compile(r"\s*\.\s*test\s*\(")
-_REGEX_DECL_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?P<export>\bexport\s+)?\bconst\s+(?P<name>[A-Za-z_$][\w$]*)\s*(?::\s*RegExp\s*)?=\s*\Z"
-)
-
-
-def _credential_name_only_in_tested_regex(source: str, line_idx: int, match: str) -> bool:
-    """True iff every occurrence of ``match`` on the line is inside a regex literal that is used only for
-    ``.test(``, inline or through a ``const`` that is not exported, in a file with no read, listing, exec
-    or outbound-body sink."""
-    lines = source.split("\n")
-    if not match or not (0 <= line_idx < len(lines)) or _CRED_FILE_SINK_RE.search(source):
-        return False
-    line_start = sum(len(x) + 1 for x in lines[:line_idx])
-    offsets = [line_start + m.start() for m in re.finditer(re.escape(match), lines[line_idx])]
-    toks = _ts_lex(source)
-    if not offsets or toks is None:
-        return False
-    for offset in offsets:
-        # The lexer gives a regex literal as one "other" token; a division sign is a token of length 1.
-        span = next(((s, e) for k, s, e in toks if k == "other" and s < offset < e and source[s] == "/"), None)
-        if span is None:
-            return False
-        start, end = span
-        if _REGEX_TEST_TAIL_RE.match(source, end):
-            continue
-        base = max(0, start - 300)
-        decl = _REGEX_DECL_RE.search(source[base:start])
-        if decl is None or decl.group("export") or _CRED_STMT_END_RE.match(source, end) is None:
-            return False
-        if not _regex_name_only_tested(source, decl.group("name"), base + decl.start("name")):
-            return False
-    return True
-
-
-def _regex_name_only_tested(source: str, name: str, decl_name_pos: int) -> bool:
-    """Every reference to ``name`` besides its declaration is ``name.test(``; at least one exists."""
-    uses = [
-        m
-        for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", source)
-        if m.start() != decl_name_pos
-    ]
-    return bool(uses) and all(
-        source[max(0, m.start() - 1) : m.start()] != "." and _REGEX_TEST_TAIL_RE.match(source, m.end()) for m in uses
-    )
 
 
 # Issue 385: asking whether one fixed flag was passed gives a yes or no about the own command line. It says
@@ -5985,10 +5940,7 @@ def classify(
     # Issue #267 — CREDENTIAL_DISCOVERY on a credential filename literal that is
     # only a deny-list entry (name comparison, no file access in the whole file).
     # See `_credential_literal_only_in_membership_list` for why it fails closed.
-    if rule_id == "CREDENTIAL_DISCOVERY" and (
-        _credential_literal_only_in_membership_list(source, line_idx, match)
-        or _credential_name_only_in_tested_regex(source, line_idx, match)
-    ):
+    if rule_id == "CREDENTIAL_DISCOVERY" and _credential_literal_only_in_membership_list(source, line_idx, match):
         return "safe_literal"
     # ── CRED_ENV_READ — "MCP server reading its own API key" FP. ──
     # The matched substring is a `process.env.<KNOWN_KEY>` read. If
