@@ -37,6 +37,7 @@ import yaml
 from cpv_parallel_runner import ScanResult, parallel_scan
 from cpv_validation_common import (
     COLORS,
+    PLUGIN_ROOT_OPERATOR_FORM,
     ValidationReport,
     print_report_summary,
     print_results_by_level,
@@ -126,8 +127,8 @@ VERSION_PATTERN = re.compile(
 # external state, not resolvable).
 #
 # TRDD-3HWWGWT5: every spelling below expands to the SAME plugin root, so a
-# braced-only pattern left each consumer (the dangling hook-script check, the
-# security test-path reference set) blind to a hook or body written another way:
+# braced-only pattern left the consumer (the dangling hook-script check)
+# blind to a hook or body written another way:
 #   ${CLAUDE_PLUGIN_ROOT}/x            braced
 #   $CLAUDE_PLUGIN_ROOT/x              unbraced
 #   ${CLAUDE_PLUGIN_ROOT:-d}/x         use-default / error-if-unset / assign-default
@@ -143,8 +144,8 @@ VERSION_PATTERN = re.compile(
 # variables) never match. Case-sensitive (POSIX variable names are; only the
 # PowerShell `$env:` drive prefix is matched in any case). No lookaround, so it stays re2-safe.
 _PLUGIN_ROOT_REF_RE = re.compile(
-    r"(?:\$\{CLAUDE_PLUGIN_ROOT(?::?[-?=][^}]*)?\}"
-    r"|\$CLAUDE_PLUGIN_ROOT"
+    r"(?:\$\{CLAUDE_PLUGIN_ROOT\}"
+    r"|" + PLUGIN_ROOT_OPERATOR_FORM + r"|\$CLAUDE_PLUGIN_ROOT"
     r"|\$[Ee][Nn][Vv]:CLAUDE_PLUGIN_ROOT"
     r"|%CLAUDE_PLUGIN_ROOT%)"
     r"[\"']?[/\\]+"
@@ -156,8 +157,7 @@ _BACKSLASH_RUN_RE = re.compile(r"\\+")
 class _PluginRootRefPattern:
     """``HOOK_SCRIPT_PATTERN`` contract: ``.findall(text) -> list[str]``.
 
-    Both consumers (``extract_script_paths_from_hooks`` here and
-    ``validate_security``'s test-path reference set) call ``.findall`` and use
+    The consumer (``extract_script_paths_from_hooks``) calls ``.findall`` and uses
     each element as a plugin-relative path. A bare compiled pattern cannot
     normalise the Windows ``\\`` separator inside the captured path
     (``%CLAUDE_PLUGIN_ROOT%\\scripts\\x.cmd`` would yield ``scripts\\x.cmd``,

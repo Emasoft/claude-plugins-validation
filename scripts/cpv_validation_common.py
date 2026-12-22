@@ -404,6 +404,14 @@ HOOK_EVENTS_NO_PROMPT_OR_AGENT: frozenset[str] = frozenset(
 # Code skips it". The agent hook is dead config, so it is reported, not ignored.
 HOOK_EVENTS_NO_AGENT: frozenset[str] = frozenset({"PermissionRequest"})
 
+# TRDD-K7UDCVTD: regex source for `${CLAUDE_PLUGIN_ROOT<op><word>}`, where <op> is
+# `-`, `:-`, `?`, `:?`, `=` or `:=`. All six expand to the plugin root when the
+# variable is set, which it always is in a hook. `+` and `:+` expand to <word>
+# instead and are deliberately absent. <word> may hold one nested `${...}` (a
+# default such as `${PWD}`): stopping at the first `}` made both readers miss it.
+# Shared by validate_hook and validate_xref so the two cannot drift apart.
+PLUGIN_ROOT_OPERATOR_FORM = r"\$\{CLAUDE_PLUGIN_ROOT:?[-?=](?:[^{}]|\{[^{}]*\})*\}"
+
 
 def hook_types_allowed_for_event(event: str) -> frozenset[str]:
     """Return the allowed hook types for the given event name.

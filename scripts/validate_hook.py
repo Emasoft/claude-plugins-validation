@@ -47,6 +47,7 @@ from cpv_parallel_runner import parallel_scan
 from cpv_validation_common import (
     COLORS,
     HOOK_EVENTS_NO_AGENT,
+    PLUGIN_ROOT_OPERATOR_FORM,
     VALID_HOOK_EVENTS,
     ValidationReport,
     ValidationResult,
@@ -572,6 +573,12 @@ SHELL_NOOPS = {
 # These tokens must be SKIPPED when hunting for the interpreter — they are
 # not the command itself. The variable name must start with a letter/_.
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+# TRDD-K7UDCVTD: the operator spellings of the plugin root (`${CLAUDE_PLUGIN_ROOT:-.}`)
+# and the unbraced name. The trailing boundary keeps `$CLAUDE_PLUGIN_ROOTX` and
+# `$CLAUDE_PLUGIN_ROOT_EXTRA`, which are other variables, from being resolved.
+_PLUGIN_ROOT_OPERATOR_RE = re.compile(PLUGIN_ROOT_OPERATOR_FORM)
+_PLUGIN_ROOT_UNBRACED_RE = re.compile(r"\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])")
 
 # Python stdlib module names — everything NOT in this set (and not a local
 # sibling module inside the plugin's scripts/ dir) is treated as third-party.
@@ -1685,7 +1692,9 @@ def _resolve_plugin_vars(token: str, plugin_root: Path | None) -> str:
     """
     if plugin_root:
         token = token.replace("${CLAUDE_PLUGIN_ROOT}", str(plugin_root))
-        token = token.replace("$CLAUDE_PLUGIN_ROOT", str(plugin_root))
+        # A function, not a string: a Windows root holds backslashes, which re.sub
+        # would read as escapes in a replacement string.
+        token = _PLUGIN_ROOT_UNBRACED_RE.sub(lambda _m: str(plugin_root), token)
     return token
 
 
@@ -1958,6 +1967,12 @@ def extract_script_paths(
     The new canonical API — prefer this over extract_script_path which is
     retained for backwards compatibility.
     """
+    # TRDD-K7UDCVTD: rewrite the operator spellings to the plain braced form BEFORE
+    # tokenizing, because the default word may hold spaces, quotes or a `;` that
+    # would split it. Left as they were, the token kept its `$` and the script was
+    # dropped without a finding. Exec-form ``args`` see no shell, so no operator
+    # expands there and they are left alone.
+    command = _PLUGIN_ROOT_OPERATOR_RE.sub("${CLAUDE_PLUGIN_ROOT}", command)
     effective_command = command
     if args:
         # Exec form: append the literal argv so the script in args[0] is scanned.
@@ -3625,7 +3640,8 @@ def validate_command_hook(
                     # Only warn if the script path used an env var that SHOULD
                     # anchor it to the plugin root — external paths like
                     # ${CLAUDE_PROJECT_DIR}/... or bare /usr/... are legitimate.
-                    cmd_original = hook.get("command", "")
+                    # TRDD-K7UDCVTD: an operator spelling anchors to the root too.
+                    cmd_original = _PLUGIN_ROOT_OPERATOR_RE.sub("${CLAUDE_PLUGIN_ROOT}", hook.get("command", ""))
                     if (
                         "${CLAUDE_PLUGIN_ROOT}" in cmd_original or "$CLAUDE_PLUGIN_ROOT" in cmd_original
                     ) and "CLAUDE_PROJECT_DIR" not in cmd_original:
@@ -3697,6 +3713,14 @@ def validate_command_hook(
             # hook["command"] crashed with KeyError, and a runtime-resolved env var
             # may live in args rather than command. (audit MAJOR lsp #2)
             invocation = hook.get("command", "") + " " + " ".join(str(a) for a in hook.get("args", []))
+            # TRDD-K7UDCVTD: a script reached through an operator spelling is left to
+            # validate_xref too, which reports it as CRITICAL. Judged per script, so a
+            # missing absolute path in the same command still gets its MAJOR here.
+            left_to_xref = (
+                plugin_root is not None
+                and _PLUGIN_ROOT_OPERATOR_RE.search(hook.get("command", "")) is not None
+                and script_path.is_relative_to(plugin_root)
+            )
             # Suppress the MAJOR for any runtime-resolved root. Both the braced
             # (${VAR}) and bare ($VAR) spellings must be checked: _resolve_plugin_vars
             # substitutes BOTH forms of CLAUDE_PLUGIN_ROOT, so a hook written as
@@ -3716,6 +3740,7 @@ def validate_command_hook(
                 and "$CLAUDE_PLUGIN_DATA" not in invocation
                 and "$CLAUDE_PROJECT_DIR" not in invocation
                 and "${CLAUDE_PROJECT_DIR}" not in invocation
+                and not left_to_xref
             ):
                 # TRDD-NS1XJNPH item 1: a BARE RELATIVE token (./hooks/pre.sh,
                 # hooks/pre.sh) is UNRESOLVABLE, not MISSING — Claude Code runs
