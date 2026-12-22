@@ -19,7 +19,10 @@ if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
 from validate_hook import extract_script_paths, validate_hooks  # noqa: E402
-from validate_xref import HOOK_SCRIPT_PATTERN, extract_script_paths_from_hooks  # noqa: E402
+from validate_xref import (  # noqa: E402
+    HOOK_SCRIPT_PATTERN,
+    extract_script_paths_from_hooks,
+)
 
 ROOT = Path("/plug")
 
