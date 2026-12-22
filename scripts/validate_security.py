@@ -5553,7 +5553,9 @@ def scan_for_user_paths(content: str, file_path: str, report: ValidationReport) 
                 # escaped Users, then a character class). The shared test reads only the
                 # username, and needs a leading ^ or a character Windows forbids in a login,
                 # so no real path is hidden. Every other spelling is judged as before.
-                if "\\\\" in matched and _path_prefix_looks_like_regex(matched):
+                # The match must BE that spelling: two backslashes elsewhere (a POSIX
+                # pattern such as /Users/ then [^\\/]) keep their finding.
+                if matched[1:4] == ":\\\\" and _path_prefix_looks_like_regex(matched):
                     continue
                 username_match = re.search(
                     r"(?:/Users/|/home/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)?)([^/\\\s]+)",

@@ -107,3 +107,12 @@ def test_the_security_scan_still_reads_a_login_beside_a_wildcard() -> None:
     report = ValidationReport()
     scan_for_user_paths("root = \"" + path + "\"\n", "scripts/run.sh", report)
     assert [r.level for r in report.results] == ["MAJOR"]
+
+
+@pytest.mark.parametrize("root", ["Users", "home"])
+def test_the_regex_skip_leaves_posix_findings_alone(root: str) -> None:
+    """Control: this POSIX pattern was reported before the skip existed, and it must stay reported."""
+    source = "/" + root + "/[^" + B * 2 + "/]+/"
+    report = ValidationReport()
+    scan_for_user_paths("P = " + source + "\n", "scripts/run.sh", report)
+    assert [r.level for r in report.results] == ["MAJOR"]
