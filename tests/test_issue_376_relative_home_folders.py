@@ -7,6 +7,7 @@ forms below come from card MGIOTCPX and from real plugins that version 5.39.5 re
 
 from __future__ import annotations
 
+import random
 import re
 import sys
 import time
@@ -51,6 +52,19 @@ STILL_REPORTED = [
     rf"a\r/c/Users/{LOGIN}/x",
     rf"\x27/Users/{LOGIN}/x",
     rf"\e[1m/Users/{LOGIN}/x",
+    # A folder name can hold a blank; Macintosh HD is the default macOS volume.
+    f"/Volumes/Macintosh HD/Users/{LOGIN}/x",
+    rf"/Volumes/Macintosh\ HD/Users/{LOGIN}/x",
+    f"/Volumes/My Disk 2/Users/{LOGIN}/x",
+    f"/Volumes/Time Machine Backups/home/{LOGIN}/x",
+    f"/mnt/My Drive/backup/Users/{LOGIN}/x",
+    f"~/My Files/Users/{LOGIN}/x",
+    f"$ROOT/My Files/home/{LOGIN}/x",
+    f"**/Volumes/My Disk/Users/{LOGIN}/x**",
+    f"file:///Volumes/My Disk/Users/{LOGIN}/x",
+    f"Macintosh HD/Users/{LOGIN}/x",
+    "\"/Volumes/\"" + f"Disk/Users/{LOGIN}/x",
+    f"src/a.ts /Volumes/My Disk/Users/{LOGIN}/x",
 ]
 
 CLEARED = [
@@ -93,6 +107,26 @@ def test_a_home_path_joined_by_an_at_sign_is_not_relative(tmp_path):
 @pytest.mark.parametrize("wrap", ["cp {} .\n", "\"{}\"\n", "{}\n", "(`{}`)\n"])
 def test_a_plain_relative_path_is_not_reported(tmp_path, scan, path, wrap):
     assert scan(tmp_path, wrap.format(path)) == 0
+
+
+def test_relative_paths_on_one_line_are_not_reported(tmp_path):
+    line = "- `src/home/a/b.ts`, (app/Users/Models/User.php) and src/home/c/d.ts; see docs/x.md, lib/home/e/f.ts\n"
+    assert _plugin_hits(tmp_path, line) == 0
+
+
+def test_a_random_path_that_starts_at_a_root_is_always_found():
+    """Folder names are random and may hold blanks and punctuation; none may hide the home folder after them."""
+    rng = random.Random(376)
+    pattern, desc = cvc.ABSOLUTE_PATH_PATTERNS[0]
+    roots = ["/", "~/", "../", "$HOME/", "${ROOT}/", "C:\\", "d:/", "file:///", "\\\\srv\\", "/mnt/c/", "/Volumes/"]
+    leads = ["", "cp ", "see ", "\"", "x=\"", "- `", "(", "**", "PATH=a/b:", "run src/tool.sh ", "\t", "-I", "# ", "\\n"]
+    missed = []
+    for _ in range(20000):
+        names = ["".join(rng.choices("abXY09 _-.@+&()", k=rng.randint(1, 9))).strip() or "d" for _ in range(rng.randint(1, 4))]
+        text = f"{rng.choice(leads)}{rng.choice(roots)}{chr(47).join(names)}{rng.choice(['/Users/', '/home/'])}{LOGIN}/x"
+        if not list(cvc.iter_absolute_path_matches(pattern, desc, text)):
+            missed.append(text)
+    assert missed == []
 
 
 def test_a_word_longer_than_the_window_is_reported(tmp_path):

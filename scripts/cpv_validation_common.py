@@ -3340,12 +3340,17 @@ def absolute_path_match_text(match: re.Match[str], desc: str) -> str:
     return text
 
 
-# Issue 376: the text before a match, back to the last blank, quote or opening parenthesis, when it is
-# one plain relative path (`src`, `./app/x`). No colon, comma, `$`, `~`, backslash or leading `-` or `/`.
-# The last folder must end in a letter, digit or underscore: `rust-analyzer@/home/x` joins two things.
-_RELATIVE_LEFT_RE = re.compile(r"(?:\A|[\s\"\x27`(])(?:\./)?([A-Za-z0-9][\w@.+-]*(?:/[\w@.+-]+)*)(?<=\w)\Z")
-# First folders of a root path written without its leading slash.
-_ROOT_FOLDERS = frozenset({"Volumes", "System", "mnt", "private", "cygdrive", "host_mnt"})
+# Issue 376: the word that runs up to a home folder, when it is one plain relative path (`src`, `./app/x`).
+# The last folder ends in a letter, digit or underscore: `rust-analyzer@/home/x` joins two things.
+_RELATIVE_WORD_RE = re.compile(r"(?:\./)?([A-Za-z0-9][\w@.+-]*(?:/[\w@.+-]+)*)(?<=\w)\Z")
+# An earlier word on the line that holds a slash and is a plain relative path too, punctuation aside.
+_PLAIN_WORD_RE = re.compile(
+    r"[(\[{<\"\x27`*]*(?:\./)?[A-Za-z0-9](?:[\w@.+-]*\w)?(?:/[\w@.+-]*\w)*/?[)\]}>\"\x27`*,.;:!?]*"
+)
+# First folders of a root path written without its leading slash (`HD`: the macOS volume Macintosh HD).
+_ROOT_FOLDERS = frozenset({"Volumes", "System", "mnt", "private", "cygdrive", "host_mnt", "HD"})
+_WORD_WINDOW = 300
+_LINE_WINDOW = 2000
 
 
 def _continues_relative_path(content: str, start: int, matched_text: str) -> bool:
@@ -3354,19 +3359,35 @@ def _continues_relative_path(content: str, start: int, matched_text: str) -> boo
     ``src/home/a.ts`` and ``app/Users/Models/User.php`` name no account. Doubt keeps the finding: a
     climbing path (``../../Users/x``), a mount or drive prefix (``/mnt/c/Users/x``, ``c/Users/x``), a
     flag (``-I/home/x``), a URL, a variable or an escape before the slash can all name a real login.
+
+    A folder name can hold a blank (``/Volumes/Macintosh HD/Users/x``), so a blank starts a new word
+    only when every earlier word on the line that holds a slash is itself a plain relative path.
     """
-    window = 300
-    left = content[max(0, start - window) : start]
-    if start > window:
-        left = "\0" + left  # a cut window must not look like the start of the text
-    relative = _RELATIVE_LEFT_RE.search(left)
-    if relative is None:
+    window_start = max(0, start - _WORD_WINDOW)
+    word = _RELATIVE_WORD_RE.search(content, window_start, start)
+    if word is None:
         return False
-    folders = relative.group(1).split("/")
+    begin = word.start()
+    if begin == window_start and window_start > 0:
+        return False  # the start of the word is out of sight
+    folders = word.group(1).split("/")
     if ".." in folders or folders[0] in _ROOT_FOLDERS:
         return False
     # `c/Users/x` is a drive letter; `a/` and `b/` are the two sides of a git diff.
-    return not (matched_text.startswith("/Users/") and re.fullmatch(r"[C-Zc-z]", folders[-1]))
+    if matched_text.startswith("/Users/") and re.fullmatch(r"[C-Zc-z]", folders[-1]):
+        return False
+    line_start = content.rfind("\n", max(0, begin - _LINE_WINDOW), begin) + 1
+    if line_start == 0 and begin > _LINE_WINDOW:
+        return False  # the start of the line is out of sight
+    before = content[line_start:begin]
+    if not before:
+        return True
+    if before[-1] in "\"\x27`":
+        # Only an opening quote starts a word: `"/Volumes/"Disk/Users/x` closes one.
+        return len(before) == 1 or before[-2] in " \t(=:,[{<>"
+    if before[-1] not in " \t\r(":
+        return False
+    return all(_PLAIN_WORD_RE.fullmatch(earlier) for earlier in before.split() if "/" in earlier or "\\" in earlier)
 
 
 def iter_absolute_path_matches(pattern: re.Pattern[str], desc: str, content: str) -> Iterator[re.Match[str]]:
