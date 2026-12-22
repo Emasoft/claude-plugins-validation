@@ -2426,12 +2426,33 @@ def _code_text_without_comments(source: str) -> str | None:
     return "".join(chars)
 
 
-def _binding_only_consumed_by_match(code: str, name: str, decl_line_start: int, decl_line_end: int, table: bool) -> bool:
+def _loop_scope_end(code: str, toks: list[tuple[str, int, int]], start: int) -> int | None:
+    """Offset where the names of a ``for (const ... of ...)`` head that ends at ``start`` stop existing: the
+    matching brace of a braced body, else the end of the block around the loop, which holds an unbraced body
+    whole. ``None`` on unbalanced braces."""
+    depth = 0
+    for kind, tok_start, tok_end in toks[bisect.bisect_left(toks, start, key=lambda t: t[1]) :]:
+        if kind == "comment":
+            continue
+        char = code[tok_start] if kind == "punct" else ""
+        if depth == 0 and char != "{":
+            depth = 1  # an unbraced body: read on to the end of the enclosing block
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return tok_end
+    return len(code) if depth == 1 else None
+
+def _binding_only_consumed_by_match(
+    code: str, toks: list[tuple[str, int, int]], name: str, decl_line_start: int, decl_line_end: int, table: bool
+) -> bool:
     """True iff every reference to ``name`` in ``code`` outside the declaration line
     is an allowed consumption (see the proof list above)."""
     if re.search(rf"\bexport\s*\{{[^}}]*\b{re.escape(name)}\b|\bexport\s+default\s+{re.escape(name)}\b", code):
         return False
-    regex_vars: list[str] = []
+    regex_vars: list[tuple[str, int, int]] = []
     allowed: set[int] = set()
     for m in re.finditer(rf"(?<![\w$])(?<![^.]\.){re.escape(name)}(?![\w$])", code):
         if decl_line_start <= m.start() < decl_line_end:
@@ -2445,8 +2466,13 @@ def _binding_only_consumed_by_match(code: str, name: str, decl_line_start: int, 
             loop = re.search(
                 r"for\s*\(\s*(?:const|let)\s*\[\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)\s*\]\s*of\s*$", head
             )
-            if loop and re.match(r"\s*\)", tail):
-                regex_vars.append(loop.group(2))
+            closing = re.match(r"\s*\)", tail)
+            if loop and closing:
+                body_start = m.end() + closing.end()
+                body_end = _loop_scope_end(code, toks, body_start)
+                if body_end is None:
+                    return False
+                regex_vars.append((loop.group(2), body_start, body_end))
                 allowed.add(m.start())
                 continue
             if re.match(r"\s*\.\s*map\s*\(\s*\(\s*\[\s*[A-Za-z_$][\w$]*\s*\]\s*\)\s*=>", tail):
@@ -2458,8 +2484,11 @@ def _binding_only_consumed_by_match(code: str, name: str, decl_line_start: int, 
         return False
     if not allowed:  # a binding never matched against is stored, not consumed: no proof
         return False
-    for var in regex_vars:
+    # Only the body of the loop can see the loop variable: the same name elsewhere is another variable.
+    for var, body_start, body_end in regex_vars:
         for m in re.finditer(rf"(?<![\w$])(?<![^.]\.){re.escape(var)}(?![\w$])", code):
+            if not body_start <= m.start() < body_end:
+                continue
             before = code[max(0, m.start() - 120) : m.start()]
             if re.search(r"for\s*\(\s*(?:const|let)\s*\[\s*[A-Za-z_$][\w$]*\s*,\s*$", before):
                 continue
@@ -2518,7 +2547,7 @@ def _regex_only_in_tested_binding(source: str, line_idx: int, rule_id: str) -> b
     if re.match(r"^\s*export\b", facts.lines[decl_line]):
         return False
     return _binding_only_consumed_by_match(
-        code, name, facts.offsets[decl_line], facts.offsets[decl_line] + len(facts.lines[decl_line]), table
+        code, toks, name, facts.offsets[decl_line], facts.offsets[decl_line] + len(facts.lines[decl_line]), table
     )
 
 
