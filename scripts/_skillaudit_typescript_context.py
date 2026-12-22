@@ -2775,6 +2775,39 @@ def _is_js_comment_line(line: str) -> bool:
     return bool(_JS_COMMENT_LINE_RE.match(line))
 
 
+# Issue 348: the A2A rule joins its words over any distance on a line, so a 1000-character comment that
+# explains a parser ("hide the rest ... command line ... commit message") read as one injection.
+_A2A_COMMENT_GAP: Final[int] = 250
+
+
+def _a2a_words_far_apart_in_line_comment(file_path: str, source: str, line_idx: int) -> bool:
+    """True iff the line is one whole ``//`` comment and no A2A pattern matches it with gaps of at most
+    ``_A2A_COMMENT_GAP`` characters.
+
+    Text that an agent loads keeps the unbounded rule: Markdown and JSON never come here, and a ``//``
+    line inside a template literal is not a comment token. JSX files are left out, because there a ``//``
+    line can be displayed text. Any lexer doubt keeps the finding.
+    """
+    if file_path.lower().endswith((".tsx", ".jsx")):
+        return False
+    facts = _source_facts(source)
+    if facts.lex_doubt():
+        return False
+    line = facts.lines[line_idx]
+    start = facts.offsets[line_idx] + len(line) - len(line.lstrip())
+    index = facts.tok_index(start)
+    toks = facts.toks()
+    if index is None or toks is None or toks[index][0] != "comment" or toks[index][1] != start:
+        return False
+    if not source.startswith("//", start) or toks[index][2] < facts.offsets[line_idx] + len(line.rstrip()):
+        return False
+    patterns = _catalog_rule_patterns("A2A_CROSS_AGENT_INJECT")
+    if patterns is None:
+        return False
+    bounded = f".{{0,{_A2A_COMMENT_GAP}}}"
+    return not any(re.search(p.pattern.replace(".*", bounded), line, p.flags) for p in patterns)
+
+
 def _is_unicode_charset_vocab(line: str) -> bool:
     """True iff the line mentions unicode/charset DETECTION vocabulary
     near the word "char" — a benign technical phrase, not an injection
@@ -5732,6 +5765,8 @@ def classify(
     # match is unicode/charset DETECTION vocabulary ("ASCII character",
     # "intercepted Fetch") — a real "ignore previous instructions" directive
     # in a comment still fires (iron rule).
+    if rule_id == "A2A_CROSS_AGENT_INJECT" and _a2a_words_far_apart_in_line_comment(file_path, source, line_idx):
+        return "safe_literal"
     if rule_id == "TOOL_SHADOW" and _is_js_comment_line(line):
         return "safe_literal"
     if rule_id == "INDIRECT_PROMPT_INJECT" and _is_js_comment_line(line) and _is_unicode_charset_vocab(line):
