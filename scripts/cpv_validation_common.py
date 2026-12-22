@@ -3246,7 +3246,13 @@ def _looks_like_regex_text(text: str) -> bool:
 # path with a regex-looking TAIL (`/Users/alice/projects/*`, `report(1).pdf`) is
 # still a leak. Separators (`/` or `\`) are not inspected, so a Windows home path
 # no longer counts as regex just because it uses backslashes.
-_HOME_PREFIX_RE = re.compile(r"^(?:[A-Za-z]:)?[\\/](?:Users|home)[\\/]([^\\/]*)", re.IGNORECASE)
+#
+# TRDD-S46TB46A: source text (JSON, JS, Python) writes a Windows path with DOUBLED
+# backslashes. The doubled spelling is a second alternative with both separators
+# doubled, not a wider separator: a one-character class followed by a second
+# backslash read the username as empty, so every check below missed it.
+_HOME_ROOT = r"(?:[\\/](?:Users|home)[\\/]|\\\\(?:Users|home)\\\\)"
+_HOME_PREFIX_RE = re.compile(r"^(?:[A-Za-z]:)?" + _HOME_ROOT + r"([^\\/]*)", re.IGNORECASE)
 _FIRST_SEGMENT_RE = re.compile(r"^(?:[A-Za-z]:)?[\\/]?([^\\/]*)")
 
 
@@ -3272,7 +3278,9 @@ USER_PATH_PATTERNS = [
     re.compile(r"/Users/[^/\s]+/"),
     # re.IGNORECASE because Windows accepts both "C:\Users\..." and "c:\users\..."
     # and the scan should flag either form when detecting leaked user paths.
-    re.compile(r"C:\\Users\\[^\\\s]+\\", re.IGNORECASE),
+    # TRDD-S46TB46A: any drive, single or doubled (source-escaped) backslashes, mixed
+    # separators. A path with only forward slashes is matched by the first pattern.
+    re.compile(r"[A-Z]:(?:\\{1,2}Users(?:\\{1,2}|/)|/Users\\{1,2})[^\\/\s]+[\\/]", re.IGNORECASE),
     re.compile(r"/home/[^/\s]+/"),
 ]
 
@@ -3287,8 +3295,14 @@ ABSOLUTE_PATH_PATTERNS = [
     # backslash escape such as \n before a JSON/source string path also still
     # matches, so an escaped real path is not let through.
     (re.compile(r'(?:(?<![#!\w.~])|(?<=\\[nrt]))(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
-    # Windows home directory paths
-    (re.compile(r'(?<!\$\{)(?<!\$)([A-Z]:[\\\/]Users[\\\/][^\s"\'`>\]})]+)', re.IGNORECASE), "Windows home path"),
+    # Windows home directory paths: any drive, single or doubled (source-escaped)
+    # backslashes, forward slashes, or a mix (TRDD-S46TB46A)
+    (
+        re.compile(
+            r'(?<!\$\{)(?<!\$)([A-Z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)[^\s"\'`>\]})]+)', re.IGNORECASE
+        ),
+        "Windows home path",
+    ),
     # Unix system paths — non-portable, use env vars or relative paths instead
     # The (?<![#!]) lookbehind skips shebangs like #!/usr/bin/env or #!/bin/bash
     # A "/" right after "." is ./x or ../x, a relative path (import("../lib/x.ts") used to fire as /lib/x.ts).
@@ -9581,7 +9595,7 @@ def scan_file_for_private_info(
                 if not username_match:
                     username_match = re.search(r"/home/([^/\s]+)/", matched_text)
                 if not username_match:
-                    username_match = re.search(r"\\Users\\([^\\\s]+)\\", matched_text)
+                    username_match = re.search(_HOME_ROOT + r"([^\\/\s]+)[\\/]", matched_text)
 
                 if username_match:
                     extracted_username = username_match.group(1).lower()
@@ -9993,7 +10007,7 @@ def scan_file_for_absolute_paths(
             # because a Windows home path is no longer swallowed by the regex
             # skip (4j), so `C:\Users\…\` and `C:\Users\<name>\` must reach the
             # placeholder checks below like their `/Users/...` twins.
-            username_match = re.search(r"[\\/](?:Users|home)[\\/]([^\\/\s]+)(?:[\\/]|$)", matched_text)
+            username_match = re.search(_HOME_ROOT + r"([^\\/\s]+)(?:[\\/]|$)", matched_text)
             if username_match:
                 extracted_username = username_match.group(1).lower()
                 # Skip example usernames in documentation

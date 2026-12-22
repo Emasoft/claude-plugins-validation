@@ -5548,7 +5548,7 @@ def scan_for_user_paths(content: str, file_path: str, report: ValidationReport) 
                 # patterns use; substring-match against the allowlist.
                 matched = match.group(0)
                 username_match = re.search(
-                    r"(?:/Users/|/home/|[A-Za-z]:[\\/]Users[\\/]?)([^/\\\s]+)",
+                    r"(?:/Users/|/home/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)?)([^/\\\s]+)",
                     matched,
                     re.IGNORECASE,
                 )
