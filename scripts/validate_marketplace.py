@@ -3763,12 +3763,18 @@ def validate_marketplace_private_info(
                 # skipping on them turned this security scanner into a false-negative
                 # for any real home-path leak that happened to contain one (m1).
                 #
-                # TRDD-59SAO13K: alone, that test hid every Windows home (each holds a
-                # backslash) and any login with a star in the tail. A home path is skipped
-                # only when its username is regex syntax too, so this can add findings and
-                # never drops one.
+                # TRDD-59SAO13K: alone, that test hid every backslash spelling of a Windows
+                # home and any login with a star in the tail. A home path is now judged by its
+                # username: a POSIX one by the same characters as before, a Windows one by the
+                # shared test, because a backslash is its separator.
+                posix_user = re.match(r"/(?:Users|home)/([^/]+)/", matched_text)
+                user_is_regex = (
+                    any(c in posix_user.group(1) for c in r"[]\^$*?{}|")
+                    if posix_user
+                    else _path_prefix_looks_like_regex(matched_text)
+                )
                 if any(c in matched_text for c in r"[]\^$*?{}|") and (
-                    desc == "system absolute path" or _path_prefix_looks_like_regex(matched_text)
+                    desc == "system absolute path" or user_is_regex
                 ):
                     continue
 
@@ -3796,7 +3802,8 @@ def validate_marketplace_private_info(
                 if username_match:
                     extracted_username = username_match.group(1).lower()
                     # Skip example usernames in documentation
-                    if extracted_username in example_usernames:
+                    # `$USER` names nobody. The `$` in the test above used to skip it whole.
+                    if extracted_username in example_usernames or extracted_username.startswith("$"):
                         continue
 
                 line_num = content[: match.start()].count("\n") + 1

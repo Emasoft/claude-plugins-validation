@@ -1,6 +1,6 @@
 """TRDD-59SAO13K: the marketplace scan reports a home path whatever characters it holds.
 
-It skipped every match holding a backslash or a star, so no Windows home path was ever reported
+It skipped every match holding a backslash or a star, so no backslash Windows home was reported
 and a wildcard in the tail of a POSIX one hid a real login.
 """
 
@@ -57,3 +57,12 @@ def test_a_plus_in_a_posix_login_is_still_reported(tmp_path: Path) -> None:
 @pytest.mark.parametrize("path, count", [("/root/tool/*", 0), ("/root/tool/x", 1)])
 def test_system_paths_are_judged_as_before(tmp_path: Path, path: str, count: int) -> None:
     assert len(_majors(tmp_path, path)) == count
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/home/$USER/.config/x", "C:/Users/$USER/x.txt", "/home/" + B + "w+/.ssh/x", "/Users/[^/]+/x", "/home/*/x"],
+)
+def test_a_variable_or_posix_regex_source_is_still_skipped(tmp_path: Path, path: str) -> None:
+    """Control: none of these was reported before the change, and none names a login."""
+    assert _majors(tmp_path, path) == []
