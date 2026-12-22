@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "computed_at": "2026-12-22T20:33:18+00:00",
+  "computed_at": "2026-12-22T21:17:51+00:00",
   "purpose": "Exhaustive SHA256 manifest of every shipped (git-tracked) file in the plugin. verify_self_integrity rejects any tracked file added, modified, or deleted relative to this manifest; CPV self-scan skips a file ONLY when its hash matches an entry here. One unhashed shipped file would be a poisoning vector, so the manifest is exhaustive (TRDD-b8c6d04f).",
   "files": {
     ".claude-plugin/plugin.json": "sha256:39ba42a94806563a3796dd42b9eb9c02b00133c0dafa3ad75d3237b49dbc1b2d",
@@ -1991,7 +1991,7 @@
     "tests/test_issue_272_trivy_skip_unshipped.py": "sha256:723cff5c1d1d48ed17dde315b3f9f129d66bf0e8e6a2e4148ea291b0158d3911",
     "tests/test_issue_276_h2_hardening.py": "sha256:37631b5d60e92b68cceee7bd199fcfb320ed180600d5ce332cc22ca25a8f897e",
     "tests/test_issue_276_pre_install_group_kill.py": "sha256:926bf3478ec1094f5b7f6a32a5f51631cf4ea69fd791eb72bbe3c0e92d530864",
-    "tests/test_issue_276_scanner_child_reaped.py": "sha256:37f8731553cb128b146ecec0bd7f55fae1ec0f3e72de71ca24198643862a78e3",
+    "tests/test_issue_276_scanner_child_reaped.py": "sha256:f9c421c1f88b019895db64860ba4f4863ec8089d61069bdac83076f927e753aa",
     "tests/test_issue_276_scanner_child_reaped_on_signal.py": "sha256:be916d50fc9ce351250827849e830a14caa3a34dcf4e386e6151de891311caea",
     "tests/test_issue_276_sigkill_orphan.py": "sha256:f4b688094e6f39aa605d38bbe95d1c6d83201540af838796df1b448b793561b0",
     "tests/test_issue_280_publish_gate_parity.py": "sha256:d62e208066781f8963c445a42326744f8b3e02f03d022f44e1a7415a574e1924",
