@@ -90,3 +90,20 @@ def test_the_security_scan_agrees(spelling: str, name: str, expected: list[str])
     report = ValidationReport()
     scan_for_user_paths("root = \"" + _home(*SPELLINGS[spelling], name) + "\"\n", "scripts/run.sh", report)
     assert [r.level for r in report.results] == expected
+
+
+@pytest.mark.parametrize("name", ["[^" + B * 2 + "]+", "[A-Za-z][A-Za-z0-9_-]+", "*"])
+def test_the_security_scan_skips_the_source_of_a_regex(name: str) -> None:
+    """A redactor's own pattern, found by the census of installed plugins. Its line has no re.compile to skip it."""
+    source = "C:" + B * 2 + "Users" + B * 2 + name + B * 2
+    report = ValidationReport()
+    scan_for_user_paths("    r\"" + source + "\",\n", "scripts/redact.py", report)
+    assert report.results == []
+
+
+def test_the_security_scan_still_reads_a_login_beside_a_wildcard() -> None:
+    """The regex test reads the username alone: a star further on does not hide the login."""
+    path = _home(B * 2, B * 2, LOGIN, tail=False) + B * 2 + "*"
+    report = ValidationReport()
+    scan_for_user_paths("root = \"" + path + "\"\n", "scripts/run.sh", report)
+    assert [r.level for r in report.results] == ["MAJOR"]

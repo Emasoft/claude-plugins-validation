@@ -872,8 +872,8 @@ def redact_home_path(text: str) -> str:
 
     This is the sanitisation layer between raw user input from a settings
     file and the finding messages that the validator writes to its report.
-    Matches ``/Users/alice/...``, ``/home/bob/...``,
-    ``C:\\Users\\Alice\\...``, and the localised Windows variant.
+    Matches ``/Users/alice/...``, ``/home/bob/...``, the Windows form (a
+    drive letter, then ``Users`` and the name), and its localised variant.
     Non-matches are returned unchanged.
     """
     if not isinstance(text, str) or not text:

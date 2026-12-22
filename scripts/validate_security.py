@@ -111,6 +111,7 @@ from cpv_validation_common import (
     ValidationReport,
     _classify_security_buckets,
     _git_run,
+    _path_prefix_looks_like_regex,
     _print_security_gate_banners,
     build_fence_state,
     detect_multilayer_encoded_payload,
@@ -5547,6 +5548,13 @@ def scan_for_user_paths(content: str, file_path: str, report: ValidationReport) 
                 # via `re.search` against the same `[^/\\s]+` group the
                 # patterns use; substring-match against the allowlist.
                 matched = match.group(0)
+                # TRDD-S46TB46A: regex source writes each backslash doubled, so the
+                # doubled spelling also meets detectors and redactors ("C:", then an
+                # escaped Users, then a character class). The shared test reads only the
+                # username, and needs a leading ^ or a character Windows forbids in a login,
+                # so no real path is hidden. Every other spelling is judged as before.
+                if "\\\\" in matched and _path_prefix_looks_like_regex(matched):
+                    continue
                 username_match = re.search(
                     r"(?:/Users/|/home/|[A-Za-z]:(?:\\{1,2}|/)Users(?:\\{1,2}|/)?)([^/\\\s]+)",
                     matched,
