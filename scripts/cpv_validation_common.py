@@ -3290,6 +3290,7 @@ ABSOLUTE_PATH_PATTERNS = [
     # macOS/Linux home directory paths — CRITICAL portability issue
     # Do not add a left boundary or a skip for relative paths (issue 376) without a comparison against the
     # released version: three attempts each hid real homes (/mnt/c/Users/x, /Volumes/Macintosh HD/Users/x).
+    # What clears a relative path is that it exists in the scanned tree: names_a_path_in_the_tree.
     (re.compile(r'(?<![#!])(/(?:Users|home)/[^/\s"\'`>\]})]+/[^\s"\'`>\]})]+)'), "home directory path"),
     # Windows home directory paths: any drive, single or doubled (source-escaped)
     # backslashes, forward slashes, or a mix (TRDD-S46TB46A)
@@ -9645,6 +9646,10 @@ def scan_file_for_private_info(
                     if extracted_username.startswith("$"):
                         continue
 
+                tail = re.match(r"[^\s\"\x27`>\]})]*", content[match.start() :])
+                if tail and names_a_path_in_the_tree(filepath, rel_path, content, match.start(), tail.group(0).rstrip(".,;:")):
+                    continue
+
                 line_num = content[: match.start()].count("\n") + 1
                 issues_found += 1
                 report.major(
@@ -9949,6 +9954,36 @@ def scan_file_for_private_usernames(
     return issues_found
 
 
+_RELATIVE_WORD_BEFORE_RE: re.Pattern[str] = re.compile(r"(?<![^\s\"\x27`(\[<=])[\w@+-][\w.@+\-/]*\Z")
+
+
+def names_a_path_in_the_tree(filepath: Path, rel_path: str, content: str, start: int, path_text: str) -> bool:
+    """True when the ``/home/...`` or ``/Users/...`` text at ``start`` is the tail of a relative path that exists
+    inside the scanned tree, such as ``src/home/components/a.ts`` (issue 376).
+
+    The text before a match cannot tell a relative path from a real home (three attempts hid ``/mnt/c/Users/x``,
+    ``/Volumes/Macintosh HD/Users/x`` and a join of two strings), so the proof is the file system: the whole path
+    must exist below the scanned root or below the folder of the file, without ``..`` and without a link that
+    leaves the root. A path of somebody's machine does not exist there.
+    """
+    before = _RELATIVE_WORD_BEFORE_RE.search(content[max(0, start - 200) : start])
+    if before is None:
+        return False
+    relative = Path(before.group(0) + path_text.replace("\\", "/"))
+    if relative.is_absolute() or ".." in relative.parts:
+        return False
+    try:
+        root = filepath.resolve().parents[len(Path(rel_path).parts) - 1]
+        if (root / rel_path).resolve() != filepath.resolve():
+            return False
+        return any(
+            candidate.exists() and candidate.resolve().is_relative_to(root)
+            for candidate in (root / relative, filepath.resolve().parent / relative)
+        )
+    except (OSError, ValueError, IndexError):
+        return False
+
+
 def scan_file_for_absolute_paths(
     filepath: Path,
     report: ValidationReport,
@@ -10022,6 +10057,11 @@ def scan_file_for_absolute_paths(
             # character immediately before the match is `@`.
             m_start = match.start(1) if match.lastindex else match.start(0)
             if m_start > 0 and content[m_start - 1] == "@":
+                continue
+
+            if desc == "home directory path" and names_a_path_in_the_tree(
+                filepath, rel_path, content, m_start, matched_text
+            ):
                 continue
 
             # Skip allowed documentation paths — only in doc files, not in code/scripts
