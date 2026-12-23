@@ -15,7 +15,7 @@ The script is the engine behind the menu-driven multi-select in §3.4.8
 `skills/cpv-main-menu-skill/references/menu-tree.md`.
 
 CLI:
-  uv run cpv_pack_components.py <source-dir> <target-dir>
+  {run_command} <source-dir> <target-dir>
     --name <plugin-name> --description <text>
     --author <name> --author-email <email>
     [--github-owner <name>] [--marketplace <name>]
@@ -55,6 +55,7 @@ from pathlib import Path
 # Reuse the existing scaffolder + slurp engine.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_plugin_repo as gpr  # noqa: E402
+from cpv_launch_hint import cpv_run_command  # noqa: E402
 
 # ── ANSI colours (reuse generate_plugin_repo's gates) ─────────────────────────
 GREEN = gpr.GREEN
@@ -386,7 +387,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Pack standalone components into a Claude Code plugin.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
+        epilog=(__doc__ or "").replace("{run_command}", cpv_run_command("cpv_pack_components.py")),
     )
     parser.add_argument("source", type=Path, help="Source directory containing components")
     parser.add_argument(

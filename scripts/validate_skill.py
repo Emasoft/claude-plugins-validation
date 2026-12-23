@@ -927,6 +927,7 @@ def main() -> int:
     canonical manifest. Exits with code 2 on mismatch.
     """
     from _plugin_verify_hashes import verify_self_integrity  # noqa: PLC0415
+    from cpv_launch_hint import cpv_run_command
 
     verify_self_integrity(quiet=True)
 
@@ -939,7 +940,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Validate a Claude Code skill directory.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Example: uv run python scripts/validate_skill.py skills/my-skill/",
+        epilog=f"Example: {cpv_run_command('validate_skill.py')} skills/my-skill/",
     )
     parser.add_argument("skill_path", help="Path to the skill directory")
     parser.add_argument(

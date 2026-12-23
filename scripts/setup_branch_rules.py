@@ -1274,6 +1274,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def cmd_list_apps(owner: str, repo: str) -> int:
+    from cpv_launch_hint import cpv_run_command
     print(f"GitHub Apps installed on {owner} (all apps, not just {owner}/{repo}):")
     print()
     apps = list_installed_apps(owner)
@@ -1287,7 +1288,7 @@ def cmd_list_apps(owner: str, repo: str) -> int:
         print(f"  actor_id={app_id:<8} slug={slug:<30} account={account}")
     print()
     print("To add one of these to the ruleset bypass list:")
-    print(f"  uv run python scripts/setup_branch_rules.py {owner}/{repo} \\")
+    print(f"  {cpv_run_command('setup_branch_rules.py', f'{owner}/{repo}')} \\")
     print("    --add-bypass-app-id <actor_id>")
     return 0
 

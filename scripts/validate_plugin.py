@@ -10584,6 +10584,7 @@ def _format_no_plugin_found_hint(plugin_root: Path) -> str:
     3. A reminder of how to pass the right path.
     """
     lines = [f"Error: No Claude Code plugin found at {plugin_root}"]
+    from cpv_launch_hint import cpv_run_command
     classification = _classify_path(plugin_root)
     if classification == "marketplace":
         lines.append(
@@ -10629,7 +10630,7 @@ def _format_no_plugin_found_hint(plugin_root: Path) -> str:
             c = candidates[0]
             rel = c.relative_to(plugin_root) if c.is_relative_to(plugin_root) else c
             lines.append(f"  Did you mean: {rel}   (full path: {c})")
-            lines.append(f"  Try:  uv run python scripts/validate_plugin.py {c}")
+            lines.append(f"  Try:  {cpv_run_command('remote_validation.py', 'plugin', str(c))}")
         else:
             lines.append(f"  Found {len(candidates)} plugin candidate(s) under this path:")
             for c in candidates[:10]:

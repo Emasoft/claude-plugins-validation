@@ -75,6 +75,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from cpv_launch_hint import cpv_run_command
+
 # ── Module constants ────────────────────────────────────────────────────────
 
 # Status values — kept as bare strings (not Enum) so render_table() and
@@ -437,7 +439,7 @@ def check_pre_push_hook(plugin_root: Path | None = None) -> SurfaceResult:
         surface_id=6,
         name="Pre-push hook",
         status=STATUS_NOT_SET,
-        detail="run: uv run python scripts/setup_git_hooks.py",
+        detail=f"run: {cpv_run_command('setup_git_hooks.py')}",
     )
 
 
@@ -515,7 +517,7 @@ def check_external_scanners() -> SurfaceResult:
         surface_id=8,
         name="External scanners",
         status=STATUS_NOT_SET,
-        detail="run: uv run python scripts/manage_doctor.py --install-scanners",
+        detail=f"run: {cpv_run_command('manage_doctor.py', '--install-scanners')}",
     )
 
 

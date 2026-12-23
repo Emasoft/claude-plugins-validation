@@ -55,6 +55,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from cpv_launch_hint import cpv_run_command
+
 
 def _colors_supported() -> bool:
     """Return True only when the terminal supports ANSI escape sequences.
@@ -804,7 +806,7 @@ class PipelineSetup:
                     message="No GitHub Actions validation workflow found",
                     fix_available=False,
                     fix_description=(
-                        "Run `uv run python scripts/standardize_plugin.py . --fix` "
+                        f"Run `{cpv_run_command('remote_validation.py', 'standardize', str(self.project_path), '--fix')}` "
                         "to generate the consolidated .github/workflows/ci.yml "
                         "(lint + validate + test jobs) — v2.12.32 replaced the "
                         "old separate validate.yml with a single CI workflow."
@@ -995,8 +997,7 @@ class PipelineSetup:
         if not ci_file.exists():
             print(
                 f"{YELLOW}Skipped:{NC} .github/workflows/ci.yml "
-                f"— run `uv run python scripts/standardize_plugin.py "
-                f"{self.project_path} --fix` to generate the consolidated "
+                f"— run `{cpv_run_command('remote_validation.py', 'standardize', str(self.project_path), '--fix')}` to generate the consolidated "
                 f"CI workflow."
             )
 

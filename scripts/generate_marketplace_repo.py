@@ -25,6 +25,7 @@ import re
 import sys
 from pathlib import Path
 
+from cpv_launch_hint import cpv_run_command
 from generate_plugin_repo import CPV_SUMMARY_MARKER
 from setup_marketplace_automation import get_template_dir
 
@@ -414,10 +415,11 @@ Local marketplaces support two plugin source formats:
 
 You can also use the dev-link mode to symlink a plugin source directory
 into `~/.claude/plugins/marketplaces/{name}/plugins/<plugin>/` so edits in
-the source tree take effect without reinstalling:
+the source tree take effect without reinstalling. The script is part of the
+CPV plugin: replace `/path/to/cpv` with the folder CPV is installed in.
 
 ```bash
-uv run manage_plugin.py --dev-link /path/to/plugin-source {name}
+uvx --python '>=3.12' --with pyyaml --with pathspec python /path/to/cpv/scripts/manage_plugin.py --dev-link /path/to/plugin-source {name}
 ```
 
 ## Installing Plugins
@@ -1410,16 +1412,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Generate a Claude Code marketplace hub repository scaffold.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
+        epilog=f"""
 Examples:
   # Create an empty marketplace
-  uv run scripts/generate_marketplace_repo.py ./my-marketplace \\
+  {cpv_run_command('generate_marketplace_repo.py')} ./my-marketplace \\
     --name my-marketplace --owner-name "My Org" \\
     --description "Curated Claude Code plugins" \\
     --github-owner my-org
 
   # Create with initial plugins
-  uv run scripts/generate_marketplace_repo.py ./my-marketplace \\
+  {cpv_run_command('generate_marketplace_repo.py')} ./my-marketplace \\
     --name my-marketplace --owner-name "My Org" \\
     --description "Curated Claude Code plugins" \\
     --github-owner my-org \\
@@ -1427,7 +1429,7 @@ Examples:
     --add-plugin my-org/plugin-b
 
   # Preview without writing files
-  uv run scripts/generate_marketplace_repo.py ./my-marketplace \\
+  {cpv_run_command('generate_marketplace_repo.py')} ./my-marketplace \\
     --name my-marketplace --owner-name "My Org" \\
     --description "Curated Claude Code plugins" \\
     --github-owner my-org --dry-run
