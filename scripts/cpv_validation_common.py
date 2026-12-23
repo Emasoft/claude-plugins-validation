@@ -13,6 +13,7 @@ All individual validators should import from this module to ensure consistency.
 
 from __future__ import annotations
 
+import ast
 import base64 as _rc68_base64
 import binascii as _rc68_binascii
 import contextlib
@@ -29,7 +30,7 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, NamedTuple
 
 from cpv_launch_hint import cpv_run_command
 
@@ -7184,6 +7185,262 @@ def _executed_mod_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int]
     return ExecutedModFiles(paths=frozenset(seen), notes=tuple(notes), unfollowed=tuple(unfollowed))
 
 
+def _declaration_stamp(root_str: str) -> tuple[tuple[str, int, int], ...]:
+    """The state of the files that declare hooks and components: the cache key of the two walks below."""
+    stamp: list[tuple[str, int, int]] = []
+    for rel in ("hooks/hooks.json", ".claude-plugin/hooks/hooks.json", ".claude-plugin/plugin.json"):
+        try:
+            st = (Path(root_str) / rel).stat()
+            stamp.append((rel, st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append((rel, -1, -1))
+    return tuple(stamp)
+
+
+# Folders whose Markdown Claude Code loads as instructions.
+_INSTRUCTION_DIRS: frozenset[str] = frozenset({"skills", "agents", "commands", "rules", "output-styles"})
+_LOADED_CONFIG_NAMES: frozenset[str] = frozenset({"plugin.json", "hooks.json", ".mcp.json", ".lsp.json", "settings.json"})
+_USED_WALK_SKIP: frozenset[str] = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})
+_USED_MAX_BYTES = 16_000_000
+_HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({"py", "sh", "bash", "zsh", "rb", "pl", "ps1"})
+_JS_SUFFIXES: frozenset[str] = frozenset({"js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"})
+_PATH_WORD_RE = re.compile(r"[\w.@+*/\\-]+")
+_NAME_PART_RE = re.compile(r"[\w@+-]+")
+
+
+def _without_suffixes(name: str) -> str:
+    """``go`` of ``go.py`` and ``go.test`` of ``go.test.ts``: what an import calls the file."""
+    return name.rsplit(".", 1)[0] if "." in name.strip(".") else name
+
+
+def _named_paths(text: str) -> set[tuple[str, ...]]:
+    """The parts of each path, file name and Python module that ``text`` names. A variable may stand for any folder."""
+    # What an --exclude or --ignore option names is left out, not used.
+    text = re.sub(r"--(?:exclude|ignore)(?:-[a-z]+)?[= ][ \t]*(?:'[^'\n]*'|\"[^\"\n]*\"|\S+)", " ", text)
+    words = set(_PATH_WORD_RE.findall(re.sub(r"\$\{?\w+\}?", " ", text)))
+    found = {
+        tuple(p for p in w.replace("\\", "/").rstrip(".,").split("/") if p not in ("", ".", "..")) for w in words
+    }
+    # tests.go, as in "python3 -m tests.go" and "import tests.go", is the file tests/go.py.
+    found |= {tuple(w.split(".")) for w in words if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", w)}
+    return found - {()}
+
+
+# The names that the path exemptions of this module and of validate_security (_TEST_PATH_RE) take for a test.
+_TEST_NAME_RE = re.compile(r"^test[-_]|^conftest\.|\.(?:test|spec)\.|[-_](?:test|spec)\.[^.]+$", re.IGNORECASE)
+_CODE_SUFFIXES: frozenset[str] = frozenset(
+    "py sh bash zsh js mjs cjs jsx ts mts cts tsx rb pl php lua ps1 cmd bat swift go rs".split()
+)
+
+
+def _has_test_path(rel: str) -> bool:
+    return any(p.search(rel) for p in TEST_PATH_PATTERNS) or _TEST_NAME_RE.search(rel.rsplit("/", 1)[-1]) is not None
+
+
+_FROM_IMPORT_RE = re.compile(r"\bfrom[ \t]+([\w.]+)[ \t]+import[ \t\\]*(\([^)]*\)|[^\n;#]*)")
+
+
+def _with_import_paths(source: str) -> str:
+    """The Python ``source`` with each ``from a import b`` also written as the path ``a/b``, on a line of its own."""
+    paths = [
+        f"{found.group(1).replace('.', '/')}/{name}"
+        for found in _FROM_IMPORT_RE.finditer(source)
+        for name in re.findall(r"\w+", re.sub(r"#[^\n]*", "", found.group(2)))
+    ]
+    return "\n".join([source, *paths]) if paths else source
+
+
+def _without_docstrings(source: str) -> str:
+    """The Python ``source`` without its docstrings, prose that no code reads. Unchanged when it does not parse. WHY by
+    syntax: any other string can hold a command."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return source
+    lines = source.split("\n")
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        # Statements only: walking every expression costs four times the parse.
+        for part in ("body", "orelse", "finalbody", "handlers", "cases"):
+            inner = getattr(node, part, None)
+            if isinstance(inner, list):
+                todo.extend(inner)
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                last = (first.end_lineno or first.lineno) - 1
+                for number in range(first.lineno - 1, last):
+                    lines[number] = ""
+                # Code may follow the closing quotes on their line.
+                lines[last] = lines[last].encode("utf-8")[first.end_col_offset or 0 :].decode("utf-8", "replace")
+    return "\n".join(lines)
+
+
+def _without_comments(source: str, suffix: str) -> str:
+    """``source`` without its comments; on any doubt what may be a comment stays, so that no code is taken for one."""
+    if suffix in _HASH_COMMENT_SUFFIXES or not suffix:
+        return "\n".join(line for line in source.split("\n") if not re.match(r"\s*#(?!!)", line))
+    if suffix not in _JS_SUFFIXES:
+        return source
+    # Local import: only a plugin with such a file needs it.
+    from _skillaudit_typescript_context import js_without_comments
+
+    return js_without_comments(source)
+
+
+def _is_code(name: str) -> bool:
+    return "." not in name or name.rsplit(".", 1)[-1].lower() in _CODE_SUFFIXES
+
+
+class _TestFileIndex(NamedTuple):
+    """The test-named files of a plugin, by the names that a text can call them. The keys are in lower case."""
+
+    tests: Mapping[str, Path]
+    by_name: Mapping[str, list[str]]
+    by_folder: Mapping[str, list[str]]
+    other_names: set[str]  # the names of all other files
+
+    def named_in(self, text: str, rel: str, instructions: bool) -> set[str]:
+        """The test files that ``text`` of the file ``rel`` names, in any letter case: macOS and Windows open
+        ``tests/go.sh`` as ``Tests/GO.sh`` too."""
+        text = text.lower()
+        folder = rel.rpartition("/")[0].lower()
+        found: set[str] = set()
+        for named in _named_paths(text):  # each distinct word once: a file repeats few names many times
+            found.update(self._meant(named, rel, folder, text, instructions))
+        return found
+
+    def _meant(self, named: tuple[str, ...], rel: str, folder: str, text: str, instructions: bool) -> Iterator[str]:
+        last = named[-1]
+        if "*" in last and len(named) > 1:
+            # tests/*.sh: every such file below that folder.
+            for target in self.by_folder.get(named[-2], ()):
+                if "/".join(named[:-1]) in target.lower() and fnmatch.fnmatch(target.lower().rsplit("/", 1)[-1], last):
+                    yield target
+            return
+        # TypeScript is imported under the name of the JavaScript it becomes: ./go.js is go.ts.
+        emitted = _without_suffixes(last) if last.endswith((".js", ".mjs", ".cjs", ".jsx")) else last
+        for target in self.by_name.get(last) or self.by_name.get(emitted, ()):
+            own = target.lower().split("/")
+            if len(named) > 1:
+                meant = own[-2:-1] == [named[-2]]
+            elif "." not in last.strip("."):
+                meant = False  # a plain word without a folder is no file name
+            elif rel in self.tests:
+                meant = own[:-1] == folder.split("/")  # a neighbour, not a file of the same name elsewhere
+            else:
+                # WHY: README.md alone is the one at the root, unless the line names the folder too.
+                meant = last not in self.other_names or _on_a_line_with(text, last, own[:-1])
+            if meant:
+                yield target
+        if instructions and _INSTRUCTION_DIRS.intersection(folder.split("/")):
+            # A skill that names its own tests folder. The one at the root is the developer's, unless a glob names it.
+            for target in self.by_folder.get(last, ()):
+                if target.lower().startswith(folder + "/"):
+                    yield target
+
+
+def _on_a_line_with(text: str, name: str, folders: list[str]) -> bool:
+    """True iff a line of ``text`` holds ``name`` and also names one of ``folders``."""
+    return any(
+        any(folder in path for path in _named_paths(line) for folder in folders) for line in text.split("\n") if name in line
+    )
+
+
+@functools.lru_cache(maxsize=8)
+def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], ...]) -> frozenset[Path]:
+    root = Path(root_str)
+    declared: list[str] = []
+    try:
+        manifest = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+        for key in ("skills", "agents", "commands", "outputStyles", "hooks"):
+            value = manifest.get(key)
+            declared += [v.strip("./") for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+    except (OSError, ValueError, AttributeError, RecursionError):
+        pass
+    tests: dict[str, Path] = {}
+    other_names: set[str] = set()
+    sources: list[tuple[str, bool]] = []  # (path, is it instructions or configuration)
+    # An ignored folder that git does not track is no part of the plugin; entering it can take minutes (issue 390).
+    unshipped = (gitignored_unshipped_paths(root) if git_proves_tree(root) is not None else None) or set()
+    for base, dirs, names in os.walk(root):
+        at = Path(base).relative_to(root).as_posix()
+        prefix = "" if at == "." else at + "/"
+        dirs[:] = [d for d in dirs if d not in _USED_WALK_SKIP and prefix + d not in unshipped]
+        for name in names:
+            rel = prefix + name
+            if rel in unshipped:
+                continue
+            parts = rel.split("/")
+            under = any(rel == d or rel.startswith(d + "/") for d in declared if d)
+            markdown = name.lower().endswith((".md", ".markdown"))
+            loaded = markdown and (under or not _INSTRUCTION_DIRS.isdisjoint(parts[:-1]))
+            if _has_test_path(rel):
+                tests[rel] = root / rel
+                if loaded:
+                    sources.append((rel, True))
+                continue
+            other_names.add(name.lower())
+            if loaded or name in _LOADED_CONFIG_NAMES:
+                sources.append((rel, True))
+            elif _is_code(name):  # wherever it is: a launcher in lib/ runs a test file as well as one in scripts/
+                sources.append((rel, False))
+    # Markdown in an instruction folder is loaded on demand whatever it is called (references/test-strategy.md).
+    used = {rel for rel, instructions in sources if instructions and rel in tests}
+    by_name: dict[str, list[str]] = {}
+    by_folder: dict[str, list[str]] = {}
+    for rel in tests:
+        name = rel.rsplit("/", 1)[-1].lower()
+        for spelled in {name, _without_suffixes(name)}:
+            by_name.setdefault(spelled, []).append(rel)
+        for folder in set(rel.lower().split("/")[:-1]):
+            by_folder.setdefault(folder, []).append(rel)
+    # The first part of each name: enough to leave out a file or a line that can name nothing here.
+    spellings = {part for key in (*by_name, *by_folder) for part in _NAME_PART_RE.findall(key)[:1]}
+    index = _TestFileIndex(tests, by_name, by_folder, other_names)
+    while sources:
+        rel, instructions = sources.pop()
+        try:
+            if (root / rel).stat().st_size > _USED_MAX_BYTES:
+                continue
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        spelled_here = [word for word in set(_NAME_PART_RE.findall(text.lower())) if word in spellings]
+        if not spelled_here:
+            continue
+        suffix = rel.rsplit("/", 1)[-1].rpartition(".")[2].lower() if "." in rel.rsplit("/", 1)[-1] else ""
+        if suffix == "py":
+            text = _with_import_paths(text)
+        new = index.named_in(text, rel, instructions) - used
+        if new and not instructions:
+            # Only now: reading comments and docstrings out of a file costs far more than looking for names.
+            code = _without_comments(_without_docstrings(text) if suffix == "py" else text, suffix)
+            new = index.named_in(code, rel, instructions) - used
+        for target in sorted(new):
+            used.add(target)
+            markdown = target.lower().endswith((".md", ".markdown"))
+            if markdown or _is_code(target.rsplit("/", 1)[-1]):
+                sources.append((target, markdown))
+    return frozenset((root / rel).resolve() for rel in used)
+
+
+def used_test_files(plugin_root: Path) -> frozenset[Path]:
+    """The test-named files of the plugin that Claude loads or that its own code names (TRDD-8L92SD2V), resolved.
+
+    WHY: a test path exempts a file because nothing in use runs it. A SKILL.md that says to run ``tests/go.sh`` made that
+    exemption a way past every scanner. Used are: Markdown in an instruction folder, a file that loaded text or a
+    configuration file names, a file that the plugin's code names outside a comment line, and what those files name.
+    LIMITS: a name that the code puts together from pieces is not seen, and prose that sends the reader to the tests folder
+    at the root of the plugin without naming a file or a glob (``run the scripts in tests/``) names no file. A source over 16 MB is not read."""
+    try:
+        root_str = str(Path(plugin_root).resolve())
+    except (OSError, RuntimeError):
+        return frozenset()
+    return _used_test_files_cached(root_str, _declaration_stamp(root_str))
+
+
 def executed_mod_files(plugin_root: Path) -> ExecutedModFiles:
     """The files the plugin's mods execute (resolved paths), cached per root and declaration-file state.
 
@@ -7194,18 +7451,12 @@ def executed_mod_files(plugin_root: Path) -> ExecutedModFiles:
         root_str = str(Path(plugin_root).resolve())
     except (OSError, RuntimeError):
         return ExecutedModFiles(paths=frozenset())
-    stamp: list[tuple[str, int, int]] = []
-    for rel in ("hooks/hooks.json", ".claude-plugin/hooks/hooks.json", ".claude-plugin/plugin.json"):
-        try:
-            st = (Path(root_str) / rel).stat()
-            stamp.append((rel, st.st_mtime_ns, st.st_size))
-        except OSError:
-            stamp.append((rel, -1, -1))
-    return _executed_mod_files_cached(root_str, tuple(stamp))
+    return _executed_mod_files_cached(root_str, _declaration_stamp(root_str))
 
 
 def is_executed_mod_file(plugin_root: Path, file_ref: str | Path) -> bool:
-    """True iff ``file_ref`` (absolute, or relative to ``plugin_root``) is a file the plugin's mods execute.
+    """True iff ``file_ref`` (absolute, or relative to ``plugin_root``) is a file the plugin's mods execute, or a
+    test-named file that the plugin uses (TRDD-8L92SD2V): neither may be exempt or demoted for its path.
 
     Compared by RESOLVED path, so two spellings of one file (/tmp vs /private/tmp, a symlink) agree.
     """
@@ -7218,7 +7469,10 @@ def is_executed_mod_file(plugin_root: Path, file_ref: str | Path) -> bool:
         resolved = p.resolve()
     except (OSError, RuntimeError):
         return False
-    return resolved in executed_mod_files(plugin_root).paths
+    if resolved in executed_mod_files(plugin_root).paths:
+        return True
+    # The walk for used test files reads all code of the plugin, so only a test-named file may start it.
+    return _has_test_path(p.as_posix()) and resolved in used_test_files(plugin_root)
 
 
 def executed_mod_scan_extras(plugin_root: Path) -> list[Path]:
