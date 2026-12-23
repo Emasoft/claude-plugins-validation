@@ -16,6 +16,7 @@ Usage:
 
 import argparse
 import importlib.metadata
+import inspect
 import json
 import os
 import re
@@ -36,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # CPV, so it carries the Mega-Linter / actionlint / mypy workflow-detection
 # regexes as literals — rendered from the SAME constants the ci-preflight uses,
 # so the two can never drift. Parity tests pin them equal.
+from cpv_changelog import merge_changelog  # noqa: E402
 from cpv_ci_preflight import (  # noqa: E402
     ACTIONLINT_WORKFLOW_PATTERN,
     MEGALINTER_WORKFLOW_PATTERN,
@@ -5642,7 +5644,7 @@ def detect_bump_type(root: Path, baseline: str) -> str:
     return "patch"
 
 
-def _write_release_notes(root: Path, new_ver: str, tag: str) -> None:
+def _write_release_notes(root: Path, new_ver: str, tag: str, written: str) -> None:
     """Render THIS release's notes — the section for `tag` alone — under reports_dev/.
 
     A SEPARATE artifact from CHANGELOG.md, and the separation is the whole point.
@@ -5685,8 +5687,13 @@ def _write_release_notes(root: Path, new_ver: str, tag: str) -> None:
         for line in tail:
             cprint(f"  {YELLOW}  {line}{NC}")
         return
+    if written:
+        notes.write_text(f"{written}\n\n{notes.read_text(encoding='utf-8')}", encoding="utf-8")
     cprint(f"  {GREEN}Release notes for {tag} rendered to reports_dev/publish/"
            f"release-notes-{new_ver}.md.{NC}")
+
+
+__CPV_MERGE_CHANGELOG__
 
 
 def stage_changelog(root: Path, new_ver: str, dry_run: bool) -> None:
@@ -5707,9 +5714,9 @@ def stage_changelog(root: Path, new_ver: str, dry_run: bool) -> None:
     fix — it accumulates, so a publish retried after a failed downstream gate
     silently duplicates a section.
 
-    Consequence worth stating on purpose: CHANGELOG.md is fully DERIVED from
-    conventional commits, so hand-written prose in it does not survive a
-    publish. Put release prose in the commit messages.
+    The rendering is then merged into the text that stood there (merge_changelog, CPV
+    issue 388): notes written by hand under "Unreleased" open the new section and the
+    GitHub release notes, and hand-edited older sections stay as they are.
 
     This stage ALSO renders the GitHub release notes (this release's section
     only) via `_write_release_notes` — see there for why the two artifacts must
@@ -5740,12 +5747,16 @@ def stage_changelog(root: Path, new_ver: str, dry_run: bool) -> None:
     for _stale in release_tags:
         if not _drop_unpushed_release_tag(root, _stale):
             sys.exit(1)
+    changelog = root / "CHANGELOG.md"
+    before = changelog.read_text(encoding="utf-8") if changelog.is_file() else ""
     run_program(
         "git-cliff", ["--bump", "--tag", tag, "-o", "CHANGELOG.md"],
         cwd=root,
     )
-    cprint(f"  {GREEN}CHANGELOG.md updated with {tag} (full history).{NC}")
-    _write_release_notes(root, new_ver, tag)
+    merged, notes = merge_changelog(before, changelog.read_text(encoding="utf-8"), new_ver)
+    changelog.write_text(merged, encoding="utf-8")
+    cprint(f"  {GREEN}CHANGELOG.md updated with {tag} (full history, hand-written text kept).{NC}")
+    _write_release_notes(root, new_ver, tag, notes)
 
 def stage_commit_and_push(root: Path, new_ver: str, dry_run: bool) -> None:
     """Step 14: Commit, tag, push. Idempotent on commit + tag.
@@ -7086,6 +7097,8 @@ if __name__ == "__main__":
     result = result.replace(
         "__CPV_ACTIONLINT_WORKFLOW_PATTERN__", repr(ACTIONLINT_WORKFLOW_PATTERN)
     )
+    # Issue 388: the merge that CPV own publish.py uses, as source text, so the two can never differ.
+    result = result.replace("__CPV_MERGE_CHANGELOG__", inspect.getsource(merge_changelog).rstrip("\n"))
     result = result.replace(
         "__CPV_MYPY_WORKFLOW_RUN_PATTERN__", repr(MYPY_WORKFLOW_RUN_PATTERN)
     )

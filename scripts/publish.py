@@ -53,6 +53,7 @@ from typing import Any, Callable
 # when publish.py is invoked directly (e.g. `uv run python scripts/publish.py`).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from cpv_changelog import merge_changelog  # noqa: E402
 from cpv_ci_preflight import run_ci_preflight  # noqa: E402
 from cpv_fork_parity import (  # noqa: E402
     fork_parity_supported,
@@ -3015,10 +3016,17 @@ def stage_changelog(plugin_root: Path, tag_name: str, new_version: str) -> tuple
     #
     # The release-notes extraction below is the ONLY place `--unreleased`
     # belongs: it writes to a separate notes file, never to CHANGELOG.md.
+    #
+    # The rendering is then MERGED into the text that stood there: `-o` alone erased every hand-written line
+    # (issue 388). The rules are in cpv_changelog.merge_changelog.
+    changelog = plugin_root / "CHANGELOG.md"
+    before = changelog.read_text(encoding="utf-8") if changelog.is_file() else ""
     run(
         [cliff_bin, "--bump", "--tag", tag_name, "-o", "CHANGELOG.md"],
         cwd=plugin_root,
     )
+    merged, notes = merge_changelog(before, changelog.read_text(encoding="utf-8"), new_version)
+    changelog.write_text(merged, encoding="utf-8")
     print(f"{GREEN}✓ CHANGELOG.md updated with {tag_name}{NC}")
     # Canonical report path per agent-reports-location.md:
     #   $MAIN_ROOT/reports_dev/<component>/<YYYYMMDD_HHMMSS±HHMM>-<slug>.md
@@ -3041,6 +3049,8 @@ def stage_changelog(plugin_root: Path, tag_name: str, new_version: str) -> tuple
         ],
         cwd=plugin_root,
     )
+    if notes:
+        release_notes_file.write_text(f"{notes}\n\n{release_notes_file.read_text(encoding='utf-8')}", encoding="utf-8")
     try:
         rel_display = release_notes_file.relative_to(plugin_root)
     except ValueError:

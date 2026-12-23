@@ -172,6 +172,7 @@ def _stub_cliff(emitted: ModuleType, monkeypatch: pytest.MonkeyPatch, repo: Path
     def fake_run_program(program, args, *a, **kw):
         if program == "git-cliff":
             seen.append({t: emitted._local_tag_exists(repo, t) for t in ("v0.2.0", "p--v0.2.0")})
+            (repo / "CHANGELOG.md").write_text("# Changelog\n\n## [0.2.0]\n\n- Fix\n", encoding="utf-8")  # as -o does
             return _REAL_COMPLETED([program, *args], 0, stdout="", stderr="")
         return real_run_program(program, args, *a, **kw)
 
@@ -179,7 +180,7 @@ def _stub_cliff(emitted: ModuleType, monkeypatch: pytest.MonkeyPatch, repo: Path
     monkeypatch.setattr(emitted, "run_program", fake_run_program)
     monkeypatch.setattr(emitted.shutil, "which",
                         lambda name: "/usr/bin/git-cliff" if name == "git-cliff" else real_which(name))
-    monkeypatch.setattr(emitted, "_write_release_notes", lambda root, new_ver, tag: None)
+    monkeypatch.setattr(emitted, "_write_release_notes", lambda root, new_ver, tag, written: None)
     return seen
 
 
