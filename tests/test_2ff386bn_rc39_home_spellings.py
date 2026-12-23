@@ -63,7 +63,19 @@ def test_other_files_and_reads_are_not_reported(tmp_path, command):
     assert rows(tmp_path, "scripts/setup.sh", f"#!/bin/sh\n{command}\n") == []
 
 
-CD_HOME = ["cd ~", "cd", "cd $HOME", 'cd "$HOME"', "cd ~  # go home"]
+CD_HOME = [
+    "cd ~",
+    "cd",
+    "cd $HOME",
+    'cd "$HOME"',
+    "cd ~  # go home",
+    "cd ~ || exit 1",
+    "cd ~;",
+    'cd "$HOME" && ls',
+    "cd /srv/app && make; cd ~",
+    "pushd ~",
+    "if cd ~; then",
+]
 
 
 @pytest.mark.parametrize("command", CD_HOME)
@@ -81,8 +93,12 @@ def test_a_relative_append_on_a_later_line_is_reported(tmp_path, command):
         "cd /srv/app\necho x >> .bashrc\n",
         "cd ~\necho x >> notes.txt\n",
         "echo cd ~ is a command\necho x >> .bashrc\n",
+        "(cd ~ && ls)\necho x >> .bashrc\n",
+        "cd ~ && cd /srv/app\necho x >> .bashrc\n",
+        "# cd ~\necho x >> .bashrc\n",
+        "git-cd ~\necho x >> .bashrc\n",
     ],
-    ids=["no-cd", "moved-on", "moved-on-in-a-list", "pushd", "other-folder", "other-file", "cd-in-text"],
+    ids=["no-cd", "moved-on", "moved-on-in-a-list", "pushd", "other-folder", "other-file", "cd-in-text", "subshell", "moved-on-same-line", "comment", "other-command"],
 )
 def test_a_relative_append_outside_the_home_folder_is_not_reported(tmp_path, script):
     assert rows(tmp_path, "scripts/setup.sh", f"#!/bin/sh\n{script}") == []

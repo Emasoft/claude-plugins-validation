@@ -4592,7 +4592,7 @@ PERSISTENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 # RC-39 over two lines: a ``cd`` to the home folder on one line, a relative append to a startup file on a later one.
-_CD_COMMAND_RE: re.Pattern[str] = re.compile(r"^\s*cd(?:\s+(?P<to>[^;&|#]*?))?\s*(?:#.*)?$")
+_CD_WORD_RE: re.Pattern[str] = re.compile(r"(?<![\w./-])(?P<verb>cd|pushd|popd)(?![\w./-])(?P<to>[^;&|#)\n]*)")
 _HOME_TARGET_RE: re.Pattern[str] = re.compile(r"[\"\x27]?(?:~|\$HOME|\$\{HOME\})[\"\x27]?/?[\"\x27]?")
 RELATIVE_STARTUP_APPEND_RE: re.Pattern[str] = re.compile(
     r">>\s*[\"\x27]?(?:\./)?\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin)\b"
@@ -4600,20 +4600,23 @@ RELATIVE_STARTUP_APPEND_RE: re.Pattern[str] = re.compile(
 
 
 def lines_run_in_home(lines: list[str]) -> list[bool]:
-    """For each line, whether the last ``cd`` that stands alone on an earlier line went to the home folder.
+    """For each line, whether the last ``cd`` on an earlier line went to the home folder.
 
-    Any other ``cd`` or ``pushd``/``popd`` ends it, also in the middle of a line, so a script that moves on to its
-    own folder is not reported."""
+    The last ``cd``, ``pushd`` or ``popd`` of a line decides, so ``cd ~ || exit 1`` and ``cd "$HOME" && ls`` count
+    and a script that moves on to its own folder is not reported. A line that starts with ``echo``, ``printf`` or a
+    comment sign only mentions a ``cd``; a ``cd`` in a subshell ``( ... )`` ends with it."""
     out: list[bool] = []
     home = False
     for line in lines:
         out.append(home)
-        alone = _CD_COMMAND_RE.match(line)
-        if alone:
-            target = (alone.group("to") or "").strip()
-            home = not target or _HOME_TARGET_RE.fullmatch(target) is not None
-        elif re.search(r"\b(?:cd|pushd|popd)\b", line):
-            home = False
+        text = line.strip()
+        if text.startswith("#") or re.match(r"(?:echo|printf)\b", text) or re.match(r"\(.*\)$", text):
+            continue
+        for move in _CD_WORD_RE.finditer(line):
+            target = move.group("to").strip()
+            home = move.group("verb") != "popd" and (
+                (move.group("verb") == "cd" and not target) or _HOME_TARGET_RE.fullmatch(target) is not None
+            )
     return out
 
 
