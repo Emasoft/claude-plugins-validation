@@ -2160,7 +2160,7 @@ def _js_regex_literal_spans(line: str, after_arrow: bool = False) -> list[tuple[
         word_return = (
             p >= 5 and line[p - 5 : p + 1] == "return" and (p < 6 or not (line[p - 6].isalnum() or line[p - 6] in "_$"))
         )
-        # Issue 359: `=>` opens a regex too, but only the doubt check asks for it; a bare `>` never does.
+        # Issue 359: `=>` opens a regex too, for the callers that ask for it; a bare `>` never does.
         arrow = after_arrow and p >= 1 and line[p - 1 : p + 1] == "=>"
         if prev and prev not in _JS_REGEX_POSITION_CHARS and not word_return and not arrow:
             i += 1
@@ -2236,7 +2236,9 @@ def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
     if _line_has_exec_sink(line) or _REGEX_TEXT_ESCAPE_RE.search(line):
         return False
     patterns = _catalog_rule_patterns("CMD_INJECTION")
-    spans = _js_regex_literal_spans(line)
+    # After an arrow a slash can only open a regex, so a regex tested there is consumed like any other
+    # (TRDD-UVDX15V8).
+    spans = _js_regex_literal_spans(line, after_arrow=True)
     facts = _source_facts(source)
     toks = facts.toks()
     if patterns is None or spans is None or toks is None:
