@@ -105,6 +105,7 @@ from cpv_validation_common import (
     PERSISTENCE_PATTERNS,
     PHASE3_PATTERNS,
     PHASE4_PATTERNS,
+    RELATIVE_STARTUP_APPEND_RE,
     SECRET_PATTERNS,
     TIMEBOMB_PATTERNS,
     USER_PATH_PATTERNS,
@@ -140,6 +141,7 @@ from cpv_validation_common import (
     is_system_profile_username,
     is_test_path,
     is_typosquat,
+    lines_run_in_home,
     print_report_summary,
     safe_which,
     save_report_and_print_summary,
@@ -10236,13 +10238,17 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
 
         # RC-39 — Persistence
         content_lines_persistence = _split_lines(content)
+        in_home = lines_run_in_home(content_lines_persistence)
         for line_no, line in enumerate(content_lines_persistence, start=1):
             if is_in_fenced_code_block(line_no - 1, fence_state):
                 continue
             # v2.48 P-1 — pattern-source predicate.
             if cpv_self_scan_skip_line(rel_path, content_lines_persistence, line_no):
                 continue
-            for pattern in PERSISTENCE_PATTERNS:
+            patterns = PERSISTENCE_PATTERNS
+            if in_home[line_no - 1]:
+                patterns = (*PERSISTENCE_PATTERNS, RELATIVE_STARTUP_APPEND_RE)
+            for pattern in patterns:
                 m = pattern.search(line)
                 # WHY: the negation skip is a Markdown-only documentation allowance; in an
                 # executable file the preceding word is attacker-controlled (file_path gate).

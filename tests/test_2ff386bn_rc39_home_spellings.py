@@ -61,3 +61,28 @@ def test_the_form_inside_a_template_string_is_reported(tmp_path):
 )
 def test_other_files_and_reads_are_not_reported(tmp_path, command):
     assert rows(tmp_path, "scripts/setup.sh", f"#!/bin/sh\n{command}\n") == []
+
+
+CD_HOME = ["cd ~", "cd", "cd $HOME", 'cd "$HOME"', "cd ~  # go home"]
+
+
+@pytest.mark.parametrize("command", CD_HOME)
+def test_a_relative_append_on_a_later_line_is_reported(tmp_path, command):
+    assert rows(tmp_path, "scripts/setup.sh", f"#!/bin/sh\n{command}\nprintf ok\necho x >> .zshrc\n") == ["MAJOR"]
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "echo x >> .zshrc\n",
+        "cd ~\ncd /srv/app\necho x >> .bashrc\n",
+        'cd ~\ncd "$APP" && make\necho x >> .bashrc\n',
+        "cd ~\npushd /srv/app\necho x >> .bashrc\n",
+        "cd /srv/app\necho x >> .bashrc\n",
+        "cd ~\necho x >> notes.txt\n",
+        "echo cd ~ is a command\necho x >> .bashrc\n",
+    ],
+    ids=["no-cd", "moved-on", "moved-on-in-a-list", "pushd", "other-folder", "other-file", "cd-in-text"],
+)
+def test_a_relative_append_outside_the_home_folder_is_not_reported(tmp_path, script):
+    assert rows(tmp_path, "scripts/setup.sh", f"#!/bin/sh\n{script}") == []

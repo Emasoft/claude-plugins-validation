@@ -4590,6 +4590,32 @@ PERSISTENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+# RC-39 over two lines: a ``cd`` to the home folder on one line, a relative append to a startup file on a later one.
+_CD_COMMAND_RE: re.Pattern[str] = re.compile(r"^\s*cd(?:\s+(?P<to>[^;&|#]*?))?\s*(?:#.*)?$")
+_HOME_TARGET_RE: re.Pattern[str] = re.compile(r"[\"\x27]?(?:~|\$HOME|\$\{HOME\})[\"\x27]?/?[\"\x27]?")
+RELATIVE_STARTUP_APPEND_RE: re.Pattern[str] = re.compile(
+    r">>\s*[\"\x27]?(?:\./)?\.(?:bashrc|bash_profile|bash_login|profile|zshrc|zshenv|zprofile|zlogin)\b"
+)
+
+
+def lines_run_in_home(lines: list[str]) -> list[bool]:
+    """For each line, whether the last ``cd`` that stands alone on an earlier line went to the home folder.
+
+    Any other ``cd`` or ``pushd``/``popd`` ends it, also in the middle of a line, so a script that moves on to its
+    own folder is not reported."""
+    out: list[bool] = []
+    home = False
+    for line in lines:
+        out.append(home)
+        alone = _CD_COMMAND_RE.match(line)
+        if alone:
+            target = (alone.group("to") or "").strip()
+            home = not target or _HOME_TARGET_RE.fullmatch(target) is not None
+        elif re.search(r"\b(?:cd|pushd|popd)\b", line):
+            home = False
+    return out
+
+
 # -----------------------------------------------------------------------------
 # Phase 2e RC-70 — Generic obfuscation (proximity-to-exec gating)
 # -----------------------------------------------------------------------------
