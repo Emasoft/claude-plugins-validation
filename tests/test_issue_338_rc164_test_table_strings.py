@@ -1,4 +1,4 @@
-"""Issue 338: RC-164 must not read a quoted example command in a test table as a script write."""
+"""Issue 338: RC-164 keeps reporting a quoted write command in a test file, whatever the file does with it."""
 
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ def _findings(tmp_path: Path, text: str, rel: str) -> list:
     return inplugin_script_write_findings(text, rel, tmp_path)
 
 
-def test_a_quoted_example_command_in_a_test_table_is_data(tmp_path: Path) -> None:
-    assert _findings(tmp_path, _TABLE, "tests/blast-radius.test.ts") == []
-    assert _findings(tmp_path, _TABLE, "src/x.spec.js") == []
+def test_a_quoted_example_command_in_a_test_table_stays_reported(tmp_path: Path) -> None:
+    assert _findings(tmp_path, _TABLE, "tests/blast-radius.test.ts") != []
+    assert _findings(tmp_path, _TABLE, "src/x.spec.js") != []
 
 
 def test_the_same_table_in_a_non_test_file_keeps_firing(tmp_path: Path) -> None:
@@ -59,23 +59,14 @@ _COMMANDS = "const cmds = [\n  \"echo hi\",\n  \"cat > f.py <<EOF\\nx\\nEOF\",\n
         _COMMANDS + "helpers[name](cmds[1])\n",
         _COMMANDS + "helpers[name]?.(cmds[1])\n",
         "export " + _COMMANDS,
+        "/* */ export " + _COMMANDS,
         _COMMANDS + "module.exports = cmds\n",
     ],
     ids=[
         "loop", "forEach", "call-over-lines", "require", "dynamic-import", "other-package", "bun", "mod-engine",
-        "in-a-template", "computed-call", "optional-computed-call", "exported", "commonjs-export",
+        "in-a-template", "computed-call", "optional-computed-call", "exported", "exported-after-a-comment", "commonjs-export",
     ],
 )
 def test_a_table_in_a_test_file_that_can_run_or_share_it_keeps_firing(tmp_path: Path, text: str) -> None:
     """TRDD-V6BS5LXD: the skip hid the text of a command that the test file itself runs."""
     assert _findings(tmp_path, text, "tests/a.test.ts") != []
-
-
-def test_a_table_handed_to_the_code_under_test_stays_data(tmp_path: Path) -> None:
-    text = (
-        "// this file never starts a child_process\n"
-        "import { expect, test } from \"claude-code/testing\"\nimport { judge } from \"../hooks/logic\"\n"
-        + _COMMANDS
-        + "test(\"process words in a name are text\", () => { for (const c of cmds) expect(judge(c)).toBe(\"deny\") })\n"
-    )
-    assert _findings(tmp_path, text, "tests/a.test.ts") == []

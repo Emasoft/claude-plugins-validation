@@ -1,4 +1,4 @@
-"""Issues 333 and 335: a quoted table of command names and an args keyword inside a type name are not attacks."""
+"""Issue 335: an args keyword inside a type name is no attack. Issue 333: a table of command names stays reported."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
 import cpv_skillaudit_native as native  # noqa: E402
-from _skillaudit_typescript_context import js_cannot_start_a_process  # noqa: E402
 
 
 def _live(src: str, rule: str) -> list[dict]:
@@ -29,9 +28,10 @@ _RUN_HEADS = (
 _REMOTE_HEADS = 'const REMOTE_HEADS: Record<string, string[]> = { docker: ["exec", "run"], podman: ["exec", "run"], kubectl: ["exec"], ssh: [] }\n'
 
 
-def test_a_table_of_quoted_command_names_is_cleared() -> None:
-    assert _live(_RUN_HEADS, "RESOURCE_ABUSE") == []
-    assert _live(_REMOTE_HEADS, "RESOURCE_ABUSE") == []
+def test_a_table_of_quoted_command_names_stays_reported() -> None:
+    """No reading of the file proves that nothing calls a name of the table (TRDD-POM4HCCT)."""
+    assert _live(_RUN_HEADS, "RESOURCE_ABUSE") != []
+    assert _live(_REMOTE_HEADS, "RESOURCE_ABUSE") != []
 
 
 def test_three_calls_on_one_line_keep_firing() -> None:
@@ -80,11 +80,6 @@ def test_a_table_whose_names_can_be_called_keeps_firing(src: str) -> None:
     assert _live(src, "RESOURCE_ABUSE") != []
 
 
-def test_a_table_beside_process_words_that_are_not_code_is_cleared() -> None:
-    rest = "// a child_process is never started\nconst note = \"process\"\nconst re = /\\brequire\\([a-z]+\\]\\(/\n"
-    assert _live(rest + _RUN_HEADS, "RESOURCE_ABUSE") == []
-
-
 @pytest.mark.parametrize("name", ["toolArgs", "tool_args", "functionArguments", "callParams", "mcpParameters", "args"])
 def test_the_arguments_of_a_tool_call_with_a_credential_keep_firing(name: str) -> None:
     """TRDD-BV1Y739B: the word boundary of issue 335 also dropped the names of a tool call."""
@@ -93,28 +88,3 @@ def test_the_arguments_of_a_tool_call_with_a_credential_keep_firing(name: str) -
 
 def test_a_type_alias_for_tool_arguments_is_not_an_object() -> None:
     assert _live("type ToolArgs = { token: Token }\n", "TOOL_CONFUSION") == []
-
-
-@pytest.mark.parametrize(
-    "src",
-    [
-        "Bun.spawn(x)", "$.process.run(x)", "a\n  .process\n  .run(x)", "x=process", "new Worker(u)",
-        "h[n](x)", "h[n]?.(x)", "h[n]!(x)", "a[b]`x`", "`${a}${process.x}`", "\\u0070rocess.x",
-        "import (x)", "import.meta.require(x)", "import cp = require(\"child_process\")",
-        "import \"zx\"", "import*as z from\"zx\"", "export*from\"zx\"", "import x from \"node:child_process\"",
-        "import x from \"/abs/file\"", "import { $ } from \"../node_modules/zx/index.js\"", "const a = \"open",
-    ],
-)
-def test_a_way_to_a_process_is_seen(src: str) -> None:
-    assert js_cannot_start_a_process(src) is False
-
-
-@pytest.mark.parametrize(
-    "src",
-    [
-        "import { t } from \"claude-code/testing\"\nimport { a } from \"../x\"\nf(\"process\", /require\\(/, `Bun`)",
-        "// process\nf(x)", "const a = [1, 2]\na.map((x) => x)", "a[b].c(d)", "importer(x)", "f(`a ${b}`)",
-    ],
-)
-def test_a_file_without_a_way_to_a_process_is_cleared(src: str) -> None:
-    assert js_cannot_start_a_process(src) is True

@@ -108,7 +108,6 @@ import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from _skillaudit_typescript_context import js_cannot_start_a_process
 from cpv_surface_class import INSTRUCTION_LOADABLE_BASENAMES, is_documentation_only_path
 from cpv_validation_common import _git_run
 
@@ -484,28 +483,6 @@ def _agent_loads_path_as_instructions(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/").lower().lstrip("./")
     parts = norm.split("/")
     return parts[-1] in INSTRUCTION_LOADABLE_BASENAMES or any(p in _AGENT_INSTRUCTION_DIRS for p in parts[:-1])
-
-
-# A line that is one quoted string and nothing else: an element of a table of example values (issue 338).
-_LONE_STRING_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)\s*,?\s*(?://.*)?$"""
-)
-_JS_EXTENSIONS: Final[tuple[str, ...]] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
-
-
-def _only_data_for_tests(content: str) -> bool:
-    """True iff the JS/TS ``content`` can neither run its own strings nor hand them to another file."""
-    return re.search(r"^\s*export\b|\bexports\b", content, re.MULTILINE) is None and js_cannot_start_a_process(content)
-
-
-def _is_js_test_path(rel_path: str) -> bool:
-    """True for a JS/TS file that is a test by name or folder (``*.test.ts``, ``*.spec.js``, ``tests/``)."""
-    low = rel_path.lower().replace("\\", "/")
-    if not low.endswith(_JS_EXTENSIONS):
-        return False
-    parts = low.split("/")
-    name = parts[-1]
-    return ".test." in name or ".spec." in name or any(p in ("tests", "test", "__tests__") for p in parts[:-1])
 
 
 # ────────────────────────────────────────────────────────────────────────
@@ -2011,7 +1988,6 @@ def _regex_path_findings(
     js_comments = _js_line_comment_lines(lines, rel_path) if skip_js_comments else frozenset()
     # Issue #248: one linear pre-pass, never a per-chmod rescan (O(n), not O(n²)).
     md_scan = _md_chmod_prepass(lines, contexts) if rel_path.lower().endswith((".md", ".markdown")) else None
-    test_js = _is_js_test_path(rel_path)
     md_top: dict[str, frozenset[str] | None] = {}
     root_n = Path(os.path.normpath(plugin_root))
     # Issue #324: one pre-pass, only when the file names a release download at all.
@@ -2062,12 +2038,8 @@ def _regex_path_findings(
         stripped = line.strip()
         if not stripped or stripped.startswith("#") or idx in js_comments:
             continue
-        # Issue 338: in a JS/TS test file a line that is only one quoted string (an element of a table of
-        # example commands) is data handed to the code under test, not a command the file runs. WHY only in a
-        # file that cannot start a process and exports nothing: a loop over the table, or a call written over
-        # several lines, runs the text of such a line (TRDD-V6BS5LXD).
-        if test_js and _LONE_STRING_LINE_RE.match(line) and _only_data_for_tests(content):
-            continue
+        # Issue 338 asked to skip a quoted example command in a JS/TS test file. It stays reported: a loop, a helper or
+        # an engine object can run such a text, and no reading of the file proves that none does (TRDD-V6BS5LXD).
         # Copy carve-out FIRST — a verbatim copy is always ALLOWED, even when
         # its destination is in-plugin (that is the rule's whole point).
         if _line_is_copy(line):
