@@ -476,7 +476,9 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
             if scanner_name in _VERSION_CACHE:
                 return _VERSION_CACHE[scanner_name]
 
-        if not safe_which(scanner_name):
+        # WHY only for the plain probe: the sandbox also runs a linter that is not on PATH, through uvx or a like
+        # runner, so there it alone can say that the tool is not found.
+        if target_root is None and not safe_which(scanner_name):
             with _VERSION_LOCK:
                 _VERSION_CACHE[scanner_name] = "unknown"
             return "unknown"
@@ -507,7 +509,9 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
         # WHY the first line WITH a version number (TRDD-DRUU15TG): the first line of shellcheck is its title, the
         # same in every release, so an upgrade never changed the cache key.
         version = next((s for line in raw.splitlines() if _VERSION_NUMBER.search(s := line.strip())), "unknown")
-        if failure is None and version == "unknown":
+        if failure == "tool-not-found":
+            failure = None  # nothing ran and nothing will: the result is the missing-tool finding
+        elif failure is None and version == "unknown":
             failure = "its output holds no version number"
 
         with _VERSION_LOCK:

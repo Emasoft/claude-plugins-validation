@@ -410,12 +410,18 @@ def test_sandboxed_version_probe_matches_the_plain_probe(tmp_path: Path) -> None
             continue
         reset_version_cache()
         plain = get_scanner_version(tool)
-        reset_version_cache()
-        sandboxed = get_scanner_version(tool, tmp_path)
-        why = version_probe_failure(tool)
-        reset_version_cache()
-        if plain == "unknown" or why == "timed-out":  # a slow machine is no verdict on the sandbox; a refusal is
+        if plain == "unknown":
+            reset_version_cache()
             continue
+        # A slow machine can cut one probe short, so a timeout gets a second try. A second one fails the test: the
+        # plain probe has just answered, so a sandbox that hangs the tool must not pass here.
+        for _ in range(2):
+            reset_version_cache()
+            sandboxed = get_scanner_version(tool, tmp_path)
+            why = version_probe_failure(tool)
+            if why != "timed-out":
+                break
+        reset_version_cache()
         checked += 1
         assert sandboxed == plain, f"{tool}: sandboxed probe {sandboxed!r} ({why}) != plain {plain!r}"
     assert checked >= 1, "no measured tool was installed, so the probe was not exercised"
@@ -461,6 +467,22 @@ def test_a_version_that_cannot_be_read_keeps_its_reason(fake_bin: Path, body: st
     _fake_tool(fake_bin, body)
     assert get_scanner_version("cpv-fake-tool") == "unknown"
     assert reason in (version_probe_failure("cpv-fake-tool") or "")
+
+
+@pytest.mark.parametrize(("code", "why"), [("tool-not-found", None), ("spawn-failed", "spawn-failed")])
+def test_a_linter_off_the_path_is_judged_by_the_sandbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, why: str | None
+) -> None:
+    """A linter that is not on PATH can still run through uvx; then an unread version is a failure too."""
+    import cpv_lint_sandbox as lint_sandbox
+
+    reset_version_cache()
+    monkeypatch.setattr(cpv_scanner_cache, "safe_which", lambda _name: None)
+    row = lint_sandbox.SandboxRow("WARNING", code, "x", None, "yamllint")
+    monkeypatch.setattr(lint_sandbox, "run_tool", lambda *a, **k: lint_sandbox.ToolResult("yamllint", None, rows=[row]))
+    assert get_scanner_version("yamllint", tmp_path) == "unknown"
+    assert version_probe_failure("yamllint") == why
+    reset_version_cache()
 
 
 def test_a_missing_tool_is_unknown_without_a_failure() -> None:
