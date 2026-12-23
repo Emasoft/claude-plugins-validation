@@ -2,6 +2,45 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.6] - 2026-12-23
+
+### Bug Fixes
+
+- **validate:** Absolute-path rule no longer reports relative paths holding a home/ or Users/ folder (issue 376)
+- **lint:** A ruff run that fails with no finding line always adds a blocking row (TRDD-P6138VNO)
+- **hooks:** Check a hook script named through a plugin-root operator form (TRDD-K7UDCVTD)
+- **paths:** Find Windows home paths written with doubled backslashes (TRDD-S46TB46A)
+- **security:** A doubled Windows path in regex source is not a home path (TRDD-S46TB46A)
+- **security:** Keep POSIX findings when skipping doubled Windows regex source (TRDD-S46TB46A)
+- **marketplace:** Report home paths that hold a backslash or a wildcard (TRDD-59SAO13K)
+- **marketplace:** Keep variables and POSIX regex source out of the home-path rule (TRDD-59SAO13K)
+- **marketplace:** A cmd.exe variable in a Windows home names nobody (TRDD-59SAO13K)
+- **security:** Only a plain relative path hides a home folder from the path scans (issue 376, TRDD-MGIOTCPX)
+- **security:** A folder name with a blank no longer hides the home path after it (issue 376, TRDD-MGIOTCPX)
+- **security:** Take the relative-path skip out again, home paths match as in v5.39.5 (issue 376, TRDD-MGIOTCPX)
+
+### Miscellaneous Tasks
+
+- Regenerate self-hash manifests after the issue 379 and 376 changes
+- Re-derive the test-file count and regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+
+### Styling
+
+- **tests:** Wrap one import for CPV's own lint line length (TRDD-K7UDCVTD)
+
+### Testing
+
+- Longer subprocess timeouts in two tests that timed out under load (issue 379)
+- **hooks:** Pin that a dash-led remote name never speaks for the push side (TRDD-Y0Z9RUCU)
+- Pin colon-prefixed real home paths in the issue 376 test
+- The scanner-timeout test waits until its grandchild exists (issue 379)
+
 ## [5.39.5] - 2026-12-19
 
 ### Bug Fixes
