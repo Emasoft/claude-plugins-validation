@@ -91,6 +91,25 @@ def test_a_doubled_generated_section_is_written_once():
     assert merge_changelog(doc(HEAD, V2, V2, V1), FULL, "1.2.0")[0] == FULL
 
 
+def test_a_doubled_section_with_two_dates_is_written_once():
+    later = V2.replace("2026-02-01", "2026-02-02")
+    assert merge_changelog(doc(HEAD, V2, later, V1), FULL, "1.2.0")[0] == FULL
+
+
+@pytest.mark.parametrize("mark", [" (Northern Light)", " [YANKED]"])
+@pytest.mark.parametrize("own, date", [(V2, "2026-02-01"), (V3, "2026-03-01")], ids=["older", "this-version"])
+def test_a_hand_edited_heading_is_kept(own: str, date: str, mark: str) -> None:
+    """The text of the section is generated, its heading is not: only the text may be replaced."""
+    edited = own.replace(date, date + mark)
+    want = FULL.replace(own, edited)
+    assert merge_changelog(want, FULL, "1.2.0")[0] == want
+
+
+def test_a_retry_on_a_later_day_has_the_new_date():
+    today = FULL.replace("2026-03-01", "2026-03-02")
+    assert merge_changelog(FULL, today, "1.2.0")[0] == today
+
+
 def test_a_fence_that_is_never_closed_hides_no_section():
     text, notes = merge_changelog(doc(HEAD, "## Unreleased", "```\nopen", V2, V1), FULL, "1.2.0")
     assert notes == "```\nopen"
