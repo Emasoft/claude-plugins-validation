@@ -114,7 +114,9 @@ def test_the_step_installs_and_puts_oxlint_on_the_path(render, tmp_path) -> None
 @pytest.mark.skipif(sys.platform == "win32", reason="the generated job runs on ubuntu-latest")
 @pytest.mark.parametrize("render", [gen_ci_yml, gen_release_yml])
 @pytest.mark.parametrize(
-    ("integrity", "view_exit"), [("sha512-other", 0), ("", 0), ("", 1)], ids=["changed", "empty", "registry-error"]
+    ("integrity", "view_exit"),
+    [("sha512-other", 0), ("", 0), (None, 1)],
+    ids=["changed", "empty", "registry-error-with-the-right-value"],
 )
 def test_the_step_installs_nothing_when_the_package_cannot_be_trusted(render, integrity, view_exit, tmp_path) -> None:
     code, _out, calls, path_file = _run_step(render, tmp_path, integrity, view_exit)

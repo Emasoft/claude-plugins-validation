@@ -5826,9 +5826,9 @@ def classify(
         # it benign. Keep those visible.
         return "safe_literal"
 
-    # CREDENTIAL_DISCOVERY has no clear for a deny-list or a guard regex (issues 267 and 382): the same list
-    # picks credential files out of a listing made by a helper or in another file, and nothing in the file
-    # that holds the names tells the two apart (TRDD-GPG0I7A8).
+    # CREDENTIAL_DISCOVERY has no clear for a deny-list or a guard regex (issues 267 and 382): another file can
+    # import the check and apply it to a listing of the home folder, and the file that holds the names then
+    # looks exactly like a real guard (TRDD-GPG0I7A8).
     # ── CRED_ENV_READ — "MCP server reading its own API key" FP. ──
     # The matched substring is a `process.env.<KNOWN_KEY>` read. If
     # the surrounding ±5 lines contain no outbound HTTP sink to an
