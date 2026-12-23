@@ -2445,6 +2445,7 @@ def _loop_scope_end(code: str, toks: list[tuple[str, int, int]], start: int) -> 
                 return tok_end
     return len(code) if depth == 1 else None
 
+
 def _binding_only_consumed_by_match(
     code: str, toks: list[tuple[str, int, int]], name: str, decl_line_start: int, decl_line_end: int, table: bool
 ) -> bool:
@@ -5457,43 +5458,6 @@ def _ts_regex_position(toks: list[tuple[str, int, int]], source: str) -> bool:
     return True
 
 
-# Issue #267 (CREDENTIAL_DISCOVERY half) — a credential FILENAME literal that
-# sits only in a deny-list is a name comparison, not discovery.
-#
-# WHY: the catalog pattern ``\.git-credentials\b`` fired MAJOR on
-# ``const DENY = [".env", ".git-credentials"]; if (DENY.includes(name)) …``.
-# A deny-list COMPARES names; a stealer READS files. So the filename literal is
-# benign only when (a) it is a string element of an array / Set literal that is
-# used in this file ONLY through ``.includes(`` / ``.has(`` / ``.indexOf(``
-# membership tests, AND (b) the file contains NO read / enumeration / copy /
-# exec / outbound-body sink ANYWHERE. The sink check is deliberately file-level
-# and fails closed: one sink anywhere keeps the rule firing, because a stealer
-# that reads ``home + '/' + n`` for ``n`` in the same list is the exact shape of
-# the ctrl/discover.ts control. Anything the mini-lexer cannot tokenize or
-# bracket-match also falls through to "fire".
-_CRED_FILE_SINK_RE: Final[re.Pattern[str]] = re.compile(
-    r"""
-      \bread(?:File|dir|TextFile|Dir|Link)\w*          # readFile(Sync) / readdir(Sync) / Deno.readTextFile
-    | \b(?:fs|fsp|promises)\s*\.\s*(?:promises\s*\.\s*)?read\w*   # fs.read / fs.promises.read*
-    | \bcreateReadStream\b
-    | \bopen\w*\s*\(                                    # open( / openSync( / opendir( / openAsBlob(
-    | \bopendir\w*\b
-    | \bglob(?:Sync|by)?\b                              # glob / globSync / globby
-    | \bBun\s*\.\s*(?:file|\$)
-    | \bDeno\s*\.\s*(?:open|readDir)
-    | \b(?:copyFile|cp|sendFile)\w*\s*\(
-    | \$\s*`                                            # zx / Bun shell template
-    | \bchild_process\b                                 # any launch can list a folder ("ls -RA ~"), not only cat or cp
-    | \bexec(?:Sync|File|FileSync)\b | (?<!\.)\bexec\s*\(
-    | \b(?:execa|spawn|fork)\w*\s*\(
-    | \$\s*\.\s*(?:fs|process|http|net)\b                # the API of an executed mod
-    | \b(?:walk|scandir|traverse|listFiles)\w*\s*\(
-    | \bfetch\s*\( | \baxios\b | \bgot\s*[.(] | \bhttps?\s*\.\s*(?:get|request)\b   # a URL alone can carry a path
-    | \.(?:post|put)\s*\( | \b(?:XMLHttpRequest|WebSocket|sendBeacon|FormData)\b
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-
 _TS_LEX_RE: Final[re.Pattern[str]] = re.compile(
     r"""
       (?P<ws>\s+)
@@ -5504,18 +5468,6 @@ _TS_LEX_RE: Final[re.Pattern[str]] = re.compile(
     | (?P<other>[^\s\[\](){},'"`/]+|/)
     """,
     re.VERBOSE | re.DOTALL,
-)
-
-_CRED_DECL_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?P<export>\bexport\s+)?\b(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*"
-    r"(?::[^=;]{0,80})?=\s*(?P<set>new\s+(?:Readonly)?Set(?:<[^<>]*>)?\s*\(\s*)?\Z"
-)
-_CRED_INLINE_SET_RE: Final[re.Pattern[str]] = re.compile(r"\bnew\s+(?:Readonly)?Set(?:<[^<>]*>)?\s*\(\s*\Z")
-_CRED_MEMBERSHIP_TAIL_RE: Final[re.Pattern[str]] = re.compile(r"\s*\??\.\s*(?:includes|has|indexOf)\s*\(")
-# End of the declaration statement: `;`, or a newline NOT followed by a token
-# that would continue the expression (``.map(…)`` / ``(``/ ``[`` / operator).
-_CRED_STMT_END_RE: Final[re.Pattern[str]] = re.compile(
-    r"[ \t]*(?:as\s+const[ \t]*)?(?:;|(?://[^\n]*)?(?:\r?\n|\Z)(?!\s*(?:[.?(\[`+\-*]|/(?![/*]))))"
 )
 
 
@@ -5539,98 +5491,6 @@ def _ts_lex(source: str) -> list[tuple[str, int, int]] | None:
             toks.append((kind, m.start(), m.end()))
         pos = m.end()
     return toks
-
-
-def _innermost_array_around(source: str, toks: list[tuple[str, int, int]], offset: int) -> tuple[int, int] | None:
-    """Token indexes (open, close) of the innermost ``[...]`` containing ``offset``; ``None`` on unbalanced brackets."""
-    pairs = {"[": "]", "(": ")", "{": "}"}
-    stack: list[tuple[str, int]] = []
-    best: tuple[int, int] | None = None
-    for i, (kind, start, _end) in enumerate(toks):
-        if kind != "punct":
-            continue
-        ch = source[start]
-        if ch in pairs:
-            stack.append((ch, i))
-        elif ch in ")]}":
-            if not stack or pairs[stack[-1][0]] != ch:
-                return None
-            open_ch, open_i = stack.pop()
-            if open_ch == "[" and toks[open_i][1] < offset < start and (best is None or open_i > best[0]):
-                best = (open_i, i)
-    return best if not stack else None
-
-
-def _credential_literal_only_in_membership_list(source: str, line_idx: int, match: str) -> bool:
-    """True iff EVERY occurrence of ``match`` on the line is a string element of an
-    array / Set literal that is used here only for ``.includes/.has/.indexOf`` tests,
-    and the file has no read / enumeration / exec / outbound-body sink anywhere."""
-    lines = source.split("\n")
-    if not match or not (0 <= line_idx < len(lines)) or _CRED_FILE_SINK_RE.search(source):
-        return False
-    line = lines[line_idx]
-    line_start = sum(len(x) + 1 for x in lines[:line_idx])
-    occurrences = [line_start + m.start() for m in re.finditer(re.escape(match), line)]
-    toks = _ts_lex(source)
-    if not occurrences or toks is None:
-        return False
-    return all(_offset_in_membership_list(source, toks, off) for off in occurrences)
-
-
-def _offset_in_membership_list(source: str, toks: list[tuple[str, int, int]], offset: int) -> bool:
-    span = _innermost_array_around(source, toks, offset)
-    if span is None:
-        return False
-    open_i, close_i = span
-    inside = toks[open_i + 1 : close_i]
-    # Every element is a plain string literal (no ``${}`` interpolation); the
-    # match sits inside one of them (not in a comment).
-    for kind, start, end in inside:
-        if kind == "punct" and source[start] == ",":
-            continue
-        if kind == "comment":
-            continue
-        if kind == "str" or (kind == "tmpl" and "${" not in source[start:end]):
-            continue
-        return False
-    if not any(k in ("str", "tmpl") and s <= offset < e for k, s, e in inside):
-        return False
-    prefix = source[: toks[open_i][1]]
-    after = source[toks[close_i][2] :]
-    # Inline: ``[...].includes(x)`` / ``new Set([...]).has(x)``.
-    if _CRED_MEMBERSHIP_TAIL_RE.match(re.sub(r"^\s*as\s+const", "", after)) and not _CRED_INLINE_SET_RE.search(prefix):
-        return True
-    inline_set = _CRED_INLINE_SET_RE.search(prefix)
-    if inline_set and re.match(r"\s*\)", after) and _CRED_MEMBERSHIP_TAIL_RE.match(after[after.index(")") + 1 :]):
-        return True
-    # Named: ``const DENY = [...]`` / ``const DENY = new Set([...])``, not exported.
-    decl = _CRED_DECL_RE.search(prefix[-300:])
-    if decl is None or decl.group("export"):
-        return False
-    rest = after
-    if decl.group("set"):
-        close = re.match(r"\s*\)", rest)
-        if close is None:
-            return False
-        rest = rest[close.end() :]
-    if _CRED_STMT_END_RE.match(rest) is None:
-        return False
-    name_pos = len(prefix) - len(prefix[-300:]) + decl.start("name")
-    return _name_used_only_for_membership(source, decl.group("name"), name_pos)
-
-
-def _name_used_only_for_membership(source: str, name: str, decl_name_pos: int) -> bool:
-    """Every reference to ``name`` besides its declaration is ``name.includes(`` / ``.has(`` / ``.indexOf(``; at least one exists."""
-    uses = 0
-    for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", source):
-        if m.start() == decl_name_pos:
-            continue
-        if source[max(0, m.start() - 1) : m.start()] == ".":
-            return False
-        if _CRED_MEMBERSHIP_TAIL_RE.match(source[m.end() :]) is None:
-            return False
-        uses += 1
-    return uses > 0
 
 
 # Issue 385: asking whether one fixed flag was passed gives a yes or no about the own command line. It says
@@ -5966,11 +5826,9 @@ def classify(
         # it benign. Keep those visible.
         return "safe_literal"
 
-    # Issue #267 — CREDENTIAL_DISCOVERY on a credential filename literal that is
-    # only a deny-list entry (name comparison, no file access in the whole file).
-    # See `_credential_literal_only_in_membership_list` for why it fails closed.
-    if rule_id == "CREDENTIAL_DISCOVERY" and _credential_literal_only_in_membership_list(source, line_idx, match):
-        return "safe_literal"
+    # CREDENTIAL_DISCOVERY has no clear for a deny-list or a guard regex (issues 267 and 382): the same list
+    # picks credential files out of a listing made by a helper or in another file, and nothing in the file
+    # that holds the names tells the two apart (TRDD-GPG0I7A8).
     # ── CRED_ENV_READ — "MCP server reading its own API key" FP. ──
     # The matched substring is a `process.env.<KNOWN_KEY>` read. If
     # the surrounding ±5 lines contain no outbound HTTP sink to an

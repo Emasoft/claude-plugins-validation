@@ -1,10 +1,8 @@
-"""Issue #267 (CREDENTIAL_DISCOVERY half): a credential filename in a deny-list is a name comparison.
+"""Issue #267 (CREDENTIAL_DISCOVERY half): a credential filename in a deny-list is reported.
 
-The catalog pattern for `.git-credentials` fired MAJOR on a deny-list such as
-`[".netrc", ".git-credentials"].includes(name)`. A stealer uses the same literal, so the
-TypeScript context classifier now clears it only when the literal is a string element of an
-array / Set used in the file only through `.includes(` / `.has(` / `.indexOf(` AND the file has
-no read / enumeration / exec / outbound-body sink anywhere. Real `scan_content` calls; no mocks.
+It was cleared from 5.29.0 on, when the list was only used for membership tests. The clear is removed
+(TRDD-GPG0I7A8): the same list filters a listing made elsewhere, so it hid a real search. Real `scan_content`
+calls; no mocks.
 """
 
 from __future__ import annotations
@@ -51,34 +49,35 @@ def _live(source: str, path: str = "hooks/tool-gate.ts") -> list[int]:
     return [f["line"] for f in findings if f["ruleId"] == "CREDENTIAL_DISCOVERY" and not f.get("suppressed")]
 
 
-def test_inline_deny_list_with_includes_draws_no_finding() -> None:
-    """The reported tool-gate.ts shape (inline array + `.includes(name)`, no sink) is clean."""
-    assert _live(TOOL_GATE) == []
+MULTILINE_DENY = (
+    "const DENY = [\n"
+    "  // credential stores\n"
+    '  ".env",\n'
+    '  ".git-credentials",\n'
+    "]\n"
+    "export const blocked = (n: string) => DENY.includes(n)\n"
+)
+SET_DENY = 'const DENY = new Set([".env", ".git-credentials"]);\nexport const hit = (n: string) => DENY.has(n);\n'
 
 
-def test_named_deny_list_with_includes_draws_no_finding() -> None:
-    """`const DENY = [...]` used only as `DENY.includes(name)` is clean."""
-    assert _live(NAMED_DENY) == []
+@pytest.mark.parametrize("src", [TOOL_GATE, NAMED_DENY, MULTILINE_DENY, SET_DENY], ids=["inline", "named", "multiline", "set"])
+def test_a_deny_list_is_reported(src: str) -> None:
+    """A deny-list stays reported: another file can apply the exported check to a listing of the home folder."""
+    assert _live(src) != []
 
 
-def test_multiline_named_deny_list_draws_no_finding() -> None:
-    """A multi-line array with comments, used only via `.includes`, is clean."""
-    src = (
-        "const DENY = [\n"
-        "  // credential stores\n"
-        '  ".env",\n'
-        '  ".git-credentials",\n'
-        '  "id_rsa",\n'
-        "]\n"
-        "export const blocked = (n: string) => DENY.includes(n)\n"
-    )
-    assert _live(src) == []
-
-
-def test_named_set_with_has_draws_no_finding() -> None:
-    """`const DENY = new Set([...])` used only as `DENY.has(name)` is clean."""
-    src = 'const DENY = new Set([".env", ".git-credentials"]);\nexport const hit = (n: string) => DENY.has(n);\n'
-    assert _live(src) == []
+@pytest.mark.parametrize(
+    "use",
+    [
+        "for (const p of list(home)) if (DENY.includes(p)) send(p);",
+        "send(list(home).filter((p) => DENY.includes(p)));",
+        "send(list(home).filter(isBad));\nfunction isBad(p: string) { return DENY.includes(p) }",
+    ],
+    ids=["loop", "filter", "named-filter"],
+)
+def test_a_search_over_an_imported_listing_is_reported(use: str) -> None:
+    """The search that the removed clear hid: the listing helper has an ordinary name in another file."""
+    assert _live('import { list } from "./w";\nconst DENY = [".netrc", ".git-credentials"];\n' + use + "\n") != []
 
 
 def test_ctrl_discover_with_read_sink_still_fires() -> None:
