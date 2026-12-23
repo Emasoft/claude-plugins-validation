@@ -109,6 +109,37 @@ export function f(s: string) {
 """,
         [rb"\x00", rb"\x1f"],
     ),
+    # One operand of an `||` chain: the other operands can only reject more.
+    "first_operand_of_a_rejecting_or": (
+        rb"""export function f(body: string, c: string) {
+  if (/[\n\r\0]/.test(body) || (c === "q" && /[$|(]/.test(body))) return null;
+  return body;
+}
+""",
+        [rb"\0"],
+    ),
+    "last_operand_of_a_rejecting_or": (
+        rb"""export function f(s: string) {
+  if (s === "" || s.length > 9 || /\x1b/.test(s)) throw new Error("x");
+}
+""",
+        [rb"\x1b"],
+    ),
+    # A returned conjunction with the negated test is false for every input that holds a control character.
+    "negated_operand_of_a_returned_and": (
+        rb"""export function literalEntryName(name: string): boolean {
+  return name !== "" && name !== "." && !/[/\\\x00]/.test(name)
+}
+""",
+        [rb"\x00"],
+    ),
+    "negated_test_returned_alone": (
+        rb"""export function clean(s: string) {
+  return !/\x1b/.test(s);
+}
+""",
+        [rb"\x1b"],
+    ),
     # Benign replacements that cannot re-insert a control character.
     "replace_with_printable_literal": (rb"""export const clean = (s: string) => s.replace(/[\x00-\x1f]/g, "?");
 """, [rb"\x00", rb"\x1f"]),
@@ -259,6 +290,92 @@ export function f(s: string) {
 }
 """,
         [rb"\x00", rb"\x1f"],
+    ),
+    # Near misses of the two chains above.
+    "operand_of_an_and_in_a_rejecting_if": (
+        rb"""export function f(s: string, strict: boolean) {
+  if (strict && /\x1b/.test(s)) return null;
+  return s;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "and_inside_the_or": (
+        rb"""export function f(s: string, strict: boolean) {
+  if (s === "" || strict && /\x1b/.test(s)) return null;
+  return s;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "else_branch_of_a_ternary_before_the_or": (
+        rb"""export function f(s: string, a: boolean) {
+  if (a ? s === "" : s === "x" || /\x1b/.test(s)) return null;
+  return s;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "or_in_an_if_that_does_not_reject": (
+        rb"""export function f(s: string) {
+  let n = 0;
+  if (s === "" || /\x1b/.test(s)) { n++; }
+  return n;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "negated_operand_of_a_rejecting_or": (
+        rb"""export function f(s: string) {
+  if (s === "" || !/\x1b/.test(s)) return null;
+  return s;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "or_inside_a_call_argument": (
+        rb"""export function f(s: string) {
+  if (check(s === "" || /\x1b/.test(s))) return null;
+  return s;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "negated_test_in_a_returned_or": (
+        rb"""export function f(s: string, ok: boolean) {
+  return ok || !/\x1b/.test(s);
+}
+""",
+        [rb"\x1b"],
+    ),
+    "returned_or_on_the_next_line": (
+        rb"""export function f(s: string, ok: boolean) {
+  return s !== "" && !/\x1b/.test(s)
+    || ok
+}
+""",
+        [rb"\x1b"],
+    ),
+    "returned_ternary": (
+        rb"""export function f(s: string) {
+  return !/\x1b/.test(s) ? 1 : 2;
+}
+""",
+        [rb"\x1b"],
+    ),
+    "positive_test_returned": (
+        rb"""export function f(s: string) {
+  return s !== "" && /\x1b/.test(s);
+}
+""",
+        [rb"\x1b"],
+    ),
+    "double_negation_returned": (
+        rb"""export function f(s: string) {
+  return !!/\x1b/.test(s);
+}
+""",
+        [rb"\x1b"],
     ),
     # Review #322: a replace whose result is discarded strips nothing (strings are immutable).
     "replace_result_discarded": (

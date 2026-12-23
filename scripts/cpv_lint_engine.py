@@ -1330,7 +1330,8 @@ def _parse_eslint_json(repo_root: Path, result: subprocess.CompletedProcess[str]
 #      pattern of a `.replace()`/`.replaceAll()` whose replacement is a safe string literal (empty, or printable
 #      with no "$" backreference and no control escape; a function or variable never counts), or of a positive
 #      `.test()`/`.exec()`/`.match()`/`.search()` that is the WHOLE condition of an `if` whose body rejects
-#      (throw/return/continue/break/reject/process.exit; a negation, comparison or `&&`/`||` never counts); or every use of its
+#      (throw/return/continue/break/reject/process.exit; a negation, comparison or `&&` never counts), or one whole
+#      operand of an `||` chain that is that condition, or `!test` as one whole operand of `return a && b`; or every use of its
 #      binding is one of those deliberate uses. Proof is by USE only: no binding-name or function-name route
 #      (a name is chosen by the plugin and proves nothing). The context scans run on a copy with string and
 #      comment contents blanked (_mask_js).
@@ -1475,6 +1476,56 @@ def _mask_js(text: str) -> str:
     return "".join(out)
 
 
+def _regex_literal_at(ctx: str, i: int, line_start: int, line_end: int) -> int | None:
+    """End (past the flags) of the regex literal that opens at the "/" ctx[i], or None when that "/" divides or
+    the literal does not close on the line."""
+    j = i - 1
+    while j >= line_start and ctx[j] in " \t":
+        j -= 1
+    if not (
+        j < line_start
+        or (ctx[j] in _REGEX_PRECEDER and not _gt_closes_generic(ctx, j))
+        or re.search(r"\b(?:return|typeof|case)$", ctx[line_start : j + 1])
+    ):
+        return None
+    k, in_class = i + 1, False
+    while k < line_end:
+        c = ctx[k]
+        if c == "\\":
+            k += 2
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "/" and not in_class:
+            k += 1
+            while k < line_end and ctx[k].isalpha():
+                k += 1
+            return k
+        k += 1
+    return None
+
+
+def _regex_literal_holding(masked: str, start: int, end: int) -> tuple[int, int] | None:
+    """The regex literal that holds masked[start:end], found by reading its line from the left, so a "/" inside a
+    character class (`/[/\\\x00]/`) is not taken as the start."""
+    line_start = masked.rfind("\n", 0, start) + 1
+    line_end = masked.find("\n", end)
+    line_end = len(masked) if line_end < 0 else line_end
+    k = line_start
+    while k < start:
+        if masked[k] == "/":
+            close = _regex_literal_at(masked, k, line_start, line_end)
+            if close is not None:
+                if close >= end and close > start:
+                    return k, close
+                k = close
+                continue
+        k += 1
+    return None
+
+
 def _regex_expr_bounds(text: str, start: int, end: int, masked: str | None = None) -> tuple[int, int] | None:
     """(start, end) of the regex EXPRESSION holding text[start:end]: a `/.../flags` literal or a `RegExp(...)` call.
 
@@ -1483,6 +1534,10 @@ def _regex_expr_bounds(text: str, start: int, end: int, masked: str | None = Non
     line_start = text.rfind("\n", 0, start) + 1
     line_end = text.find("\n", end)
     line_end = len(text) if line_end < 0 else line_end
+    if masked is not None and len(masked) == len(text):
+        held = _regex_literal_holding(masked, start, end)
+        if held is not None:
+            return held
     # Literal form: the nearest unescaped "/" before the span that a regex may start after.
     i = start - 1
     while i >= line_start and not (text[i] == "/" and not _js_escaped(text, i)):
@@ -1540,6 +1595,13 @@ def _matching_close(masked: str, open_idx: int, limit: int = 2000) -> int | None
     """Index just past the ")" matching masked[open_idx] == "(", or None within ``limit`` characters."""
     k, depth = open_idx + 1, 1
     while k < len(masked) and depth and k - open_idx < limit:
+        if masked[k] == "/":
+            # A bracket inside a regex literal is text, not code.
+            line_end = masked.find("\n", k)
+            literal_end = _regex_literal_at(masked, k, masked.rfind("\n", 0, k) + 1, len(masked) if line_end < 0 else line_end)
+            if literal_end is not None:
+                k = literal_end
+                continue
         if masked[k] == "(":
             depth += 1
         elif masked[k] == ")":
@@ -1548,23 +1610,94 @@ def _matching_close(masked: str, open_idx: int, limit: int = 2000) -> int | None
     return k if not depth else None
 
 
+def _logic_operands(masked: str, start: int, end: int, operator: str) -> list[tuple[int, int]] | None:
+    """The operands of masked[start:end] split at every top-level ``operator`` (``||`` or ``&&``), trimmed.
+
+    None when another top-level operator could change what one operand decides: a ternary, a comma, an arrow, an
+    assignment, ``??`` or, for ``&&``, a ``||``. Regex literals are skipped, so their ``|`` and brackets do not count.
+    """
+    parts, depth, part, k = [], 0, start, start
+    while k < end:
+        c = masked[k]
+        two = masked[k : k + 2]
+        if c == "/":
+            line_end = masked.find("\n", k)
+            literal_end = _regex_literal_at(masked, k, masked.rfind("\n", 0, k) + 1, len(masked) if line_end < 0 else line_end)
+            if literal_end is not None:
+                k = literal_end
+                continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0:
+            if two == operator:
+                parts.append((part, k))
+                k += 2
+                part = k
+                continue
+            if two in {"??", "=>"} or (operator == "&&" and two == "||") or c == ",":
+                return None
+            if c == "?" and two != "?.":
+                return None
+            if c == "=" and masked[k - 1 : k] not in {"=", "!", "<", ">"} and masked[k + 1 : k + 2] != "=":
+                return None
+        k += 1
+    if depth:
+        return None
+    parts.append((part, end))
+    out = []
+    for a, b in parts:
+        while a < b and masked[a].isspace():
+            a += 1
+        while b > a and masked[b - 1].isspace():
+            b -= 1
+        out.append((a, b))
+    return out
+
+
+def _in_refusing_return(masked: str, call_start: int, call_end: int) -> bool:
+    """True when `!call` is a whole operand of `return a && b && ...`: the result is false for every input that
+    holds a control character, so the function refuses it (issue #322, literalEntryName of the report)."""
+    p = call_start - 1
+    while p >= 0 and masked[p] in " \t":
+        p -= 1
+    if p < 0 or masked[p] != "!" or (p > 0 and masked[p - 1] == "!"):
+        return False
+    line_start = max(masked.rfind(c, 0, p) for c in "\n;{}") + 1
+    head = re.match(r"\s*return\b", masked[line_start : p + 1])
+    if head is None:
+        return False
+    stop = min((i for i in (masked.find(c, call_end) for c in ";\n}") if i >= 0), default=len(masked))
+    following = masked[stop:].lstrip() if stop < len(masked) and masked[stop] == "\n" else ""
+    if following[:1] in {"&", "|", "?", "=", "!", "<", ">", "+", "-", "*", "/", ".", ","}:
+        return False  # the expression goes on in the next line
+    operands = _logic_operands(masked, line_start + head.end(), stop, "&&")
+    return operands is not None and (p, call_end) in operands
+
+
 def _in_rejecting_if(masked: str, call_start: int, call_end: int) -> bool:
-    """True when masked[call_start:call_end] is the WHOLE condition of an `if (...)` whose body rejects.
+    """True when masked[call_start:call_end] is the WHOLE condition of an `if (...)` whose body rejects, or one
+    whole operand of an `||` chain that is the condition: any other operand can only reject more.
 
     Red-team #322 (section 4): the condition must be exactly the positive call. A negation (`!/re/.test(s)`), a
-    comparison (`=== false`), `&&`/`||` or any other operand around the call makes this False, so a check that
+    comparison (`=== false`), `&&` or any other operator around the call makes this False, so a check that
     rejects CLEAN input (or proves nothing) never earns INFO. Runs on the MASKED text, so parentheses, braces and
     keywords inside strings and comments are invisible.
     """
-    p = call_start - 1
-    while p >= 0 and masked[p] in " \t\r\n":
-        p -= 1
-    if p < 0 or masked[p] != "(" or not re.search(r"\bif\s*$", masked[max(0, p - 10) : p]):
+    p = q = -1
+    for head in re.finditer(r"\bif\s*\(", masked[max(0, call_start - 400) : call_start]):
+        p = max(0, call_start - 400) + head.end() - 1  # the nearest `if (` before the call
+    if p < 0:
         return False
-    q = call_end
-    while q < len(masked) and masked[q] in " \t\r\n":
-        q += 1
-    if q >= len(masked) or masked[q] != ")" or _matching_close(masked, p) != q + 1:
+    close = _matching_close(masked, p)
+    if close is None or close <= call_end:
+        return False
+    q = close - 1
+    operands = _logic_operands(masked, p + 1, q, "||")
+    if operands is None or (call_start, call_end) not in operands:
         return False
     rest = masked[q + 1 : q + 2001].lstrip()
     if rest.startswith("{"):
@@ -1643,7 +1776,7 @@ def _deliberate_use_at(text: str, masked: str, s: int, e: int) -> bool:
     call = re.match(r"\s*\.\s*(?:test|exec)\s*\(", after)
     if call:
         close = _matching_close(masked, e + call.end() - 1)
-        return close is not None and _in_rejecting_if(masked, s, close)
+        return close is not None and (_in_rejecting_if(masked, s, close) or _in_refusing_return(masked, s, close))
     recv = re.search(rf"({_JS_IDENT}(?:\s*\.\s*{_JS_IDENT})*)\s*\.\s*(?:match|search)\s*\(\s*$", before)
     if recv:
         tail = re.match(r"\s*\)", after)
