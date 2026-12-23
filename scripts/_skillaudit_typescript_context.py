@@ -2233,7 +2233,7 @@ def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
     regex literal consumed directly by a match call (proof list above)."""
     lines = _source_facts(source).lines
     line = lines[line_idx]
-    if _line_has_exec_sink(line) or _REGEX_TEXT_ESCAPE_RE.search(line):
+    if _REGEX_TEXT_ESCAPE_RE.search(line):
         return False
     patterns = _catalog_rule_patterns("CMD_INJECTION")
     # After an arrow a slash can only open a regex, so a regex tested there is consumed like any other
@@ -2244,6 +2244,15 @@ def _cmd_injection_only_in_tested_regex(source: str, line_idx: int) -> bool:
     if patterns is None or spans is None or toks is None:
         return False
     line_start = facts.offsets[line_idx]
+    # ``.exec(`` right on a regex literal is the regex method, not a launch. Every other call on the line
+    # still counts, so only those calls are renamed before the launch check.
+    calls = line
+    for opener, _body_end, end in reversed(spans):
+        idx = facts.tok_index(line_start + opener)
+        if idx is not None and toks[idx] == ("other", line_start + opener, line_start + end):
+            calls = calls[:end] + re.sub(r"^\s*\.\s*exec\s*\(", ".test(", calls[end:])
+    if _line_has_exec_sink(calls):
+        return False
     consumed: list[tuple[int, int]] = []
     for opener, body_end, end in spans:
         body = line[opener + 1 : body_end]
