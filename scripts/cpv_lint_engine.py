@@ -709,6 +709,59 @@ def _report_sandbox_row(report: ValidationReport, row: lint_sandbox.SandboxRow) 
     getattr(report, level)(row.message, row.path)
 
 
+def _open_mirror(
+    tool: str, plugin_root: Path, files: list[Path], report: ValidationReport
+) -> tuple[lint_sandbox.Mirror | None, bool]:
+    """``(mirror of files, False when one of its rows blocks)``; the rows are reported. The caller cleans it up.
+
+    ``(None, False)`` when the sandbox refuses: the refusal is a blocking MAJOR row, never a clean 0.
+    """
+    try:
+        mirror = lint_sandbox.build_mirror(plugin_root, [str(f) for f in files], tool)
+    except lint_sandbox.SandboxError as exc:
+        report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(files)} file(s) not linted (TRDD-Y633WUHQ)")
+        return None, False
+    ok = True
+    for row in mirror.rows:
+        _report_sandbox_row(report, row)
+        ok = ok and row.severity not in ("MAJOR", lint_sandbox.SKIP_SEVERITY)
+    return mirror, ok
+
+
+def _run_on_mirror(
+    tool: str,
+    mirror: lint_sandbox.Mirror,
+    paths: list[str],
+    plugin_root: Path,
+    report: ValidationReport,
+    *,
+    timeout: float,
+    extra_args: tuple[str, ...] = (),
+    own_repo: bool = False,
+) -> tuple[lint_sandbox.ToolResult | None, bool]:
+    """Lint ``paths`` of ``mirror`` through ``run_tool``: ``(result, ok)`` as in ``_run_sandboxed``."""
+    try:
+        # WHY _effective_timeout: PLUGIN_REPO_LINT_TIMEOUT (issue #148) may only EXTEND a deadline, and the
+        # sandbox is now the spawn point, so the override must be resolved here or it stops applying.
+        result = lint_sandbox.run_tool(
+            tool,
+            mirror,
+            paths,
+            target_root=plugin_root,
+            timeout=_effective_timeout(timeout),
+            own_repo=own_repo,
+            extra_args=extra_args,
+        )
+    except lint_sandbox.SandboxError as exc:
+        report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(paths)} file(s) not linted (TRDD-Y633WUHQ)")
+        return None, False
+    # WHY getattr: a test stand-in at the run_tool seam may not carry rows; a real ToolResult always does.
+    rows = list(getattr(result, "rows", ()))
+    for row in rows:
+        _report_sandbox_row(report, row)
+    return result, not any(row.severity in ("MAJOR", lint_sandbox.SKIP_SEVERITY) for row in rows)
+
+
 def _run_sandboxed(
     tool: str,
     plugin_root: Path,
@@ -729,38 +782,14 @@ def _run_sandboxed(
     """
     if not files:
         return None, True
-    try:
-        mirror = lint_sandbox.build_mirror(plugin_root, [str(f) for f in files], tool)
-    except lint_sandbox.SandboxError as exc:
-        report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(files)} file(s) not linted (TRDD-Y633WUHQ)")
+    mirror, mirrored = _open_mirror(tool, plugin_root, files, report)
+    if mirror is None:
         return None, False
     try:
-        mirror_blocked = False
-        for row in mirror.rows:
-            _report_sandbox_row(report, row)
-            mirror_blocked = mirror_blocked or row.severity in ("MAJOR", lint_sandbox.SKIP_SEVERITY)
-        try:
-            # WHY _effective_timeout: PLUGIN_REPO_LINT_TIMEOUT (issue #148) may only EXTEND a deadline, and the
-            # sandbox is now the spawn point, so the override must be resolved here or it stops applying.
-            result = lint_sandbox.run_tool(
-                tool,
-                mirror,
-                mirror.paths(),
-                target_root=plugin_root,
-                timeout=_effective_timeout(timeout),
-                own_repo=own_repo,
-                extra_args=extra_args,
-            )
-        except lint_sandbox.SandboxError as exc:
-            report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(mirror.paths())} file(s) not linted (TRDD-Y633WUHQ)")
-            return None, False
-        # WHY getattr: a test stand-in at the run_tool seam may not carry rows; a real ToolResult always does.
-        rows = list(getattr(result, "rows", ()))
-        for row in rows:
-            _report_sandbox_row(report, row)
-        if mirror_blocked or any(row.severity in ("MAJOR", lint_sandbox.SKIP_SEVERITY) for row in rows):
-            return result, False
-        return result, True
+        result, ok = _run_on_mirror(
+            tool, mirror, mirror.paths(), plugin_root, report, timeout=timeout, extra_args=extra_args, own_repo=own_repo
+        )
+        return result, ok and mirrored
     finally:
         mirror.cleanup()
 
@@ -1906,42 +1935,51 @@ def lint_shell(
         )
         return not strict_missing_tools
 
-    ok = True
-    for f in files:
-        rel = _relpath(repo_root, str(f))
-        result, ran = _run_sandboxed(
-            "shellcheck",
-            repo_root,
-            [f],
-            report,
-            timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
-            extra_args=("-f", "json", "-x"),
-            own_repo=own_repo,
-        )
-        if not ran:
-            ok = False
-        if result is None:
-            continue
-        if result.returncode == 0:
-            report.passed(f"shellcheck: {rel} OK")
-            continue
-        if result.returncode is None:
-            continue
-        try:
-            issues = json.loads(result.stdout) if result.stdout else []
-        except json.JSONDecodeError:
-            issues = []
-        for issue in issues:
-            level = issue.get("level", "warning")
-            msg = issue.get("message", "Unknown issue")
-            line = issue.get("line", 0) or None
-            code = issue.get("code", "")
-            label = f"shellcheck SC{code}"
-            if level == "error":
-                report.major(f"{label}: {msg}", rel, line)
+    # WHY one mirror for all of them (TRDD-I8PQ8TJ6): -x follows a sourced file, and in a mirror of one script the
+    # sourced script of the plugin "does not exist". Each script is still linted alone, with its own deadline.
+    mirror, ok = _open_mirror("shellcheck", repo_root, files, report)
+    if mirror is None:
+        return False
+    try:
+        for path, mirrored in mirror.files.items():
+            rel = _relpath(repo_root, str(repo_root / mirrored))
+            result, ran = _run_on_mirror(
+                "shellcheck",
+                mirror,
+                [path],
+                repo_root,
+                report,
+                timeout=_LINTER_PER_FILE_TIMEOUT_DEFAULT,
+                extra_args=("-f", "json", "-x"),
+                own_repo=own_repo,
+            )
+            ok = ok and ran
+            if result is None or result.returncode is None:
+                continue
+            if result.returncode == 0:
+                report.passed(f"shellcheck: {rel} OK")
+                continue
+            try:
+                issues = json.loads(result.stdout) if result.stdout else []
+            except json.JSONDecodeError:
+                issues = []
+            if not issues:
+                # A failed run without a readable finding is not a clean file.
+                report.major(_silent_failure("shellcheck", result), rel)
                 ok = False
-            else:
-                report.minor(f"{label}: {msg}", rel, line)
+            for issue in issues:
+                level = issue.get("level", "warning")
+                msg = issue.get("message", "Unknown issue")
+                line = issue.get("line", 0) or None
+                code = issue.get("code", "")
+                label = f"shellcheck SC{code}"
+                if level == "error":
+                    report.major(f"{label}: {msg}", rel, line)
+                    ok = False
+                else:
+                    report.minor(f"{label}: {msg}", rel, line)
+    finally:
+        mirror.cleanup()
     return ok
 
 
