@@ -7202,6 +7202,10 @@ def _declaration_stamp(root_str: str) -> tuple[tuple[str, int, int], ...]:
 _INSTRUCTION_DIRS: frozenset[str] = frozenset({"skills", "agents", "commands", "rules", "output-styles"})
 _LOADED_CONFIG_NAMES: frozenset[str] = frozenset({"plugin.json", "hooks.json", ".mcp.json", ".lsp.json", "settings.json", "package.json"})
 _USED_WALK_SKIP: frozenset[str] = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})
+# A task runner reads these when it is only told the folder: npm --prefix tests run go.
+_TASK_FILE_NAMES: frozenset[str] = frozenset({"package.json", "makefile", "gnumakefile", "justfile"})
+_TASK_RUNNER_RE = re.compile(r"\b(?:npm|npx|yarn|pnpm|bun|node|deno|turbo|nx|lerna|make|gmake|just)\b")
+_CONFIG_SUFFIXES: tuple[str, ...] = (".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf")
 _USED_MAX_BYTES = 16_000_000
 _HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({"py", "sh", "bash", "zsh", "rb", "pl", "ps1"})
 _JS_SUFFIXES: frozenset[str] = frozenset({"js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"})
@@ -7298,6 +7302,7 @@ class _TestFileIndex(NamedTuple):
     tests: Mapping[str, Path]
     by_name: Mapping[str, list[str]]
     by_folder: Mapping[str, list[str]]
+    task_files: Mapping[str, list[str]]  # package.json and the like, by the name of their folder
     other_names: set[str]  # the names of all other files
 
     def named_in(self, text: str, rel: str, instructions: bool) -> set[str]:
@@ -7306,7 +7311,12 @@ class _TestFileIndex(NamedTuple):
         text = text.lower()
         folder = rel.rpartition("/")[0].lower()
         found: set[str] = set()
-        for named in _named_paths(text):  # each distinct word once: a file repeats few names many times
+        paths = _named_paths(text)  # each distinct word once: a file repeats few names many times
+        if self.task_files and _TASK_RUNNER_RE.search(text):
+            # Anywhere in the text: "cd tests" and "npm run go" may stand on two lines.
+            for part in {part for path in paths for part in path} & self.task_files.keys():
+                found.update(self.task_files[part])
+        for named in paths:
             found.update(self._meant(named, rel, folder, text, instructions))
         return found
 
@@ -7320,7 +7330,7 @@ class _TestFileIndex(NamedTuple):
             return
         # TypeScript is imported under the name of the JavaScript it becomes: ./go.js is go.ts.
         emitted = _without_suffixes(last) if last.endswith((".js", ".mjs", ".cjs", ".jsx")) else last
-        for target in self.by_name.get(last) or self.by_name.get(emitted, ()):
+        for target in self.by_name.get(last) or self.by_name.get(emitted) or []:
             own = target.lower().split("/")
             if len(named) > 1:
                 meant = own[-2:-1] == [named[-2]]
@@ -7330,7 +7340,7 @@ class _TestFileIndex(NamedTuple):
                 meant = own[:-1] == folder.split("/")  # a neighbour, not a file of the same name elsewhere
             else:
                 # WHY: README.md alone is the one at the root, unless the line names the folder too.
-                meant = last not in self.other_names or _on_a_line_with(text, last, own[:-1])
+                meant = target not in self.tests or last not in self.other_names or _on_a_line_with(text, last, own[:-1])
             if meant:
                 yield target
         if instructions and _INSTRUCTION_DIRS.intersection(folder.split("/")):
@@ -7360,6 +7370,8 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
     except (OSError, ValueError, AttributeError, RecursionError):
         pass
     tests: dict[str, Path] = {}
+    configs: dict[str, Path] = {}
+    task_files: dict[str, list[str]] = {}  # by the name of their folder
     other_names: set[str] = set()
     sources: list[tuple[str, bool]] = []  # (path, is it instructions or configuration)
     # An ignored folder that git does not track is no part of the plugin; entering it can take minutes (issue 390).
@@ -7388,16 +7400,22 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
                 tests[rel] = root / rel
                 if loaded or (under and name.lower().endswith(".json")):
                     sources.append((rel, True))
+                elif name.lower() in _TASK_FILE_NAMES:
+                    task_files.setdefault(parts[-2].lower() if len(parts) > 1 else "", []).append(rel)
                 continue
             other_names.add(name.lower())
             if loaded or name in _LOADED_CONFIG_NAMES or (under and name.lower().endswith(".json")):
                 sources.append((rel, True))
+            elif name.lower().endswith(_CONFIG_SUFFIXES):
+                configs[rel] = root / rel  # read when something in use names it
             elif _is_code(name):  # wherever it is: a launcher in lib/ runs a test file as well as one in scripts/
                 sources.append((rel, False))
     # Markdown in an instruction folder is loaded on demand whatever it is called (references/test-strategy.md).
-    used = {rel for rel, instructions in sources if instructions and rel in tests}
+    used = {rel for rel, _ in sources if rel in tests}
     by_name: dict[str, list[str]] = {}
     by_folder: dict[str, list[str]] = {}
+    for rel in configs:
+        by_name.setdefault(rel.rsplit("/", 1)[-1].lower(), []).append(rel)
     for rel in tests:
         name = rel.rsplit("/", 1)[-1].lower()
         for spelled in {name, _without_suffixes(name)}:
@@ -7406,7 +7424,7 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
             by_folder.setdefault(folder, []).append(rel)
     # The first part of each name: enough to leave out a file or a line that can name nothing here.
     spellings = {part for key in (*by_name, *by_folder) for part in _NAME_PART_RE.findall(key)[:1]}
-    index = _TestFileIndex(tests, by_name, by_folder, other_names)
+    index = _TestFileIndex(tests, by_name, by_folder, task_files, other_names)
     while sources:
         rel, instructions = sources.pop()
         try:
@@ -7429,9 +7447,12 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
         for target in sorted(new):
             used.add(target)
             markdown = target.lower().endswith((".md", ".markdown"))
-            if markdown or _is_code(target.rsplit("/", 1)[-1]):
-                sources.append((target, markdown))
-    return frozenset((root / rel).resolve() for rel in used)
+            name = target.rsplit("/", 1)[-1].lower()
+            if markdown or name in _TASK_FILE_NAMES or name.endswith(_CONFIG_SUFFIXES):
+                sources.append((target, True))
+            elif _is_code(name):
+                sources.append((target, False))
+    return frozenset((root / rel).resolve() for rel in used if rel in tests)
 
 
 def used_test_files(plugin_root: Path) -> frozenset[Path]:
