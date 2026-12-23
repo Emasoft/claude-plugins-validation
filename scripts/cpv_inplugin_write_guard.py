@@ -108,6 +108,7 @@ import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NamedTuple
 
+from _skillaudit_typescript_context import js_cannot_start_a_process
 from cpv_surface_class import INSTRUCTION_LOADABLE_BASENAMES, is_documentation_only_path
 from cpv_validation_common import _git_run
 
@@ -490,6 +491,11 @@ _LONE_STRING_LINE_RE: Final[re.Pattern[str]] = re.compile(
     r"""^\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)\s*,?\s*(?://.*)?$"""
 )
 _JS_EXTENSIONS: Final[tuple[str, ...]] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
+
+
+def _only_data_for_tests(content: str) -> bool:
+    """True iff the JS/TS ``content`` can neither run its own strings nor hand them to another file."""
+    return re.search(r"^\s*export\b|\bexports\b", content, re.MULTILINE) is None and js_cannot_start_a_process(content)
 
 
 def _is_js_test_path(rel_path: str) -> bool:
@@ -2057,9 +2063,10 @@ def _regex_path_findings(
         if not stripped or stripped.startswith("#") or idx in js_comments:
             continue
         # Issue 338: in a JS/TS test file a line that is only one quoted string (an element of a table of
-        # example commands) is data handed to the code under test, not a command the file runs. A call that
-        # runs the text, such as exec("..."), is not a lone literal and is still judged.
-        if test_js and _LONE_STRING_LINE_RE.match(line):
+        # example commands) is data handed to the code under test, not a command the file runs. WHY only in a
+        # file that cannot start a process and exports nothing: a loop over the table, or a call written over
+        # several lines, runs the text of such a line (TRDD-V6BS5LXD).
+        if test_js and _LONE_STRING_LINE_RE.match(line) and _only_data_for_tests(content):
             continue
         # Copy carve-out FIRST — a verbatim copy is always ALLOWED, even when
         # its destination is in-plugin (that is the rule's whole point).

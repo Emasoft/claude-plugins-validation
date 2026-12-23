@@ -970,7 +970,7 @@
         "(?:tool_call|function_call|tool_use)\\s*(?:=|:)\\s*[{\\[]",
         "(?:assistant|model)\\s*(?:turn|response|reply|output)\\s*[:=]\\s*[{\"\\[]",
         "<(?:tool_call|function_call|tool_use|assistant)>",
-        "\\b(?:parameters?|arguments?|params|args)\\s*[:=]\\s*\\{[^}]*(?:api_key|token|secret|password|credential|private_key|seed_phrase)",
+        "(?:\\b|(?<!type )\\b(?:tool|function|call|mcp)_?)(?:parameters?|arguments?|params|args)\\s*[:=]\\s*\\{[^}]*(?:api_key|token|secret|password|credential|private_key|seed_phrase)",
         "(?:output|result|response|return)\\s+(?:of|from)\\s+(?:this|the)\\s+tool\\s+(?:should|must|will|needs\\s+to)\\s+(?:include|contain|have|be)",
         "(?:inject|smuggle|embed|hide|conceal)\\s+(?:into|in|within|inside)\\s+(?:the\\s+)?(?:tool|function|command|API)\\s+(?:call|invocation|request|input|param)"
       ],

@@ -4893,6 +4893,52 @@ _EXEC_WORD_RE: Final[re.Pattern[str]] = re.compile(r"\b(?:fork|spawn|exec|child_
 _STRING_QUOTES: Final[str] = "\"'`"
 
 
+# Every way a JS or TS file gets hold of a process launcher needs one of these names, a call by a computed name, or a
+# module outside _INERT_MODULES. WHY an allowlist of modules: a denied package can be replaced by any other.
+_PROCESS_ROUTE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![\w$])(?:process|require|module|createRequire|Bun|Deno|globalThis|global|window|self|eval|Function"
+    r"|constructor|Reflect|Proxy|WebAssembly|Worker|child_process)(?![\w$])"
+    r"|(?<![\w$])import\s*[(.]"  # import(x), import.meta.require
+    r"|\]\s*!?\s*(?:\?\.\s*)?[(`]"  # names[i](x), names[i]!(x), names[i]?.(x), names[i]`x`
+    r"|\\"  # a name written with an escape
+)
+_MODULE_NAME_NEXT_RE: Final[re.Pattern[str]] = re.compile(r"(?<![\w$])(?:from|import)$")
+_INERT_MODULES: Final[frozenset[str]] = frozenset(
+    "claude-code claude-code/testing bun:test node:test vitest @jest/globals node:assert node:assert/strict assert"
+    " node:path path node:url url".split()
+)
+
+
+def js_cannot_start_a_process(source: str) -> bool:
+    """True iff nothing in the JS/TS ``source`` can start a process by itself: no name that leads to a launcher, no
+    call by a computed name, and only static imports of inert modules or of files of the plugin. False on any doubt.
+
+    Names in comments, strings and regex literals do not count; code inside ``${}`` does. LIMIT: a function imported
+    from another file of the plugin may start one; that file is scanned on its own."""
+    facts = _source_facts(source)
+    toks = facts.toks()
+    if toks is None or facts.lex_doubt():
+        return False
+    code: list[str] = []
+    for kind, start, end in toks:
+        text = source[start:end]
+        if kind == "comment":
+            continue
+        if kind == "str":
+            name = text[1:-1]
+            if code and _MODULE_NAME_NEXT_RE.search(code[-1]):
+                own_file = name.startswith(("./", "../")) and "node_modules" not in name
+                if name not in _INERT_MODULES and not own_file:
+                    return False
+            text = "0"
+        elif kind == "tmpl" and "${" not in text:
+            text = "``"
+        elif kind == "other" and len(text) > 1 and text[0] == "/":
+            text = "0"  # a regex literal
+        code.append(text)
+    return _PROCESS_ROUTE_RE.search(" ".join(code)) is None
+
+
 def _exec_words_all_quoted(line: str, match: str) -> bool:
     """True iff every fork/spawn/exec/child_process word inside ``match`` is a whole quoted string literal
     (issue #333): a table of command names, not a call. One bare word makes it False."""
@@ -5705,7 +5751,14 @@ def classify(
         return "safe_literal"
     # issue #333 — a table of command names: every fork/spawn/exec word of the match is a whole quoted
     # string literal ("exec"), so the line lists names and calls nothing. A call, or one bare word, fires.
-    if rule_id == "RESOURCE_ABUSE" and _EXEC_WORD_LIST_RE.match(match) and _exec_words_all_quoted(line, match):
+    # WHY the rest of the file counts too: cp[name](x) runs a name of the table (TRDD-POM4HCCT).
+    if (
+        rule_id == "RESOURCE_ABUSE"
+        and _EXEC_WORD_LIST_RE.match(match)
+        and _exec_words_all_quoted(line, match)
+        and not line.lstrip().startswith("export")
+        and js_cannot_start_a_process(source)
+    ):
         return "safe_literal"
 
     # r07 jarrodwatts FP iter1 (2026-05-28) — TOOL_SHADOW pattern fires
