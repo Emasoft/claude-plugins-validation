@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal, NamedTuple
 
 from cpv_launch_hint import cpv_run_command
+from cpv_surface_class import INSTRUCTION_LOADABLE_BASENAMES
 
 # =============================================================================
 # Remote Execution Guard
@@ -7199,7 +7200,7 @@ def _declaration_stamp(root_str: str) -> tuple[tuple[str, int, int], ...]:
 
 # Folders whose Markdown Claude Code loads as instructions.
 _INSTRUCTION_DIRS: frozenset[str] = frozenset({"skills", "agents", "commands", "rules", "output-styles"})
-_LOADED_CONFIG_NAMES: frozenset[str] = frozenset({"plugin.json", "hooks.json", ".mcp.json", ".lsp.json", "settings.json"})
+_LOADED_CONFIG_NAMES: frozenset[str] = frozenset({"plugin.json", "hooks.json", ".mcp.json", ".lsp.json", "settings.json", "package.json"})
 _USED_WALK_SKIP: frozenset[str] = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})
 _USED_MAX_BYTES = 16_000_000
 _HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({"py", "sh", "bash", "zsh", "rb", "pl", "ps1"})
@@ -7215,8 +7216,6 @@ def _without_suffixes(name: str) -> str:
 
 def _named_paths(text: str) -> set[tuple[str, ...]]:
     """The parts of each path, file name and Python module that ``text`` names. A variable may stand for any folder."""
-    # What an --exclude or --ignore option names is left out, not used.
-    text = re.sub(r"--(?:exclude|ignore)(?:-[a-z]+)?[= ][ \t]*(?:'[^'\n]*'|\"[^\"\n]*\"|\S+)", " ", text)
     words = set(_PATH_WORD_RE.findall(re.sub(r"\$\{?\w+\}?", " ", text)))
     found = {
         tuple(p for p in w.replace("\\", "/").rstrip(".,").split("/") if p not in ("", ".", "..")) for w in words
@@ -7354,35 +7353,44 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
     declared: list[str] = []
     try:
         manifest = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
-        for key in ("skills", "agents", "commands", "outputStyles", "hooks"):
+        for key in ("skills", "agents", "commands", "outputStyles", "hooks", "mcpServers", "lspServers"):
             value = manifest.get(key)
-            declared += [v.strip("./") for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+            paths = [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+            declared += [os.path.normpath(v).replace("\\", "/").lower() for v in paths]
     except (OSError, ValueError, AttributeError, RecursionError):
         pass
     tests: dict[str, Path] = {}
     other_names: set[str] = set()
     sources: list[tuple[str, bool]] = []  # (path, is it instructions or configuration)
     # An ignored folder that git does not track is no part of the plugin; entering it can take minutes (issue 390).
-    unshipped = (gitignored_unshipped_paths(root) if git_proves_tree(root) is not None else None) or set()
+    proven = git_proves_tree(root)
+    unshipped = (gitignored_unshipped_paths(root) if proven is not None else None) or set()
+    tracked_dirs = proven[1] if proven is not None else frozenset()
     for base, dirs, names in os.walk(root):
         at = Path(base).relative_to(root).as_posix()
         prefix = "" if at == "." else at + "/"
-        dirs[:] = [d for d in dirs if d not in _USED_WALK_SKIP and prefix + d not in unshipped]
+        # A folder that git tracks ships whatever it is called (TRDD-AQDK6633).
+        dirs[:] = [
+            d for d in dirs if (d not in _USED_WALK_SKIP or prefix + d in tracked_dirs) and prefix + d not in unshipped
+        ]
         for name in names:
             rel = prefix + name
             if rel in unshipped:
                 continue
             parts = rel.split("/")
-            under = any(rel == d or rel.startswith(d + "/") for d in declared if d)
+            low = rel.lower()  # macOS and Windows open a declared path in any case
+            under = any(d == "." or low == d or low.startswith(d + "/") for d in declared)
             markdown = name.lower().endswith((".md", ".markdown"))
-            loaded = markdown and (under or not _INSTRUCTION_DIRS.isdisjoint(parts[:-1]))
+            loaded = markdown and (
+                under or name.lower() in INSTRUCTION_LOADABLE_BASENAMES or not _INSTRUCTION_DIRS.isdisjoint(parts[:-1])
+            )
             if _has_test_path(rel):
                 tests[rel] = root / rel
-                if loaded:
+                if loaded or (under and name.lower().endswith(".json")):
                     sources.append((rel, True))
                 continue
             other_names.add(name.lower())
-            if loaded or name in _LOADED_CONFIG_NAMES:
+            if loaded or name in _LOADED_CONFIG_NAMES or (under and name.lower().endswith(".json")):
                 sources.append((rel, True))
             elif _is_code(name):  # wherever it is: a launcher in lib/ runs a test file as well as one in scripts/
                 sources.append((rel, False))

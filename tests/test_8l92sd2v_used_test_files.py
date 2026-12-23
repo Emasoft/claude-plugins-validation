@@ -44,6 +44,22 @@ def _used(root: Path) -> set[str]:
         ("tests/go.py", {"skills/s/SKILL.md": SKILL + "In the tests folder, run go.py.\n", "scripts/go.py": "x = 1\n"}),
         ("tests/go.py", {"skills/s/SKILL.md": SKILL + "Run tests/first.sh\n", "tests/first.sh": "python3 go.py\n"}),
         ("tests/go.py", {"commands/c.md": "Run tests/go.py now\n"}),
+        (
+            "tests/go.py",
+            {
+                ".claude-plugin/plugin.json": "{\"name\": \"p\", \"version\": \"0.1.0\", \"hooks\": \"./tests/events.json\"}",
+                "tests/events.json": "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 tests/go.py\"}]}]}}",
+            },
+        ),
+        ("tests/go.py", {"SKILL.md": SKILL + "Run tests/go.py now\n"}),
+        ("tests/go.py", {"CLAUDE.md": "Run tests/go.py now\n"}),
+        (
+            "tests/go.py",
+            {
+                ".claude-plugin/plugin.json": "{\"name\": \"p\", \"version\": \"0.1.0\", \"commands\": \"./\"}",
+                "do.md": "Run tests/go.py now\n",
+            },
+        ),
         ("tests/go.py", {"agents/a.md": "Run tests/go.py now\n"}),
         ("tests/go.py", {".mcp.json": "{\"mcpServers\": {\"m\": {\"command\": \"python3\", \"args\": [\"tests/go.py\"]}}}"}),
         ("tests/go.py", {"hooks/hooks.json": "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 ${CLAUDE_PLUGIN_ROOT}/tests/go.py\"}]}]}}"}),
@@ -70,14 +86,42 @@ def _used(root: Path) -> set[str]:
         ("tests/go.py", {"scripts/run.py": "from tests import (\n    go,\n)\n"}),
         ("tests/go.py", {"scripts/run.py": "from ..tests import go\n"}),
         ("tests/go.py", {"scripts/big.py": "x = 1\n" * 400_000 + "run(\"tests/go.py\")\n"}),
+        (
+            "tests/go.py",
+            {
+                ".claude-plugin/plugin.json": "{\"name\": \"p\", \"version\": \"0.1.0\", \"hooks\": \"./config/events.json\"}",
+                "config/events.json": "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 tests/go.py\"}]}]}}",
+            },
+        ),
+        ("tests/go.js", {"skills/s/SKILL.md": SKILL + "Run npm run go\n", "package.json": "{\"scripts\": {\"go\": \"node tests/go.js\"}}"}),
+        ("tests/go.js", {"hooks/run.sh": "node lib/zip.js --ignore tests/go.js\n"}),
+        (
+            "tests/go.py",
+            {
+                ".claude-plugin/plugin.json": "{\"name\": \"p\", \"version\": \"0.1.0\", \"hooks\": \"./.config/x/../Events.json\"}",
+                ".config/events.json": "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 tests/go.py\"}]}]}}",
+            },
+        ),
+        *(
+            (
+                "tests/go.py",
+                {
+                    ".claude-plugin/plugin.json": json.dumps({"name": "p", "version": "0.1.0", key: "./x/servers.json"}),
+                    "x/servers.json": json.dumps({"m": {"command": "python3", "args": ["tests/go.py"]}}),
+                },
+            )
+            for key in ("mcpServers", "lspServers")
+        ),
         ("mine/tests/go.md", {".claude-plugin/plugin.json": "{\"name\": \"p\", \"version\": \"0.1.0\", \"commands\": [\"./mine\"]}"}),
     ],
     ids=[
-        "skill", "bare-name", "plugin-root", "markdown-in-a-skill", "test-in-the-name", "folder-on-the-line", "neighbour", "command", "agent", "mcp", "hook",
+        "skill", "bare-name", "plugin-root", "markdown-in-a-skill", "test-in-the-name", "folder-on-the-line", "neighbour", "command",
+        "declared-in-a-test-folder", "root-skill", "claude-md", "declared-root", "agent", "mcp", "hook",
         "script", "variable-folder", "joined-path", "through-another-test", "module", "import-from-a-folder",
         "import-of-a-module", "import-without-suffix", "import-by-emitted-name", "glob", "glob-in-a-hook", "folder-of-the-skill",
         "shell-backticks-in-python", "code-after-a-docstring", "other-case", "shell-case", "after-a-comment",
-        "after-a-block", "comment-sign-in-a-string", "launcher-elsewhere", "import-over-lines", "relative-import", "big-source", "declared-folder",
+        "after-a-block", "comment-sign-in-a-string", "launcher-elsewhere", "import-over-lines", "relative-import", "big-source", "declared-hook-file", "npm-script",
+        "own-ignore-option", "declared-in-a-hidden-folder", "declared-mcp-file", "declared-lsp-file", "declared-folder",
     ],
 )
 def test_a_test_file_that_the_plugin_uses_is_known(tmp_path: Path, target: str, files: dict[str, str]) -> None:
@@ -99,11 +143,10 @@ def test_a_test_file_that_the_plugin_uses_is_known(tmp_path: Path, target: str, 
         {"skills/s/SKILL.md": SKILL + "Run go.py\n", "scripts/go.py": "x = 1\n"},
         {"scripts/publish.py": "subprocess.run([\"pytest\", \"tests/\"])\n"},
         {"commands/c.md": "The suite in tests/ must go green.\n"},
-        {"skills/s/SKILL.md": SKILL + "Run map --root . --exclude 'tests/*' --ignore=tests/go.py\n"},
     ],
     ids=[
         "not-named", "comment", "docstring", "ts-comment", "readme", "workflow", "unused-test", "other-folder", "same-name-elsewhere", "suite-run",
-        "folder-in-prose", "excluded",
+        "folder-in-prose",
     ],
 )
 def test_a_test_file_that_nothing_uses_keeps_its_exemption(tmp_path: Path, files: dict[str, str]) -> None:
@@ -134,4 +177,11 @@ def test_an_ignored_folder_is_not_entered(tmp_path: Path) -> None:
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "x"]):
         subprocess.run([*git, *args], check=True)
     _plugin(root, {"big/tests/no.py": PY})
+    assert _used(root) == {"tests/go.py"}
+
+def test_a_committed_folder_is_read_whatever_it_is_called(tmp_path: Path) -> None:
+    root = _plugin(tmp_path, {"skills/s/SKILL.md": SKILL + "Run venv/run.sh\n", "venv/run.sh": "python3 tests/go.py\n", "tests/go.py": PY})
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null"]
+    for args in (["init", "-q"], ["add", "-A", "-f"], ["commit", "-qm", "x"]):
+        subprocess.run([*git, *args], check=True)
     assert _used(root) == {"tests/go.py"}
