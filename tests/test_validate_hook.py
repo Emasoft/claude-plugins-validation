@@ -3277,13 +3277,10 @@ def test_linter_internal_bug_propagates(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_linter_timeout_retried_once_then_reports_warning_not_minor(tmp_path: Path, monkeypatch) -> None:
-    """Issue #221: a linter that times out TWICE reports exactly one WARNING (never a blocking MINOR).
+    """A linter that times out twice leaves the file unchecked, and that blocks --strict (TRDD-OBRZIX4F).
 
-    A per-file linter timeout measures host load at that moment, not a defect
-    in the plugin being validated. Retrying once absorbs a transient blip; a
-    second timeout is reported as WARNING (non-blocking, even under --strict)
-    with text that says the result is UNKNOWN — never MINOR, which reads as a
-    finding and blocks --strict.
+    Issue #221 made it a WARNING, because a timeout measures the load of the host. The second try with a longer
+    deadline answers that; a file that no linter has read must not pass.
     """
 
     import validate_hook as vh
@@ -3310,11 +3307,9 @@ def test_linter_timeout_retried_once_then_reports_warning_not_minor(tmp_path: Pa
     r = ValidationReport()
     vh.lint_bash_script(script, r)
 
-    warnings = [res for res in r.results if res.level == "WARNING" and "shellcheck" in res.message]
-    minors = [res for res in r.results if res.level == "MINOR" and "timeout" in res.message.lower()]
-    assert len(warnings) == 1, f"expected exactly one WARNING, got {r.results}"
-    assert "twice" in warnings[0].message and "UNKNOWN" in warnings[0].message
-    assert minors == [], "a double timeout must never report a blocking MINOR"
+    blocking = [res for res in r.results if res.level == "MINOR"]
+    assert len(blocking) == 1, f"expected exactly one MINOR, got {r.results}"
+    assert "NOT CHECKED" in blocking[0].message and "UNKNOWN" in blocking[0].message and "x.py" in blocking[0].message
     # ruff is invoked twice: the original attempt + the one retry.
     assert len(calls) == 2
 
@@ -3382,22 +3377,22 @@ def test_lint_timeout_scale_defaults_to_one(monkeypatch) -> None:
     assert vh._lint_timeout_scale() == 1.0
 
 
-def test_lint_timeout_scale_applies_to_subprocess_budget(tmp_path: Path, monkeypatch) -> None:
-    """Issue #221: CPV_LINT_TIMEOUT_SCALE multiplies the timeout passed to subprocess.run."""
+def test_lint_timeout_scale_applies_to_both_tries(tmp_path: Path, monkeypatch) -> None:
+    """CPV_LINT_TIMEOUT_SCALE multiplies the deadline of the first try and of the longer second one."""
+    import cpv_lint_sandbox
     import validate_hook as vh
 
-    seen_timeouts: list[float] = []
+    script = tmp_path / "x.sh"
+    script.write_text("#!/bin/bash\necho hi\n")
+    seen: list[float] = []
 
-    def _capture_timeout(_argv, **kwargs):
-        seen_timeouts.append(kwargs["timeout"])
-        return vh.subprocess.CompletedProcess(args=_argv, returncode=0, stdout="", stderr="")
+    def _slow(*_a, **kwargs):
+        seen.append(kwargs["timeout"])
+        row = cpv_lint_sandbox.SandboxRow("MINOR", "timed-out", "timed out", None, "shellcheck")
+        return cpv_lint_sandbox.ToolResult("shellcheck", None, rows=[row])
 
-    monkeypatch.setattr(vh.subprocess, "run", _capture_timeout)
+    monkeypatch.setattr(vh, "resolve_tool_command", lambda name: [name])
+    monkeypatch.setattr(cpv_lint_sandbox, "run_tool", _slow)
     monkeypatch.setenv("CPV_LINT_TIMEOUT_SCALE", "2.5")
-
-    r = ValidationReport()
-    result = vh._run_lint_with_timeout_retry(
-        ["ruff"], timeout=30, script_path=tmp_path / "x.py", report=r, tool_name="ruff"
-    )
-    assert result is not None
-    assert seen_timeouts == [75.0]
+    vh.lint_bash_script(script, ValidationReport())
+    assert seen == [75.0, 225.0]

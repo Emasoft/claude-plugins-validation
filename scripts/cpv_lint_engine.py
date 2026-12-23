@@ -34,6 +34,7 @@ unavailable tools without touching the host environment.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -435,8 +436,8 @@ _REPO_LINT_TIMEOUT_ENV = "PLUGIN_REPO_LINT_TIMEOUT"
 # plausible outer timeout around a whole validate run (harnesses wrap
 # validate_plugin in 120s; publish gates are larger) — if the two are equal,
 # the outer clock, started first, always expires before this inner deadline
-# and every linter's own TimeoutExpired handler (the graceful
-# "timed out — skipping" WARNING) is unreachable dead code (TRDD-1VU6Y5MS).
+# and every linter's own timeout handling (the second try and its NOT CHECKED
+# finding) is unreachable dead code (TRDD-1VU6Y5MS).
 _LINTER_TIMEOUT_DEFAULT = 110.0
 # Per-FILE linters (shellcheck/hadolint/xmllint/PSScriptAnalyzer) get a smaller
 # ceiling: one file's hang should not eat the whole per-linter budget. Same
@@ -695,19 +696,10 @@ def _target_is_own_repo(plugin_root: Path) -> bool:
 def _report_sandbox_row(report: ValidationReport, row: lint_sandbox.SandboxRow) -> None:
     """Record one sandbox row as a visible finding of the lint phase (never silence).
 
-    WHY a timeout is a WARNING and not the sandbox's SKIP_SEVERITY (TRDD-Y633WUHQ, card B3): a per-linter
-    timeout measures host load at that moment, not a defect in the plugin, so it never blocks --strict; the
-    sandbox keeps its blocking default for a shipped INPUT that cannot be linted (a symlink, a non-regular
-    file), which is a different fact.
+    WHY no default: an unmapped severity is a CPV bug, and silently downgrading it to a warning would hide the row
+    (TRDD-Y633WUHQ F5). A timeout blocks like any other unchecked input, after a second try (``_run_on_mirror``).
     """
-    if row.code == "timed-out":
-        report.warning(row.message)
-        return
-    # WHY no default: an unmapped severity is a CPV bug, and silently downgrading it to a warning would hide
-    # the row (TRDD-Y633WUHQ F5). A timeout is the one row that is a WARNING by design.
-    level = "warning" if row.code == "timed-out" else _SANDBOX_LEVELS[row.severity]
-    getattr(report, level)(row.message, row.path)
-
+    getattr(report, _SANDBOX_LEVELS[row.severity])(row.message, row.path)
 
 def _open_mirror(
     tool: str, plugin_root: Path, files: list[Path], report: ValidationReport
@@ -740,24 +732,38 @@ def _run_on_mirror(
     own_repo: bool = False,
 ) -> tuple[lint_sandbox.ToolResult | None, bool]:
     """Lint ``paths`` of ``mirror`` through ``run_tool``: ``(result, ok)`` as in ``_run_sandboxed``."""
-    try:
-        # WHY _effective_timeout: PLUGIN_REPO_LINT_TIMEOUT (issue #148) may only EXTEND a deadline, and the
-        # sandbox is now the spawn point, so the override must be resolved here or it stops applying.
-        result = lint_sandbox.run_tool(
-            tool,
-            mirror,
-            paths,
-            target_root=plugin_root,
-            timeout=_effective_timeout(timeout),
-            own_repo=own_repo,
-            extra_args=extra_args,
-        )
-    except lint_sandbox.SandboxError as exc:
-        report.major(f"{tool}: the lint sandbox refused to run ({exc}); {len(paths)} file(s) not linted (TRDD-Y633WUHQ)")
-        return None, False
-    # WHY getattr: a test stand-in at the run_tool seam may not carry rows; a real ToolResult always does.
-    rows = list(getattr(result, "rows", ()))
+    # WHY _effective_timeout: PLUGIN_REPO_LINT_TIMEOUT (issue #148) may only EXTEND a deadline, and the sandbox is now
+    # the spawn point, so the override must be resolved here or it stops applying.
+    deadline = _effective_timeout(timeout)
+    for tried in (deadline, deadline * lint_sandbox.SECOND_TRY_FACTOR):
+        try:
+            result = lint_sandbox.run_tool(
+                tool,
+                mirror,
+                paths,
+                target_root=plugin_root,
+                timeout=tried,
+                own_repo=own_repo,
+                extra_args=extra_args,
+            )
+        except lint_sandbox.SandboxError as exc:
+            report.major(
+                f"{tool}: the lint sandbox refused to run ({exc}); {len(paths)} file(s) not linted (TRDD-Y633WUHQ)"
+            )
+            return None, False
+        # WHY getattr: a test stand-in at the run_tool seam may not carry rows; a real ToolResult always does.
+        rows = list(getattr(result, "rows", ()))
+        if not any(row.code == "timed-out" for row in rows):
+            break
+    only = mirror.files.get(paths[0]) if len(paths) == 1 else None
     for row in rows:
+        if row.code == "timed-out":
+            row = dataclasses.replace(
+                row,
+                message=f"NOT CHECKED: {row.message}, also on a second try. This is no defect that was found: run again "
+                f"on a quieter machine, or raise {_REPO_LINT_TIMEOUT_ENV}",
+                path=row.path or only,
+            )
         _report_sandbox_row(report, row)
     return result, not any(row.severity in ("MAJOR", lint_sandbox.SKIP_SEVERITY) for row in rows)
 
@@ -2139,15 +2145,20 @@ def lint_rust(
     if not _resolve("cargo"):
         report.info("cargo is not available; skipping cargo clippy")
         return ok
+    clippy = _resolve("cargo") + ["clippy"]  # type: ignore[operator]
     try:
-        clippy_result = _run_linter(
-            _resolve("cargo") + ["clippy"],  # type: ignore[operator]
-            cwd=repo_root,
-            timeout=_LINTER_TIMEOUT_DEFAULT,
-        )
-    except subprocess.TimeoutExpired as _te:
-        report.warning(f"cargo clippy timed out after {_te.timeout}s")
-        return ok
+        clippy_result = _run_linter(clippy, cwd=repo_root, timeout=_LINTER_TIMEOUT_DEFAULT)
+    except subprocess.TimeoutExpired:
+        # The second try goes on from what the first one compiled.
+        second = _effective_timeout(_LINTER_TIMEOUT_DEFAULT) * lint_sandbox.SECOND_TRY_FACTOR
+        try:
+            clippy_result = _run_linter(clippy, cwd=repo_root, timeout=second)
+        except subprocess.TimeoutExpired as _te:
+            report.minor(
+                f"NOT CHECKED: cargo clippy timed out after {_te.timeout}s, also on a second try; the crate was "
+                "not linted (TRDD-Y633WUHQ)"
+            )
+            return False
 
     if clippy_result.returncode != 0:
         rows_before = len(report.results)
@@ -3007,11 +3018,11 @@ _LANG_LINTER_ARGS: dict[str, list[str]] = {
 # their content or the tool's version changed — hiding real lint errors.
 #
 # Two transient classes, both emitted ONLY by this module:
-#   1. "<tool> timed out …" — every linter's `subprocess.TimeoutExpired`
-#      handler emits a WARNING and returns True/ok. A timeout is a property of
-#      machine load at run time, not of the source bytes; re-running on an idle
-#      box typically succeeds. Caching it pins a passing verdict on files that
-#      were never actually linted.
+#   1. "NOT CHECKED: <tool> timed out …" — a timeout, also on the second try, is
+#      a property of machine load at run time or of a file that is too slow to
+#      lint, never a verdict on the source; re-running on an idle box typically
+#      succeeds. The marker "not linted" below catches it at any level. Caching
+#      it would pin that result on files that were never actually linted.
 #   2. "… possible binary or environment issue" — markdownlint exited non-zero
 #      but produced no parseable output (broken binary / bad env), which is
 #      likewise unrelated to the file content being scanned.

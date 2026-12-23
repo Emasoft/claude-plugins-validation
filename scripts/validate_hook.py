@@ -2771,41 +2771,6 @@ def _lint_timeout_scale() -> float:
     return max(1.0, scale)
 
 
-def _run_lint_with_timeout_retry(
-    argv: list[str],
-    *,
-    timeout: float,
-    script_path: Path,
-    report: ValidationReport,
-    tool_name: str,
-) -> subprocess.CompletedProcess[str] | None:
-    """Run a linter subprocess, retrying once on timeout (issue #221).
-
-    A timeout measures host load, not a plugin defect -- reporting it as a
-    blocking MINOR (which reads as "found an issue") can abort a --strict
-    release over nothing the plugin author can fix. Retry once (a transient
-    load spike often clears on the second attempt); if it still times out the
-    result is genuinely UNKNOWN, so this reports a non-blocking WARNING that
-    says so explicitly rather than a MINOR that reads as a finding, and
-    returns None so the caller skips processing output that never arrived.
-    OSError/SubprocessError are NOT retried here -- they are not a timeout and
-    the caller's own except-clause reports them as before.
-    """
-    scaled = timeout * _lint_timeout_scale()
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=scaled)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=scaled)
-    except subprocess.TimeoutExpired:
-        report.warning(
-            f"{tool_name} timed out twice for {script_path.name} "
-            f"(budget {scaled:g}s) -- result UNKNOWN, not checked"
-        )
-        return None
-
-
 def _hook_mirror_run(
     tool: str,
     script_path: Path,
@@ -2820,8 +2785,9 @@ def _hook_mirror_run(
     WHY the same module as the engine: a second spawn implementation would drift, and this path used to run
     eslint with the target's own config and mypy with the target's ``plugins=``. ``script_path``'s parent is the
     target root (the plugin tree the file belongs to), so the mirror excludes its config names and every spawn
-    runs from the mirror root with CPV's own config. The retry-on-timeout policy of issue #221 stays: one retry,
-    then a WARNING that the result is UNKNOWN (never a blocking MINOR).
+    runs from the mirror root with CPV's own config. A timeout measures the load of the host (issue #221), so it is
+    tried once more with a longer deadline; when that runs out too the file is reported as NOT CHECKED, which blocks
+    --strict, because no linter has read it (TRDD-OBRZIX4F).
     """
     target_root = script_path.resolve().parent
     try:
@@ -2834,14 +2800,14 @@ def _hook_mirror_run(
             _hook_sandbox_row(report, row)
         scaled = timeout * _lint_timeout_scale()
         result = None
-        for _attempt in range(2):
+        for deadline in (scaled, scaled * lint_sandbox.SECOND_TRY_FACTOR):
             try:
                 result = lint_sandbox.run_tool(
                     tool,
                     mirror,
                     mirror.paths(),
                     target_root=target_root,
-                    timeout=scaled,
+                    timeout=deadline,
                     extra_args=extra_args,
                 )
             except lint_sandbox.SandboxError as exc:
@@ -2855,9 +2821,10 @@ def _hook_mirror_run(
         for row in result.rows:
             _hook_sandbox_row(report, row)
         if any(row.code == "timed-out" for row in result.rows):
-            report.warning(
-                f"{tool_name} timed out twice for {script_path.name} "
-                f"(budget {scaled:g}s) -- result UNKNOWN, not checked"
+            report.minor(
+                f"NOT CHECKED: {tool_name} timed out twice for {script_path.name} (last deadline {deadline:g}s), so its "
+                "result is UNKNOWN. This is no defect that was found: run again on a quieter machine, or raise "
+                "CPV_LINT_TIMEOUT_SCALE"
             )
             return None
         return result
@@ -2868,8 +2835,8 @@ def _hook_mirror_run(
 def _hook_sandbox_row(report: ValidationReport, row: lint_sandbox.SandboxRow) -> None:
     """Map a sandbox row onto this module's report (a refusal or a cut-short run is never silence).
 
-    WHY a timeout is skipped here: _hook_mirror_run already reports it as the issue #221 WARNING ("timed out
-    twice ... UNKNOWN"), and the sandbox's SKIP_SEVERITY for that row would add a blocking MINOR beside it.
+    WHY a timeout is skipped here: _hook_mirror_run reports it itself as NOT CHECKED, with the name of the script
+    and the last deadline; the row would say the same twice.
     """
     if row.code == "timed-out":
         return

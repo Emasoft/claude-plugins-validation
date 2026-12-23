@@ -57,6 +57,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -495,7 +496,7 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
         else:
             raw = ""
             try:
-                result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+                result = _first_answer(lambda deadline: subprocess.run(argv, capture_output=True, text=True, timeout=deadline))
             except subprocess.TimeoutExpired:
                 failure = "timed-out"
             except OSError as exc:
@@ -519,6 +520,19 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
             if failure is not None:
                 _VERSION_FAILURES[scanner_name] = failure
         return version
+
+
+# Deadlines of a version probe in seconds. WHY two (TRDD-OBRZIX4F): the first timeout mostly measures the load of the
+# host; semgrep needs 6 seconds and more for its version when the host is busy.
+_PROBE_DEADLINES = (10.0, 30.0)
+
+
+def _first_answer(probe: Callable[[float], subprocess.CompletedProcess[str]]) -> subprocess.CompletedProcess[str]:
+    """``probe`` with the first deadline, and once more with the second when it runs out."""
+    try:
+        return probe(_PROBE_DEADLINES[0])
+    except subprocess.TimeoutExpired:
+        return probe(_PROBE_DEADLINES[1])
 
 
 def version_probe_failure(scanner_name: str) -> str | None:
@@ -547,18 +561,21 @@ def _probe_version_sandboxed(
         with lint_sandbox.build_mirror(target_root, [], scanner_name, label="version") as mirror:
             probe = mirror.root / "cpv-version-probe.txt"
             probe.write_text("probe\n", encoding="utf-8")
-            result = lint_sandbox.run_tool(
-                scanner_name,
-                mirror,
-                [probe],
-                target_root=target_root,
-                # WHY the same inode check as the engine: own_repo lifts the R1 sys.prefix refusal, and it may be
-                # set only for CPV own checkout (_assert_own_repo enforces it on the sandbox side). Without it a
-                # self-check would silently lose the scanner version from the cache key.
-                own_repo=_is_own_repo(target_root),
-                timeout=10,
-                extra_args=tuple(argv[1:]) or ("--version",),
-            )
+            for deadline in _PROBE_DEADLINES:
+                result = lint_sandbox.run_tool(
+                    scanner_name,
+                    mirror,
+                    [probe],
+                    target_root=target_root,
+                    # WHY the same inode check as the engine: own_repo lifts the R1 sys.prefix refusal, and it may be
+                    # set only for CPV own checkout (_assert_own_repo enforces it on the sandbox side). Without it a
+                    # self-check would silently lose the scanner version from the cache key.
+                    own_repo=_is_own_repo(target_root),
+                    timeout=deadline,
+                    extra_args=tuple(argv[1:]) or ("--version",),
+                )
+                if not any(row.code == "timed-out" for row in result.rows):
+                    break
     except (lint_sandbox.SandboxError, OSError) as exc:
         return "", str(exc) or type(exc).__name__
     if result.returncode:

@@ -56,6 +56,7 @@ __all__ = [
     "NONINTERACTIVE_ENV",
     "OUTPUT_CAP_BYTES",
     "RUNTIME_CONFIG_NAMES",
+    "SECOND_TRY_FACTOR",
     "SKIP_SEVERITY",
     "TOOL_POLICY",
     "Mirror",
@@ -469,6 +470,10 @@ def sys_prefix_warning(target_root: str | os.PathLike[str], own_repo: bool = Fal
 # revisited with the census before commit B3.
 SKIP_SEVERITY = "MINOR"
 EXCLUDED_SEVERITY = "INFO"
+# A linter that ran out of time is tried once more with this many times its deadline (TRDD-OBRZIX4F). WHY: the first
+# timeout mostly measures the load of the host (issue 221). WHY a second one blocks: no linter has read the file, and a
+# file that is made to be slow would otherwise pass --strict on every machine.
+SECOND_TRY_FACTOR = 3.0
 
 # WHY whole directories: dependency trees, VCS data and tool caches are tool-owned code or data the lint never
 # needs, and several of them hold executables (node_modules/.bin, .venv/bin) or loadable code that a tool could

@@ -15,8 +15,8 @@ covered two-sided here:
   1. **Hard per-linter timeout, env-overridable.** Every ``_run_linter`` call
      has a hard ``timeout=`` (no spawn is unbounded), and
    ``PLUGIN_REPO_LINT_TIMEOUT`` can extend those defaults. A linter that
-     would hang is killed at the deadline and its language is recorded as a
-     SKIPPED/timeout WARNING — never a job-killing hang.
+     would hang is killed, tried once more with a longer deadline, and then recorded as a
+     blocking NOT CHECKED finding — never a job-killing hang.
   2. **Graceful skip of an absent linter.** A language whose linter binary is
      not installed is skipped cleanly (``_tool_missing`` → WARNING in soft
      mode), with no blocking auto-install attempt.
@@ -88,7 +88,7 @@ class TestLinterBudgetIsStrictlyNested:
     smallest outer bound in this repo). If a linter spawn's inner deadline
     equals or exceeds that, the OUTER clock — started first — always expires
     first, the outer caller kills the whole run, and every linter's own
-    graceful ``TimeoutExpired`` handler (the "timed out — skipping" WARNING)
+    own timeout handling (the second try and its NOT CHECKED finding)
     is unreachable dead code: exactly the unreachable-handler defect the card
     records. Equality is the failure, so the test pins strict inequality with
     margin, not a magic value: someone raising the constant re-runs this
@@ -131,7 +131,7 @@ class TestLinterBudgetIsStrictlyNested:
         )
 
     def test_every_timeout_warning_carries_the_resolved_duration(self) -> None:
-        """Every 'timed out' WARNING in the engine is an f-string carrying the
+        """Every 'timed out' finding in the engine is an f-string carrying the
         TimeoutExpired exception's own .timeout (TRDD-8Z7QGYHU R5, review
         round 4): a bare-string message would omit the resolved duration, and
         a constant-based f-string would LIE under the env override. The
@@ -142,7 +142,7 @@ class TestLinterBudgetIsStrictlyNested:
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "warning"
+                and node.func.attr in ("warning", "minor")
                 and node.args
             ):
                 arg = node.args[0]
@@ -199,11 +199,11 @@ class TestTimeoutOverride:
 
 
 class TestHangingLinterIsSkippedNotHung:
-    """A linter that would hang yields a WARNING, not a hang, and the rest of the
+    """A linter that would hang yields a blocking finding, not a hang, and the rest of the
     phase proceeds (the real issue #148 failure mode, simulated)."""
 
-    def test_slow_linter_times_out_to_warning(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        """A timed-out Ruff invocation returns a warning with the resolved duration."""
+    def test_slow_linter_times_out_twice_and_blocks(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Ruff that never answers is stopped twice, 1 s and 3 s; the finding carries the resolved duration."""
         # Resolve ruff to a python sleeper that blocks far past the deadline.
         sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
 
@@ -229,17 +229,17 @@ class TestHangingLinterIsSkippedNotHung:
         elapsed = time.monotonic() - start
 
         assert elapsed < 12, f"lint_python hung on a slow linter instead of timing out (took {elapsed:.1f}s)"
-        warnings = [r for r in report.results if r.level == "WARNING" and "timed out" in r.message]
+        warnings = [r for r in report.results if r.level == "MINOR" and "timed out" in r.message]
         assert warnings, (
-            "a timed-out linter must record a WARNING ('timed out'), not hang. "
+            "a timed-out linter must record a blocking finding ('timed out'), not hang. "
             f"Got levels: {[r.level for r in report.results]}"
         )
         # TRDD-8Z7QGYHU R5: the message carries the RESOLVED timeout, not the
         # constant — under the env override the two differ, and a message
         # printed from the constant would lie in exactly that case.
         # e.timeout is a float, so the rendered form is "1.0s", not "1s".
-        assert "after 1.0s" in warnings[0].message, (
-            "the timeout WARNING must carry the resolved duration "
+        assert "after 3.0s" in warnings[0].message, (
+            "the timeout finding must carry the resolved duration "
             f"(PLUGIN_REPO_LINT_TIMEOUT=1 was set), got: {warnings[0].message!r}"
         )
 

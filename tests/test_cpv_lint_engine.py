@@ -1212,11 +1212,11 @@ def test_f5_unmapped_sandbox_severity_raises() -> None:
         cle._report_sandbox_row(ValidationReport(), row)
 
 
-def test_f5_timed_out_row_is_a_warning() -> None:
-    """A timeout is the one row that is a WARNING by design (never a blocking MINOR)."""
+def test_f5_timed_out_row_blocks_like_other_unchecked_input() -> None:
+    """A timeout is no exception any more: a file that no linter has read blocks --strict (TRDD-OBRZIX4F)."""
     import cpv_lint_engine as cle
     import cpv_lint_sandbox as sbm
 
     report = ValidationReport()
     cle._report_sandbox_row(report, sbm.SandboxRow(sbm.SKIP_SEVERITY, "timed-out", "ruff timed out", None, "ruff"))
-    assert [r.level for r in report.results] == ["WARNING"]
+    assert [r.level for r in report.results] == ["MINOR"]

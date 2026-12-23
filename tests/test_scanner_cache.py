@@ -413,14 +413,11 @@ def test_sandboxed_version_probe_matches_the_plain_probe(tmp_path: Path) -> None
         if plain == "unknown":
             reset_version_cache()
             continue
-        # A slow machine can cut one probe short, so a timeout gets a second try. A second one fails the test: the
-        # plain probe has just answered, so a sandbox that hangs the tool must not pass here.
-        for _ in range(2):
-            reset_version_cache()
-            sandboxed = get_scanner_version(tool, tmp_path)
-            why = version_probe_failure(tool)
-            if why != "timed-out":
-                break
+        # A timeout, also on the second try of the probe, fails the test: the plain probe has just answered, so a
+        # sandbox that hangs the tool must not pass here.
+        reset_version_cache()
+        sandboxed = get_scanner_version(tool, tmp_path)
+        why = version_probe_failure(tool)
         reset_version_cache()
         checked += 1
         assert sandboxed == plain, f"{tool}: sandboxed probe {sandboxed!r} ({why}) != plain {plain!r}"
@@ -551,3 +548,38 @@ def test_a_security_scanner_is_cached_only_with_a_version(
         report = security.validate_security(plugin, enable_trufflehog=False, enable_semgrep=False, cache=cache)
         assert any("tirith could not be read" in r.message for r in report.results) is (why is not None)
     assert len(ran) == scans
+
+
+@pytest.mark.parametrize("probe", ["plain", "sandboxed"])
+def test_a_version_probe_that_is_slow_once_gets_a_longer_second_try(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe: str
+) -> None:
+    """TRDD-OBRZIX4F: on a busy host the note about an unread version came and went between two equal scans."""
+    import cpv_lint_sandbox as lint_sandbox
+
+    deadlines: list[float] = []
+    reset_version_cache()
+    monkeypatch.setattr(cpv_scanner_cache, "safe_which", lambda _name: "/usr/bin/yamllint")
+
+    def plain(argv, **kwargs):
+        deadlines.append(kwargs["timeout"])
+        if len(deadlines) == 1:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return subprocess.CompletedProcess(argv, 0, "yamllint 1.38.0\n", "")
+
+    def sandboxed(*_a, **kwargs):
+        deadlines.append(kwargs["timeout"])
+        if len(deadlines) == 1:
+            row = lint_sandbox.SandboxRow("MINOR", "timed-out", "slow", None, "yamllint")
+            return lint_sandbox.ToolResult("yamllint", None, rows=[row])
+        return lint_sandbox.ToolResult("yamllint", 0, stdout="yamllint 1.38.0\n")
+
+    if probe == "plain":
+        monkeypatch.setattr(cpv_scanner_cache.subprocess, "run", plain)
+        assert get_scanner_version("yamllint") == "yamllint 1.38.0"
+    else:
+        monkeypatch.setattr(lint_sandbox, "run_tool", sandboxed)
+        assert get_scanner_version("yamllint", tmp_path) == "yamllint 1.38.0"
+    assert version_probe_failure("yamllint") is None
+    assert deadlines == [10.0, 30.0]
+    reset_version_cache()
