@@ -9317,6 +9317,7 @@ _PROFILE_BY_DESIGN_DRIFT: dict[str, frozenset[str]] = {
 
 # Hardening tokens whose drift-direction tells "ahead" from "behind". A token
 # appearing on a unified-diff line tells WHO has the hardening:
+# (_drift_hardening_sides applies this; the markers in _COUNTED_MARKERS count uses instead.)
 #   - the diff is unified_diff(expected=CANON, actual=PLUGIN), so a `+` line is
 #     present in PLUGIN but NOT canon (plugin is AHEAD on that token), and a `-`
 #     line is present in CANON but NOT plugin (plugin is BEHIND on that token).
@@ -9346,6 +9347,39 @@ _HARDENING_MARKERS: tuple[str, ...] = (
 _SHA_PINNED_USES_RE = re.compile(r"uses:\s*\S+@[0-9a-f]{40}\b")
 
 
+# Markers that are whole in themselves: no value follows that one side could have tightened.
+_COUNTED_MARKERS: frozenset[str] = frozenset({"git push --atomic", "MARKETPLACE_PAT"})
+
+
+def _drift_hardening_sides(diff_lines: list[str]) -> tuple[list[str], list[str]]:
+    """``(ahead, behind)``: the hardening markers on the PLUGIN side of the diff, and on the canon side.
+
+    A marker counts by presence, because the value beside it can be the stricter one (``permissions: {}``,
+    a shorter ``timeout-minutes``, a newer action pin). The markers of ``_COUNTED_MARKERS`` have no value,
+    so the side with more uses has the surplus: canon had reworded its ``git push --atomic`` line, which
+    put the marker on both sides, and ``--force-templates`` refused every update of an older publish.py
+    (issue 350).
+    """
+    ahead: list[str] = []
+    behind: list[str] = []
+    added = [line[1:] for line in diff_lines if line.startswith("+") and not line.startswith("+++")]
+    removed = [line[1:] for line in diff_lines if line.startswith("-") and not line.startswith("---")]
+    for marker in _HARDENING_MARKERS:
+        in_plugin = sum(body.count(marker) for body in added)
+        in_canon = sum(body.count(marker) for body in removed)
+        if marker in _COUNTED_MARKERS:
+            in_plugin, in_canon = in_plugin - in_canon, in_canon - in_plugin
+        if in_plugin > 0:
+            ahead.append(marker)
+        if in_canon > 0:
+            behind.append(marker)
+    if any(_SHA_PINNED_USES_RE.search(body) for body in added):
+        ahead.append("SHA-pinned uses:")
+    if any(_SHA_PINNED_USES_RE.search(body) for body in removed):
+        behind.append("SHA-pinned uses:")
+    return ahead, behind
+
+
 def _classify_drift_direction(diff_lines: list[str]) -> str:
     """Classify a standard-canon file's drift direction (issue #118 defect 2).
 
@@ -9359,16 +9393,15 @@ def _classify_drift_direction(diff_lines: list[str]) -> str:
     behavior for a plain stale file so a STANDARD plugin's migrate guidance is
     unchanged (FN-safety: no regression for the common case):
 
-      * ``"ahead"``   — plugin adds hardening (a marker on a ``+`` line) and
-                        canon removes none (no marker on any ``-`` line).
+      * ``"ahead"``   — only the plugin side has hardening (see
+                        ``_drift_hardening_sides``).
                         Recommend upstream/accept; NEVER recommend downgrading.
-      * ``"behind"``  — canon carries hardening the plugin lacks (a marker on a
-                        ``-`` line) and the plugin adds none. Recommend upgrade.
+      * ``"behind"``  — only the canon side has hardening. Recommend upgrade.
       * ``"mixed"``   — BOTH sides carry hardening markers. Ambiguous; default to
                         the SAFE (ahead/neutral) message — never tell a plugin to
                         downgrade when hardening is present on both sides
                         (the issue #22 case).
-      * ``"plain"``   — NEITHER side carries any hardening marker. This is the
+      * ``"plain"``   — NEITHER side has hardening. This is the
                         ordinary "file just drifted / is stale" case; today's
                         behavior is the migrate recommendation, and we preserve
                         it exactly so a behind-canon standard file is still told
@@ -9377,19 +9410,8 @@ def _classify_drift_direction(diff_lines: list[str]) -> str:
     Only added (``+``)/removed (``-``) lines are inspected; diff headers
     (``+++`` / ``---``) and ``@@`` hunks are skipped.
     """
-    plugin_has_extra_hardening = False  # a hardening marker on a `+` line
-    canon_has_extra_hardening = False  # a hardening marker on a `-` line
-    for line in diff_lines:
-        if line.startswith("+++") or line.startswith("---") or line.startswith("@@"):
-            continue
-        if line.startswith("+"):
-            body = line[1:]
-            if any(marker in body for marker in _HARDENING_MARKERS) or _SHA_PINNED_USES_RE.search(body):
-                plugin_has_extra_hardening = True
-        elif line.startswith("-"):
-            body = line[1:]
-            if any(marker in body for marker in _HARDENING_MARKERS) or _SHA_PINNED_USES_RE.search(body):
-                canon_has_extra_hardening = True
+    ahead, behind = _drift_hardening_sides(diff_lines)
+    plugin_has_extra_hardening, canon_has_extra_hardening = bool(ahead), bool(behind)
     if plugin_has_extra_hardening and not canon_has_extra_hardening:
         return "ahead"
     if canon_has_extra_hardening and not plugin_has_extra_hardening:

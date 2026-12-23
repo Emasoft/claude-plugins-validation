@@ -1235,8 +1235,8 @@ def _force_template_skip_reason(
 
     # Diff order MUST be (expected=CANON, actual=PLUGIN) so a marker on a `+`
     # line means "the PLUGIN added hardening" (ahead) and a marker on a `-`
-    # line means "CANON carries hardening the plugin lacks" (behind) — the
-    # exact contract _classify_drift_direction documents.
+    # line means "CANON carries hardening the plugin lacks" (behind); two
+    # markers count uses instead (validate_plugin._drift_hardening_sides).
     diff_lines = list(
         difflib.unified_diff(
             canon_content.splitlines(),
@@ -1249,9 +1249,8 @@ def _force_template_skip_reason(
     # launcher dispatch (standardize_plugin ↔ validate_plugin). Read-only — the
     # signature is kept stable by C3 specifically so this import works.
     from validate_plugin import (  # noqa: E402
-        _HARDENING_MARKERS,
-        _SHA_PINNED_USES_RE,
         _classify_drift_direction,
+        _drift_hardening_sides,
     )
 
     direction = _classify_drift_direction(diff_lines)
@@ -1259,19 +1258,7 @@ def _force_template_skip_reason(
         # Issue #299 C3: name WHICH hardening markers the plugin is ahead on and which
         # ones canon carries that the plugin lacks, so an "ahead" verdict cannot hide
         # the parts that are behind. Same markers and same diff the classifier read.
-        ahead: list[str] = []
-        behind: list[str] = []
-        for line in diff_lines:
-            if line.startswith(("+++", "---", "@@")) or not line.startswith(("+", "-")):
-                continue
-            side = ahead if line.startswith("+") else behind
-            body = line[1:]
-            found = [m for m in _HARDENING_MARKERS if m in body]
-            if _SHA_PINNED_USES_RE.search(body):
-                found.append("SHA-pinned uses:")
-            for marker in found:
-                if marker not in side:
-                    side.append(marker)
+        ahead, behind = _drift_hardening_sides(diff_lines)
         ahead_text = ", ".join(ahead) or "none"
         behind_text = ", ".join(behind) or "none"
         return (
