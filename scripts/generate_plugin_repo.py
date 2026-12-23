@@ -10028,17 +10028,18 @@ def generate_plugin_repo(
 
 def main() -> int:
     """Parse CLI arguments and generate the plugin repository scaffold."""
+    from cpv_launch_hint import cpv_run_command
     parser = argparse.ArgumentParser(
         description="Generate a complete Claude Code plugin repository scaffold.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
+        epilog=f"""
 Examples:
-  uv run scripts/generate_plugin_repo.py /tmp/my-plugin \\
+  {cpv_run_command('generate_plugin_repo.py')} /tmp/my-plugin \\
     --name my-plugin --description "A cool plugin" \\
     --author "John Doe" --author-email "john@example.com" \\
     --github-owner johndoe --marketplace my-marketplace
 
-  uv run scripts/generate_plugin_repo.py ./new-plugin \\
+  {cpv_run_command('generate_plugin_repo.py')} ./new-plugin \\
     --name new-plugin --description "Plugin desc" \\
     --author Emasoft --author-email "713559+Emasoft@users.noreply.github.com" \\
     --github-owner Emasoft --marketplace claude-plugins-marketplace \\

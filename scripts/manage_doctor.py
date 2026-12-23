@@ -23,6 +23,7 @@ import sys
 from pathlib import Path
 from typing import List, Tuple
 
+from cpv_launch_hint import cpv_run_command
 from cpv_management_common import (
     BOLD,
     CACHE_DIR,
@@ -672,13 +673,12 @@ def do_doctor(verbose: bool = False, fix: bool = False, quick: bool = False):
         warn(f"{issues} issue(s) found")
         if unchecked:
             warn(f"{unchecked} check(s) could not run (see UNKNOWN lines above)")
-    scripts_dir = Path(__file__).resolve().parent
     print()
     print(f"  {BOLD}Next steps:{NC}")
-    print(f"    List plugins:    uv run {scripts_dir / 'manage_registry.py'} --list")
-    print(f"    Validate one:    uv run {scripts_dir / 'validate_plugin.py'} <path>")
+    print(f"    List plugins:    {cpv_run_command('manage_registry.py', '--list')}")
+    print(f"    Validate one:    {cpv_run_command('remote_validation.py', 'plugin')} <path>")
     if not verbose:
-        print(f"    Verbose doctor:  uv run {scripts_dir / 'manage_doctor.py'} --verbose")
+        print(f"    Verbose doctor:  {cpv_run_command('manage_doctor.py', '--verbose')}")
     print()
 
 
@@ -960,7 +960,7 @@ def do_prune_old_versions(dry_run: bool = True, keep_n: int = 1) -> int:
     )
     if dry_run:
         print(f"\n  {BOLD}To delete for real:{NC}")
-        print('    uv run --with pyyaml python "${CLAUDE_PLUGIN_ROOT}/scripts/manage_doctor.py" --prune-old-versions')
+        print(f"    {cpv_run_command('manage_doctor.py', '--prune-old-versions')}")
     print()
     return total_removed_dirs
 

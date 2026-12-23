@@ -20,6 +20,8 @@ import shutil
 import sys
 from pathlib import Path
 
+from cpv_launch_hint import cpv_run_command
+
 # ---------------------------------------------------------------------------
 # Only pre-push is used (per project decision -- NOT pre-commit)
 # ---------------------------------------------------------------------------
@@ -178,7 +180,7 @@ def _make_executable(path: Path) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Install git hooks for plugin validation.",
-        epilog="Default behavior: Copy hooks from git-hooks/ to .git/hooks/.\nExample: uv run python scripts/setup_git_hooks.py --symlink",
+        epilog=f"Default behavior: Copy hooks from git-hooks/ to .git/hooks/.\nExample: {cpv_run_command('setup_git_hooks.py')} --symlink",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument(

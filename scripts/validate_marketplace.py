@@ -2480,6 +2480,7 @@ def _validate_nested_plugin(
     The subprocess approach avoids brittle cross-module imports and also
     isolates any sys.exit() calls inside the plugin validator.
     """
+    from cpv_launch_hint import cpv_run_command
     # n2 — self-reference guard. A `directory` source with path "." resolves to
     # the marketplace root itself. Running validate_plugin.py on a marketplace
     # root (which has marketplace.json but no plugin.json) would validate the
@@ -2537,7 +2538,7 @@ def _validate_nested_plugin(
                 category="plugin",
                 message=f"Nested plugin '{plugin_id}' could not be validated recursively: {e}",
                 file=json_path,
-                suggestion=f"Run 'uv run python scripts/validate_plugin.py {nested_root}' to diagnose",
+                suggestion=f"To diagnose, run: {cpv_run_command('remote_validation.py', 'plugin', str(nested_root))}",
             )
         ]
 

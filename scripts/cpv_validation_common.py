@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+from cpv_launch_hint import cpv_run_command
+
 # =============================================================================
 # Remote Execution Guard
 # =============================================================================
@@ -141,8 +143,7 @@ def check_remote_execution_guard() -> None:
             f"Instead of:\n"
             f"  python3 {scripts_dir}/{script_name} /path/to/target\n\n"
             f"Use the canonical launcher invocation (with environment isolation):\n"
-            f'  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \\\n'
-            f"    python {scripts_dir}/remote_validation.py {short_alias} /path/to/target\n\n"
+            f'  CLAUDE_PRIVATE_USERNAMES="$(whoami)" {cpv_run_command("remote_validation.py", short_alias)} /path/to/target\n\n'
             f"Or with the full alias (also works):\n"
             f"  python3 {scripts_dir}/remote_validation.py {alias} /path/to/target",
             file=sys.stderr,
@@ -169,8 +170,7 @@ def launcher_epilog(short_alias: str) -> str:
     """
     return (
         "Canonical invocation (always via the launcher — environment isolation):\n"
-        '  CLAUDE_PRIVATE_USERNAMES="$(whoami)" uv run --with pyyaml \\\n'
-        f'    python "${{CLAUDE_PLUGIN_ROOT}}/scripts/remote_validation.py" {short_alias} <target>\n\n'
+        f'  CLAUDE_PRIVATE_USERNAMES="$(whoami)" {cpv_run_command("remote_validation.py", short_alias)} <target>\n\n'
         "Direct invocation of this script is supported ONLY from a CPV development\n"
         "checkout. From the plugin cache (or any remote location without\n"
         "CLAUDE_PLUGIN_ROOT set), the environment-isolation guard refuses with a\n"

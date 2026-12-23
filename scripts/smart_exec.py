@@ -44,6 +44,8 @@ import subprocess
 import sys
 from dataclasses import dataclass
 
+from cpv_launch_hint import cpv_run_command
+
 # ----------------------------
 # Data model
 # ----------------------------
@@ -508,7 +510,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         prog="smart_exec.py",
         description="Run developer tools using the best available executor (bun, uv, npm, pipx, docker, etc.).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Examples:\n  uv run python scripts/smart_exec.py which ruff\n  uv run python scripts/smart_exec.py executors",
+        epilog=f"Examples:\n  {cpv_run_command('smart_exec.py', 'which', 'ruff')}\n  {cpv_run_command('smart_exec.py', 'executors')}",
     )
     sub = p.add_subparsers(dest="subcmd", required=True)
 

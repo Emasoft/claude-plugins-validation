@@ -1580,8 +1580,8 @@ def _load_local_manifest(
                 f"(also checked legacy `{PLUGIN_SELF_HASH_MANIFEST_NAME_LEGACY}`). "
                 f"Without the manifest CPV cannot verify which files are "
                 f"genuine validator source vs. spoofed lookalikes; falling back "
-                f"to scanning every file. Fix: regenerate the manifest with "
-                f"`uv run python scripts/_plugin_compute_hashes.py`."
+                f"to scanning every file. Fix: reinstall CPV, or run "
+                f"`scripts/_plugin_compute_hashes.py` in your own CPV source checkout."
             )
         return None
     try:
@@ -1592,8 +1592,8 @@ def _load_local_manifest(
             notice_report.major(
                 f"[RC-160] CPV self-scan: hash manifest "
                 f"`{manifest_path.name}` could not be parsed ({e}); "
-                f"falling back to scanning every file. Fix: regenerate with "
-                f"`uv run python scripts/_plugin_compute_hashes.py`."
+                f"falling back to scanning every file. Fix: reinstall CPV, or run "
+                f"`scripts/_plugin_compute_hashes.py` in your own CPV source checkout."
             )
         return None
 
@@ -1995,10 +1995,10 @@ def cpv_self_scan_skip(file_path: str) -> bool:
             _CPV_SELF_HASH_NOTICE_REPORT.warning(
                 f"[RC-162] CPV self-scan: file `{file_normalized}` matches "
                 f"a self-scan pattern but its SHA256 differs from the manifest "
-                f"entry — scanning normally. If you edited this file, "
-                f"regenerate the manifest with "
-                f"`uv run python scripts/_plugin_compute_hashes.py` and "
-                f"re-run; otherwise treat the contents as untrusted."
+                f"entry — scanning normally. If you edited this file in your own "
+                f"CPV source checkout, run `scripts/_plugin_compute_hashes.py` there "
+                f"and re-run; otherwise treat the contents as untrusted and "
+                f"reinstall CPV."
             )
         return False
 

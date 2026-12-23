@@ -12,9 +12,9 @@ back atomically. Probes each github repo for live-ness via `gh api`
 (retry-wrapped; safe under transient hiccups).
 
 Usage:
-    uv run python scripts/migrate_marketplace.py <marketplace-root>
-    uv run python scripts/migrate_marketplace.py <marketplace-root> --check
-    uv run python scripts/migrate_marketplace.py <marketplace-root> --no-probe
+    {run_command} <marketplace-root>
+    {run_command} <marketplace-root> --check
+    {run_command} <marketplace-root> --no-probe
 
 `--check` exits 1 if migrations would change the file (CI gate).
 `--no-probe` skips the live-ness probe (offline mode).
@@ -29,6 +29,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cpv_launch_hint import cpv_run_command  # noqa: E402
 from cpv_management_common import unique_tmp_path  # noqa: E402
 from cpv_network_resilience import gh_with_retry  # noqa: E402
 
@@ -199,7 +200,8 @@ def migrate_marketplace(
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    description = (__doc__ or "").replace("{run_command}", cpv_run_command("migrate_marketplace.py"))
+    p = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument(
         "marketplace_root",
         nargs="?",
