@@ -170,6 +170,7 @@ class TestDiskReadIsAnchoredToPluginRoot:
         monkeypatch.chdir(cwd)
 
         skip = _skillaudit_skip_for(root)
+        monkeypatch.setattr("validate_security._CPV_IS_RUNNING_CPV", True)  # nothing else honours the marker (TRDD-9F4VMVF3)
         assert skip(_CORPUS_REL, 1) is True
 
     def test_validate_plugin_reads_plugin_file_with_cwd_decoy(
@@ -319,16 +320,20 @@ class TestOutsideLinkContentDecidesNothing:
         root = _make_plugin(tmp_path)
         (root / _CORPUS_REL).parent.mkdir(parents=True)
         (root / _CORPUS_REL).write_text(_CORPUS_MARKED, encoding="utf-8")
-        assert _skillaudit_skip_for(root)(_CORPUS_REL, 1) is True
-        assert _validate_plugin_skip_for(root, monkeypatch)(_CORPUS_REL, 1) is True
+        skips = [_skillaudit_skip_for(root), _validate_plugin_skip_for(root, monkeypatch)]
+        monkeypatch.setattr("validate_security._CPV_IS_RUNNING_CPV", True)  # nothing else honours the marker (TRDD-9F4VMVF3)
+        assert [skip(_CORPUS_REL, 1) for skip in skips] == [True, True]
 
-    def test_control_in_root_link_to_in_root_corpus_still_skips(self, tmp_path: Path) -> None:
+    def test_control_in_root_link_to_in_root_corpus_still_skips(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Control: a link whose target stays INSIDE the root is still read."""
         root = _make_plugin(tmp_path)
         real = root / "notes" / "fp_corpus" / "real.md"
         real.parent.mkdir(parents=True)
         real.write_text(_CORPUS_MARKED, encoding="utf-8")
         (root / _CORPUS_REL).symlink_to(Path("real.md"))
+        monkeypatch.setattr("validate_security._CPV_IS_RUNNING_CPV", True)  # nothing else honours the marker (TRDD-9F4VMVF3)
         assert _skillaudit_skip_for(root)(_CORPUS_REL, 1) is True
 
 

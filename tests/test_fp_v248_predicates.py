@@ -965,6 +965,11 @@ class TestParametrizeBodySelfScanIntegration:
 class TestFpCorpusMarkdownPredicate:
     """P-3 — file is a rule-corpus benchmark markdown."""
 
+    @pytest.fixture(autouse=True)
+    def _scan_of_cpv_itself(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Only a scan of CPV itself honours the marker (TRDD-9F4VMVF3).
+        monkeypatch.setattr("validate_security._CPV_IS_RUNNING_CPV", True)
+
     def test_rule_id_h1_in_fp_corpus_dir(self) -> None:
         # Real CPV format: `# RC-21 — process.env / os.environ bulk harvest`
         content = (

@@ -149,23 +149,6 @@ from cpv_validation_common import (
 )
 
 # =============================================================================
-# Always-skip basenames — runtime artifacts that other tools (Cisco
-# skill-scanner, cc-audit, semgrep, etc.) leave behind in plugin trees.
-# These are NOT plugin source: they're scan output dumps that contain
-# every pattern the source-scanner ever flagged (literal `eval(...)`,
-# `curl ... | sh`, `/Users/foo/...` etc. quoted in JSON snippets).
-# Scanning them produces a flood of FPs against the SAME rules that
-# already fired against the actual source. Skip them at the file-walk
-# level so the per-line scanners never see them.
-ALWAYS_SKIP_BASENAMES: frozenset[str] = frozenset(
-    {
-        ".cpv-cisco-scan.json",  # Cisco skill-scanner output (CPV runs the scanner)
-        ".plugin-self-hashes.json",  # plugin integrity manifest (TRDD-bbff5bc5 canonical)
-        ".cpv-self-hashes.json",  # legacy compat copy (removed in v2.53.0)
-    }
-)
-
-# =============================================================================
 # Per-file safety limits (issue #15 — scan_all_files() deadlock prevention)
 # =============================================================================
 
@@ -1826,6 +1809,10 @@ def is_fp_corpus_markdown(
     content (raw string or pre-split lines). The first 5 non-empty
     lines are inspected for any of `_FP_CORPUS_MARKER_PATTERNS`.
     """
+    # WHY (TRDD-9F4VMVF3): the folder name and the marker are both the plugin's own text, so in any other plugin they hid
+    # a whole file, even a live secret in it. Only CPV's own corpus, in a scan of CPV itself, is left out.
+    if not _CPV_IS_RUNNING_CPV:
+        return False
     norm = file_path.lower().replace("\\", "/")
     if not (norm.endswith(".md") or norm.endswith(".markdown")):
         return False
@@ -7346,6 +7333,25 @@ def scan_ide_config_files(plugin_path: Path, report: ValidationReport) -> dict[s
 # =============================================================================
 
 
+def _holds_only_file_hashes(path: Path) -> bool:
+    """True iff ``path`` is a JSON list of SHA-256 file hashes in the form CPV writes, and nothing else: plain file names,
+    hashes, a version, a date, and a ``purpose`` without any character that a command or a link needs."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict) or not set(data) <= {"version", "computed_at", "purpose", "files"}:
+        return False
+    files = data.get("files")
+    return (
+        isinstance(files, dict)
+        and bool(files)
+        and all(re.fullmatch(r"[\w./@+-]+", name) for name in files)
+        and all(isinstance(value, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in files.values())
+        and all(re.fullmatch(r"[\w .,:;()+-]*", str(data.get(key, ""))) for key in ("version", "computed_at", "purpose"))
+    )
+
+
 def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
     """Run the installed cc-audit external scanner if available (optional, non-blocking).
 
@@ -7524,12 +7530,9 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                     continue
                 rel = rel_or_none
 
-            # Always-skip well-known runtime artifacts (Cisco scan output,
-            # CPV integrity manifest). Same rationale as the in-process
-            # scanners — these files are scan dumps quoting every pattern
-            # the source-scanner ever flagged, and cc-audit will happily
-            # re-flag them on a re-scan.
-            if file_ref and Path(str(file_ref)).name in ALWAYS_SKIP_BASENAMES:
+            # cc-audit reads the name of a cron script in a list of file hashes as malware (MW-027). WHY by content:
+            # by name, any plugin could hide a file here (TRDD-9F4VMVF3).
+            if file_ref and _holds_only_file_hashes(Path(str(file_ref))):
                 continue
             # CPV self-scan: skip cc-audit findings on files the running CPV
             # has marked as canonical (validator source / cpv-fix-validation refs
@@ -8083,8 +8086,6 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
                 continue
             rel = rel_or_none
             f_abs = str(plugin_path / rel)
-            if _is_always_skip_basename(rel):
-                continue
             # TRDD-N4GLZXZ6 (#270): the segment filters route through the judge,
             # so this chain cannot drift from the one ladder the others use.
             if judge.exempt(rel):
@@ -8964,23 +8965,6 @@ def _plugin_relpath(file_ref: str, roots: tuple[Path, ...]) -> str | None:
             continue
         return None if rel.parts and rel.parts[0] == ".." else rel.as_posix()
     return None
-
-
-def _is_always_skip_basename(file_ref: str) -> bool:
-    """Return True iff `file_ref`'s basename is in ALWAYS_SKIP_BASENAMES.
-
-    Helper for external-scanner parsers (cc-audit, trufflehog, semgrep,
-    tirith, Cisco — v2.48 dropped gitleaks) to filter out runtime-artifact
-    files at the finding level — same skip the in-process scanners apply
-    at the file-walk level. Without this, an external scanner re-runs
-    after a Cisco scan would surface findings against the leftover
-    `.cpv-cisco-scan.json` dump.
-
-    Empty / falsy refs return False.
-    """
-    if not file_ref:
-        return False
-    return Path(str(file_ref)).name in ALWAYS_SKIP_BASENAMES
 
 
 @dataclass(frozen=True)
@@ -10176,6 +10160,95 @@ def _rc39_markdown_inline_code_is_removal(rel_path: object, line: str) -> bool:
     return True
 
 
+_REGEX_MATCH_METHODS: frozenset[str] = frozenset({"search", "match", "fullmatch"})
+# A name that can rebind another name without naming it in an assignment.
+_REBINDING_NAMES: frozenset[str] = frozenset({"globals", "locals", "vars", "setattr", "exec", "eval", "__import__"})
+
+
+def _asserted_calls(node: ast.expr) -> list[ast.Call]:
+    """The calls in the condition ``node`` whose result is only tested for being true or None."""
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return _asserted_calls(node.operand)
+    if isinstance(node, ast.BoolOp):
+        return [call for value in node.values for call in _asserted_calls(value)]
+    if isinstance(node, ast.Compare) and all(
+        isinstance(op, (ast.Is, ast.IsNot)) and isinstance(right, ast.Constant) and right.value is None
+        for op, right in zip(node.ops, node.comparators)
+    ):
+        return _asserted_calls(node.left)
+    return [node] if isinstance(node, ast.Call) else []
+
+
+def _python_regex_subjects(content: str) -> list[tuple[int, int, int]]:
+    """``(line, start, end)`` of each one-line string of the Python ``content`` that is only the text a regular
+    expression is tried on in an ``assert`` (TRDD-4R9WMUNF): ``assert PATTERN.search("...")``, where PATTERN is bound
+    once, by ``re.compile(...)``. Trying a pattern runs nothing, and the result goes nowhere. Empty on any doubt."""
+    try:
+        nodes = list(ast.walk(ast.parse(content)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    bound: list[str] = []
+    for node in nodes:
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.append(node.id)
+        for field in ("name", "asname", "arg", "rest"):  # def, class, import, parameter, except, match
+            value = getattr(node, field, None)
+            if isinstance(value, str):
+                bound.append(value.split(".")[0])  # `import a.b` binds a
+    names = [n.id for n in nodes if isinstance(n, ast.Name)]
+    texts = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    # ``re`` must be the module itself: imported once by its name, and used for nothing but reading its members.
+    read_members = {id(n.value) for n in nodes if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load)}
+    if (
+        bound.count("re") != 1
+        or not any(isinstance(n, ast.Import) and any(a.name == "re" and not a.asname for a in n.names) for n in nodes)
+        or any(isinstance(n, ast.Name) and n.id == "re" and id(n) not in read_members for n in nodes)
+        or "*" in bound
+        or "re" in texts
+        or _REBINDING_NAMES.intersection(names)
+    ):
+        return []
+
+    def compiles(value: ast.expr | None) -> bool:
+        return isinstance(value, ast.Call) and ast.unparse(value.func) == "re.compile"
+
+    patterns = {
+        n.targets[0].id
+        for n in nodes
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and compiles(n.value)
+    }
+    patterns = {name for name in patterns if bound.count(name) == 1 and name not in texts}
+    lines = _split_lines(content)
+    found: list[tuple[int, int, int]] = []
+    for test in (n.test for n in nodes if isinstance(n, ast.Assert)):
+        for call in _asserted_calls(test):
+            func = call.func
+            if not (isinstance(func, ast.Attribute) and func.attr in _REGEX_MATCH_METHODS and isinstance(func.value, ast.Name)):
+                continue
+            place = 0 if func.value.id in patterns else 1 if func.value.id == "re" else None
+            if place is None or len(call.args) <= place:
+                continue
+            text = call.args[place]
+            if not isinstance(text, ast.Constant) or text.lineno != text.end_lineno or text.lineno > len(lines):
+                continue
+            raw = lines[text.lineno - 1].encode("utf-8")
+            start = len(raw[: text.col_offset].decode("utf-8", "replace"))
+            end = len(raw[: text.end_col_offset].decode("utf-8", "replace"))
+            found.append((text.lineno, start, end))
+    return found
+
+
+def _rc39_only_tries_a_regex(plugin_path: Path, rel_path: object, content: str, line_no: int, hits: list[re.Match[str]]) -> bool:
+    """True iff every one of the ``hits`` on ``line_no`` lies in a string that a Python test only tries a pattern on."""
+    if not str(rel_path).endswith(".py"):
+        return False
+    spans = [(start, end) for number, start, end in _python_regex_subjects(content) if number == line_no]
+    if not all(any(start < hit.start() and hit.end() < end for start, end in spans) for hit in hits):
+        return False
+    # WHY: a file of the plugin with that name can take the place of the standard module.
+    return not any(plugin_path.rglob("re.py")) and not any(plugin_path.rglob("re/__init__.py"))
+
+
 def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
     """RC-65 (cloud IMDS), RC-39 (persistence), RC-70 (obfuscated exec),
     RC-164 (copy-only in-plugin script-write guard, issue #152)."""
@@ -10277,6 +10350,9 @@ def check_phase2e_extras(plugin_path: Path, report: ValidationReport) -> int:
                         _rc39_line_is_pure_launchd_removal(line)
                         or _rc39_markdown_inline_code_is_removal(rel_path, line)
                     ):
+                        continue
+                    # (`continue` here too: another pattern may match outside that string.)
+                    if _rc39_only_tries_a_regex(plugin_path, rel_path, content, line_no, list(pattern.finditer(line))):
                         continue
                     level = effective_severity("major", rel_path)
                     getattr(report, level)(
