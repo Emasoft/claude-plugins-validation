@@ -2,6 +2,33 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.7] - 2026-12-23
+
+### Bug Fixes
+
+- **skillaudit:** A long source comment is not an A2A injection because three far-apart words share its line (issue 348, TRDD-8N96WNU2)
+- **skillaudit:** A padded comment that names an agent channel is reported again (TRDD-8N96WNU2)
+- **skillaudit:** A guard regex and a fixed-flag check are not reconnaissance (issues 382, 385)
+- **skillaudit:** Withdraw the issue 382 clear and count every launch, network call and walk as a sink
+- **security:** RC-39 reports a shell startup append in every spelling of the home folder (TRDD-2FF386BN)
+- **skillaudit:** The loop variable of a detector table is checked in its own loop (issue 330, TRDD-Y91H194D)
+- **skillaudit:** A credential file name in a deny-list is reported again (issue 267, TRDD-GPG0I7A8)
+- **standardize:** An older publish.py can be updated again (issue 350, TRDD-HCDPJD6S)
+- **skillaudit:** State the real reason for no deny-list clear; test a failing registry call alone
+- **skillaudit:** A regex tested right after an arrow is not a command (TRDD-UVDX15V8, issue 386)
+- **skillaudit:** .exec( right on a regex literal is the regex method (TRDD-UVDX15V8)
+- **security:** Printed hints name CPV scripts by the path of the running install (TRDD-DH9JVMUC)
+- **security:** RC-39 follows a cd to the home folder to a later line (TRDD-2FF386BN)
+
+### Miscellaneous Tasks
+
+- Regenerate the self-hash manifests
+
+### Testing
+
+- Record what the issue 348 rule gives up (TRDD-8N96WNU2)
+- Run the generated oxlint step instead of reading it (issue 366, TRDD-96HOJ2W2)
+
 ## [5.39.6] - 2026-12-23
 
 ### Bug Fixes
