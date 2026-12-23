@@ -59,6 +59,7 @@ from cpv_scanner_cache import (
     get_scanner_version,
     sha256_of_args,
     tree_merkle,
+    version_probe_failure,
 )
 from cpv_validation_common import (
     ValidationReport,
@@ -3121,6 +3122,25 @@ def _config_fingerprint(lang: str, plugin_root: Path) -> str:
     return h.hexdigest()
 
 
+def _version_tools(lang: str) -> tuple[str, ...]:
+    """The tools whose version is part of the cache key of ``lang``."""
+    primary = _PRIMARY_TOOL.get(lang, lang)
+    return (primary, "oxlint") if lang == "javascript" else (primary,)
+
+
+def _unread_versions(lang: str) -> list[str]:
+    """One line per tool of ``lang`` whose version could not be read; call it after ``_build_cache_key``.
+
+    A tool the sandbox never runs (tool-not-verified) is left out: its own WARNING already says so.
+    """
+    failures = ((tool, version_probe_failure(tool)) for tool in _version_tools(lang))
+    return [
+        f"The version of {tool} could not be read ({why}); this lint result is not cached"
+        for tool, why in failures
+        if why and why != "tool-not-verified"
+    ]
+
+
 def _build_cache_key(
     lang: str,
     files: list[Path],
@@ -3134,7 +3154,8 @@ def _build_cache_key(
     Returns None for languages we don't model in ``_LANG_LINTER_ARGS``
     (defensive — every key from ``_DISPATCH`` is mapped today, but a
     new language added without a flag-list entry should miss the
-    cache rather than collide with another language's entry).
+    cache rather than collide with another language's entry), and when
+    the version of a tool in the key could not be read.
     """
     flag_list = _LANG_LINTER_ARGS.get(lang)
     if flag_list is None:
@@ -3176,6 +3197,8 @@ def _build_cache_key(
         scanner_version = f"stdlib-py{sys.version_info.major}.{sys.version_info.minor}"
     else:
         scanner_version = get_scanner_version(primary_tool, plugin_root)
+    if any(version_probe_failure(tool) for tool in _version_tools(lang)):
+        return None  # two results of different tool versions would share the key (TRDD-DRUU15TG)
 
     return CacheKey(
         target_id=f"{plugin_root}::{lang}",
@@ -3325,6 +3348,8 @@ def lint_repo(
         cache_key = _build_cache_key(
             lang, files, plugin_root, strict_missing_tools=strict_missing_tools, allow_compile=allow_compile
         )
+        for note in _unread_versions(lang):
+            local_report.info(note)
         if cache_key is not None:
             cached = cache.get(cache_key)
             if cached is not None and isinstance(cached.get("findings"), list):

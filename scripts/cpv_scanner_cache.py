@@ -52,6 +52,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -422,6 +423,9 @@ def tree_merkle(file_paths: list[Path], *, base: Path | None = None) -> str:
 # once per CPV invocation. Threading lock guards the dict because
 # Phase B linters run inside a ThreadPoolExecutor.
 _VERSION_CACHE: dict[str, str] = {}
+# Why an installed scanner is "unknown" in _VERSION_CACHE (version_probe_failure).
+_VERSION_FAILURES: dict[str, str] = {}
+_VERSION_NUMBER = re.compile(r"\d+\.\d+")
 _VERSION_LOCK = threading.Lock()
 # Per-scanner probe locks (audit NIT #12). The TOCTOU in the old code —
 # check-under-lock, RELEASE, then spawn the subprocess — let two threads
@@ -448,8 +452,8 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
     """Run ``<scanner_name> --version`` and return a normalised string.
 
     Cached per process (subsequent calls for the same scanner are O(1)). Returns ``"unknown"`` if the scanner
-    is not on PATH or its ``--version`` invocation fails - the cache key still partitions correctly, just with
-    less granularity.
+    is not on PATH or its version could not be read; ``version_probe_failure`` then gives the reason, and a result
+    of that scanner must not be cached.
 
     TRDD-Y633WUHQ: when ``target_root`` is given, the probe spawns through ``cpv_lint_sandbox.run_tool`` on a
     per-scanner mirror holding one CPV-written probe file, so a plugin under validation can never steer it (a
@@ -483,32 +487,50 @@ def get_scanner_version(scanner_name: str, target_root: str | os.PathLike[str] |
         else:
             argv = [scanner_name, "--version"]
 
-        raw = ""
+        failure: str | None = None
         if target_root is not None:
-            raw = _probe_version_sandboxed(scanner_name, argv, target_root)
+            raw, failure = _probe_version_sandboxed(scanner_name, argv, target_root)
         else:
+            raw = ""
             try:
                 result = subprocess.run(argv, capture_output=True, text=True, timeout=10)
-            except (subprocess.TimeoutExpired, OSError):
-                raw = ""
+            except subprocess.TimeoutExpired:
+                failure = "timed-out"
+            except OSError as exc:
+                failure = f"it could not be started ({exc.strerror or exc.errno})"
             else:
-                # Prefer stdout; fall back to stderr (gofmt prints --version to stderr).
-                raw = (result.stdout or result.stderr or "").strip()
-        # Take only the first non-empty line; trim whitespace.
-        version = "unknown"
-        for line in raw.splitlines():
-            stripped = line.strip()
-            if stripped:
-                version = stripped
-                break
+                if result.returncode:
+                    failure = f"it ended with exit code {result.returncode}"
+                else:
+                    # Prefer stdout; fall back to stderr (some tools print their version there).
+                    raw = (result.stdout or result.stderr or "").strip()
+        # WHY the first line WITH a version number (TRDD-DRUU15TG): the first line of shellcheck is its title, the
+        # same in every release, so an upgrade never changed the cache key.
+        version = next((s for line in raw.splitlines() if _VERSION_NUMBER.search(s := line.strip())), "unknown")
+        if failure is None and version == "unknown":
+            failure = "its output holds no version number"
 
         with _VERSION_LOCK:
             _VERSION_CACHE[scanner_name] = version
+            if failure is not None:
+                _VERSION_FAILURES[scanner_name] = failure
         return version
 
 
-def _probe_version_sandboxed(scanner_name: str, argv: list[str], target_root: str | os.PathLike[str]) -> str:
-    """``<scanner> --version`` through the lint sandbox; "" when the sandbox refuses or the tool is unknown.
+def version_probe_failure(scanner_name: str) -> str | None:
+    """Why the version of an INSTALLED scanner could not be read by the last probe, or None.
+
+    WHY (TRDD-DRUU15TG): "unknown" is one value for every failure, so two results of different tool versions would
+    share one cache entry. A caller must not cache a result while this returns a reason.
+    """
+    with _VERSION_LOCK:
+        return _VERSION_FAILURES.get(scanner_name)
+
+
+def _probe_version_sandboxed(
+    scanner_name: str, argv: list[str], target_root: str | os.PathLike[str]
+) -> tuple[str, str | None]:
+    """``<scanner> --version`` through the lint sandbox, as (output, None) or ("", why it could not be read).
 
     WHY one CPV-written probe file: run_tool spawns nothing for an empty file list, and the file is written by
     CPV into the private mirror, never copied from the plugin, so the probe cannot read plugin content.
@@ -516,7 +538,7 @@ def _probe_version_sandboxed(scanner_name: str, argv: list[str], target_root: st
     import cpv_lint_sandbox as lint_sandbox
 
     if scanner_name not in lint_sandbox.TOOL_POLICY:
-        return ""
+        return "", "the lint sandbox has no policy for it"
     try:
         with lint_sandbox.build_mirror(target_root, [], scanner_name, label="version") as mirror:
             probe = mirror.root / "cpv-version-probe.txt"
@@ -533,9 +555,14 @@ def _probe_version_sandboxed(scanner_name: str, argv: list[str], target_root: st
                 timeout=10,
                 extra_args=tuple(argv[1:]) or ("--version",),
             )
-    except (lint_sandbox.SandboxError, OSError):
-        return ""
-    return "\n".join(p for p in (result.stdout, result.stderr) if p).strip()
+    except (lint_sandbox.SandboxError, OSError) as exc:
+        return "", str(exc) or type(exc).__name__
+    if result.returncode:
+        return "", f"it ended with exit code {result.returncode}"
+    if result.returncode is None:
+        # Nothing ran to its end: a refusal, a timeout or a cut-short run. What was printed until then is no version.
+        return "", ", ".join(r.code for r in result.rows) or "it did not run to its end"
+    return "\n".join(p for p in (result.stdout, result.stderr) if p).strip(), None
 
 def _is_own_repo(target_root: str | os.PathLike[str]) -> bool:
     """True only when ``target_root`` IS the CPV checkout holding the running scripts (inode identity, never a name)."""
@@ -555,3 +582,4 @@ def reset_version_cache() -> None:
     """
     with _VERSION_LOCK:
         _VERSION_CACHE.clear()
+        _VERSION_FAILURES.clear()

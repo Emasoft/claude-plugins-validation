@@ -21,11 +21,15 @@ All tests use a per-test ``tmp_path`` cache dir so the user's real
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 # tests/conftest.py adds scripts/ to sys.path; defensive duplicate so
 # the file works when collected in isolation.
@@ -33,6 +37,7 @@ scripts_dir = Path(__file__).parent.parent / "scripts"
 if str(scripts_dir) not in sys.path:
     sys.path.insert(0, str(scripts_dir))
 
+import cpv_scanner_cache  # noqa: E402
 from cpv_scanner_cache import (  # noqa: E402
     CacheKey,
     ScannerCache,
@@ -41,6 +46,7 @@ from cpv_scanner_cache import (  # noqa: E402
     sha256_of_args,
     sha256_of_file,
     tree_merkle,
+    version_probe_failure,
 )
 
 # ---------------------------------------------------------------------------
@@ -406,9 +412,120 @@ def test_sandboxed_version_probe_matches_the_plain_probe(tmp_path: Path) -> None
         plain = get_scanner_version(tool)
         reset_version_cache()
         sandboxed = get_scanner_version(tool, tmp_path)
+        why = version_probe_failure(tool)
         reset_version_cache()
-        if plain == "unknown":
+        if plain == "unknown" or why == "timed-out":  # a slow machine is no verdict on the sandbox; a refusal is
             continue
         checked += 1
-        assert sandboxed == plain, f"{tool}: sandboxed probe {sandboxed!r} != plain {plain!r}"
+        assert sandboxed == plain, f"{tool}: sandboxed probe {sandboxed!r} ({why}) != plain {plain!r}"
     assert checked >= 1, "no measured tool was installed, so the probe was not exercised"
+
+
+# ---------------------------------------------------------------- a version that could not be read (TRDD-DRUU15TG)
+
+
+def _fake_tool(folder: Path, body: str) -> None:
+    folder.mkdir(exist_ok=True)
+    tool = folder / "cpv-fake-tool"
+    tool.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    tool.chmod(0o755)
+
+
+@pytest.fixture
+def fake_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    reset_version_cache()
+    yield tmp_path / "bin"
+    reset_version_cache()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake tool is a shell script")
+def test_the_version_is_the_line_that_holds_a_number(fake_bin: Path) -> None:
+    """shellcheck prints its title first, the same in every release: an upgrade must change the version."""
+    seen = []
+    for number in ("0.10.0", "0.11.0"):
+        _fake_tool(fake_bin, f"echo 'Fake - analysis tool'\necho 'version: {number}'\n")
+        reset_version_cache()
+        seen.append(get_scanner_version("cpv-fake-tool"))
+        assert version_probe_failure("cpv-fake-tool") is None
+    assert seen == ["version: 0.10.0", "version: 0.11.0"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the fake tool is a shell script")
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [("echo 'broken 1.2.3'\nexit 3\n", "exit code 3"), ("echo 'no number here'\n", "no version number"), ("", "no version number")],
+    ids=["non-zero-exit", "no-number", "no-output"],
+)
+def test_a_version_that_cannot_be_read_keeps_its_reason(fake_bin: Path, body: str, reason: str) -> None:
+    _fake_tool(fake_bin, body)
+    assert get_scanner_version("cpv-fake-tool") == "unknown"
+    assert reason in (version_probe_failure("cpv-fake-tool") or "")
+
+
+def test_a_missing_tool_is_unknown_without_a_failure() -> None:
+    reset_version_cache()
+    assert get_scanner_version("cpv-no-such-tool") == "unknown"
+    assert version_probe_failure("cpv-no-such-tool") is None
+
+
+@pytest.mark.parametrize("probe", ["plain", "sandboxed"])
+def test_a_slow_version_probe_says_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe: str) -> None:
+    import cpv_lint_sandbox as lint_sandbox
+
+    reset_version_cache()
+    monkeypatch.setattr(cpv_scanner_cache, "safe_which", lambda _name: "/usr/bin/yamllint")
+    if probe == "plain":
+        def slow(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+        monkeypatch.setattr(cpv_scanner_cache.subprocess, "run", slow)
+        assert get_scanner_version("yamllint") == "unknown"
+    else:
+        row = lint_sandbox.SandboxRow("MAJOR", "timed-out", "slow", None, "yamllint")
+        cut = lint_sandbox.ToolResult("yamllint", None, stdout="yamllint 9.9", rows=[row])
+        monkeypatch.setattr(lint_sandbox, "run_tool", lambda *a, **k: cut)
+        assert get_scanner_version("yamllint", tmp_path) == "unknown"
+    assert version_probe_failure("yamllint") == "timed-out"
+    reset_version_cache()
+
+
+@pytest.mark.parametrize(("lang", "tool"), [("yaml", "yamllint"), ("javascript", "eslint"), ("javascript", "oxlint")])
+def test_a_lint_result_has_no_cache_key_without_a_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lang: str, tool: str
+) -> None:
+    import cpv_lint_engine as engine
+
+    source = tmp_path / "a.txt"
+    source.write_text("x\n", encoding="utf-8")
+    versions = {"yamllint": "yamllint 1.0", "eslint": "v1.0", "oxlint": "Version: 1.0"}
+    monkeypatch.setattr(cpv_scanner_cache, "_VERSION_CACHE", dict(versions))
+    monkeypatch.setattr(cpv_scanner_cache, "_VERSION_FAILURES", {})
+    assert engine._build_cache_key(lang, [source], tmp_path, strict_missing_tools=True) is not None
+    assert engine._unread_versions(lang) == []
+    monkeypatch.setattr(cpv_scanner_cache, "_VERSION_CACHE", {**versions, tool: "unknown"})
+    monkeypatch.setattr(cpv_scanner_cache, "_VERSION_FAILURES", {tool: "timed-out"})
+    assert engine._build_cache_key(lang, [source], tmp_path, strict_missing_tools=True) is None
+    assert [tool in line and "timed-out" in line for line in engine._unread_versions(lang)] == [True]
+
+
+@pytest.mark.parametrize(("why", "scans"), [(None, 1), ("timed-out", 2)], ids=["version-read", "version-not-read"])
+def test_a_security_scanner_is_cached_only_with_a_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str | None, scans: int
+) -> None:
+    import validate_security as security
+
+    plugin = tmp_path / "plugin"
+    (plugin / ".claude-plugin").mkdir(parents=True)
+    (plugin / ".claude-plugin" / "plugin.json").write_text("{\"name\": \"p\"}", encoding="utf-8")
+    ran = []
+    # Only tirith is "installed", and it is this stand-in: no external scanner runs.
+    monkeypatch.setattr(security, "safe_which", lambda name: "/usr/bin/tirith" if name == "tirith" else None)
+    monkeypatch.setattr(security, "check_tirith_scanner", lambda *_a: ran.append(1) or 0)
+    monkeypatch.setattr(security, "get_scanner_version", lambda _name: "unknown" if why else "tirith 1.0")
+    monkeypatch.setattr(security, "version_probe_failure", lambda _name: why)
+    cache = ScannerCache(cache_dir=tmp_path / "cache")
+    for _ in range(2):
+        report = security.validate_security(plugin, enable_trufflehog=False, enable_semgrep=False, cache=cache)
+        assert any("tirith could not be read" in r.message for r in report.results) is (why is not None)
+    assert len(ran) == scans

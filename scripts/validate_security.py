@@ -90,6 +90,7 @@ from cpv_scanner_cache import (
     get_scanner_version,
     sha256_of_args,
     tree_merkle,
+    version_probe_failure,
 )
 from cpv_validation_common import (
     CLOUD_IMDS_PATTERNS,
@@ -11685,6 +11686,11 @@ def validate_security(
         _mark_scan_incomplete(scanner_name, False)
         merkle = _compute_tree_merkle()
         version = get_scanner_version(scanner_name)
+        why = version_probe_failure(scanner_name)
+        if why is not None:
+            # Results of two scanner versions would share the key, so nothing is read or stored (TRDD-DRUU15TG).
+            local_report.info(f"The version of {scanner_name} could not be read ({why}); its result is not cached")
+            return int(scanner_fn(plugin_path, local_report))
         # Bake plugin_path into the args hash so two plugins with
         # IDENTICAL trees but different on-disk paths still get
         # distinct entries. trufflehog's `--no-update` and similar
