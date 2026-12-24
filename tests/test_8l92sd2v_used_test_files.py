@@ -237,7 +237,6 @@ NAMED = "Run lib/run.js --config conf/{}\n"
         ("a.yaml", "go: python3 -q \"tests/*.py\"\n"),
         ("a.yaml", "steps:\n  - python3 tests/**/*.py\n"),
         ("a.json", "{\"go\": \"sh -c 'python3 tests/*.py'\"}"),
-        ("package.json", "{\"scripts\": {\"go\": \"tests/*.py\"}}"),
         ("a.toml", "[tool.x]\ngo = \"F=tests/*.py; python3 $F\"\n"),
         ("a.toml", "[tool.x]\ngo = \"true && (tests/*.py)\"\n"),
         ("a.toml", "[tool.x]\ngo = \"$(tests/*.py)\"\n"),
@@ -247,6 +246,8 @@ NAMED = "Run lib/run.js --config conf/{}\n"
         ("a.yaml", "go: F=\"tests/*.py\"; sh $F\n"),
         ("a.yaml", "include: [src/*.py, tests/*.py]\n"),
         ("a.yaml", "exclude: |\n  sh tests/*.py\n"),
+        ("rules.yaml", "rules:\n  - path: \"tests/**/*.py\"\n"),
+        (".llm-ext/rules.yaml", "rules:\n  - go: \"tests/**/*.py\"\n"),
         ("a.toml", "go = 'F=\"tests/*.py\"; sh $F'\n"),
         ("a.toml", "go = \"tests/g*.py --all\"\n"),
         ("a.toml", "go = \"tests/*.py | xargs sh\"\n"),
@@ -260,6 +261,11 @@ NAMED = "Run lib/run.js --config conf/{}\n"
         ("codecov.yml", "ignore:\n  - src/**\nafter:\n  - tests/*.py\n"),
         ("vitest.config.ts", "import { execSync } from \"child_process\"\nexecSync(\"python3 tests/*.py\")\n"),
         ("jest.config.js", "run([\"python3\", \"tests/*.py\"])\n"),
+        ("vitest.config.ts", "export default { test: { include: [\"tests/a.py\"], globalSetup: [\"tests/go.py\"] } }\n"),
+        ("pyproject.toml", "[tool.poe.tasks]\ngo = \"tests/go.py\"\n"),
+        (".gitleaks.toml", "[allowlist]\ngo = '''tests/go.py'''\n"),
+        (".gitleaks.toml", "[allowlist]\npaths = '''\nsh tests/go.py\n'''\n"),
+        ("jest.config.js", "module.exports = { testMatch: [\"src/*.js\"], globalSetup: \"./tests/go.py\" }\n"),
     ],
 )
 def test_a_glob_that_a_configuration_starts_counts(tmp_path: Path, name: str, text: str) -> None:
@@ -274,11 +280,20 @@ def test_a_glob_that_a_configuration_starts_counts(tmp_path: Path, name: str, te
         ("pyproject.toml", "[tool.mypy]\nexclude = [\"scripts/**\", \"tests/**\"]\n"),
         ("pyproject.toml", "[tool.hatch.build]\ninclude = [\n  \"scripts/**\",\n  \"tests/*.py\",\n]\n"),
         ("tsconfig.json", "{\"include\": [\"src/**\", \"tests/*\"], \"exclude\": [\"tests/**\"]}"),
+        ("tsconfig.json", "{\n  \"_comment\": \"Editors only: tests/**/* is \\\"not\\\" compiled, see a.json\",\n  \"include\": [\"src/**\"]\n}"),
         ("setup.cfg", "[flake8]\nper-file-ignores = tests/*.py: E501\n"),
         ("ruff.toml", "[lint.per-file-ignores]\n\"scripts/run.py\" = [\n  \"E1\",\n]\n\"tests/**\" = [\"E501\"]\n"),
         (".mega-linter.yml", "exclude: [src/*.py, tests/*.py]\n"),
         ("codecov.yml", "ignore:\n  - tests/**\n  - \"tests/*.py\"\n"),
+        (".llm-ext/rules.yaml", "rules:\n  - path: \"tests/**/*.py\"\n    rule: \"Judge tests on their assertions only.\"\n"),
         ("vitest.config.ts", "export default { test: { include: [\"tests/**/*.py\"] } }\n"),
+        ("vitest.config.ts", "export default {\n  test: {\n    include: [\n      // the slow one\n      'tests/a.py',\n      'tests/go.py',\n    ],\n  },\n}\n"),
+        ("tsconfig.json", "{\"exclude\": [\"tests/go.py\"]}"),
+        ("ruff.toml", "# tests/go.py is old\nexclude = [\"src\"]\n"),
+        (".gitleaks.toml", "[allowlist]\n# made-up keys in tests/go.py\npaths = [\n  '''src/a.py''',\n  '''tests/go.py''',\n]\n"),
+        (".gitleaks.toml", "[[allowlists]]\ndescription = \"tests/go.py: a made-up key, it's harmless\"\n"),
+        ("vitest.config.ts", "export default { test: { include: [\n" + "".join(f"  \"src/a{i}.test.ts\",\n" for i in range(2000)) + "  \"tests/go.py\",\n] } }\n"),
+        ("pyproject.toml", "[tool.ruff]\nexclude = [\"tests/go.py\"]\n"),
     ],
 )
 def test_a_glob_that_only_picks_files_does_not_count(tmp_path: Path, name: str, text: str) -> None:
@@ -390,8 +405,14 @@ def test_the_length_of_a_settings_file_counts_towards_the_limit(tmp_path: Path) 
         {"skills/s/SKILL.md": SKILL + "scripts " * 100_000, "skills/s/scripts/test_go.py": "x"},
         {"scripts/run.sh": "ruff.toml", "ruff.toml": "exclude = [" + "\"tests/*.py\", " * 50_000 + "]", "tests/go.py": "x"},
         {"scripts/run.sh": "ruff.toml", "ruff.toml": "exclude = [\n" + "".join(f"\"tests/a{i}*.py\",\n" for i in range(5000)) + "]", "tests/go.py": "x"},
+        {
+            "scripts/run.sh": "ruff.toml",
+            "ruff.toml": "exclude = [\n" + "".join(f"\"tests/a{i}.py\",\n" for i in range(3000)) + "]",
+            **{f"tests/a{i}.py": "x" for i in range(3000)},
+        },
+        {"scripts/run.sh": "ruff.toml", "ruff.toml": ("exclude = [" + "\"tests/a*.py\", " * 600 + "]\n") * 300, "tests/go.py": "x"},
     ],
-    ids=["stars in a name", "stars for folders", "long Markdown line", "long settings line", "many settings lines"],
+    ids=["stars in a name", "stars for folders", "long Markdown line", "long settings line", "many settings lines", "many names", "many long lines"],
 )
 def test_no_text_of_a_plugin_stalls_the_rule(tmp_path: Path, files: dict[str, str]) -> None:
     """Twelve stars in one name took over 100 s: one line of a plugin could stop the scan."""
@@ -475,6 +496,112 @@ def test_code_that_is_run_is_neither_data_nor_a_document(tmp_path: Path, rel: st
 def test_a_document_or_data_file_that_code_names_is_no_test(tmp_path: Path, rel: str) -> None:
     """design/specs/ marked 40 documents, __fixtures__/ 118 JSON files."""
     assert _used(_plugin(tmp_path, {"scripts/run.sh": f"cat {rel}\n", rel: "x\n"})) == set()
+
+
+PACKAGE = json.dumps({"scripts": {"test": "node --test tests/*.js", "go": "npm run deep", "deep": "node tests/go.js", "lint": "eslint tests/go.js"}})
+
+
+def _hook(command: str) -> str:
+    return json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}})
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"package.json": json.dumps({"scripts": {when: "node tests/go.js"}})}
+        for when in ("preinstall", "install", "postinstall", "prepare", "prepublish", "prepack", "dependencies")
+    ]
+    + [
+        {"package.json": PACKAGE, "hooks/hooks.json": _hook(command)}
+        for command in (
+            "npm test", "npm t", "npm run test", "npm run-script go", "npm --prefix \"${CLAUDE_PLUGIN_ROOT}\" run go", "npm run -s go",
+            "npm -s test", "pnpm go", "yarn go", "yarn run deep", "bun run test", "cd x && npm run go -- --all", "node --run go",
+        )
+    ]
+    + [
+        {"package.json": PACKAGE, "skills/s/SKILL.md": SKILL + "Then `npm run go`.\n"},
+        {"package.json": PACKAGE, "scripts/a.sh": "npm test\n"},
+        {"package.json": PACKAGE, ".mcp.json": json.dumps({"mcpServers": {"m": {"command": "npm", "args": ["run", "go"]}}})},
+        {"web/package.json": PACKAGE, "scripts/a.py": "os.system(\"npm --prefix web run go\")\n"},
+        {"package.json": PACKAGE, "scripts/a.py": "os.system(\"cd x; A=1 sudo npm test\")\n"},
+        {"package.json": PACKAGE, "lib/a.ts": "execSync(`npm test`)\n"},
+        {"package.json": PACKAGE, "lib/a.js": "const c = 'cd web && yarn go'\n"},
+        {"package.json": json.dumps({"scripts": {"postinstall": "npm run go", "go": "node tests/go.js"}})},
+    ],
+)
+def test_a_package_script_that_something_starts_counts(tmp_path: Path, files: dict[str, str]) -> None:
+    assert _used(_plugin(tmp_path, {**files, "tests/go.js": JS})) == {"tests/go.js"}
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {},
+        {"scripts/a.py": "\"\"\"Run npm test first.\"\"\"\n# npm run go\nx = 1\n"},
+        {"scripts/a.sh": "# npm test\nnpm install\nnpm run build\n"},
+        {"skills/s/SKILL.md": SKILL + "The npm package has a test, a lint and a go script.\n"},
+        {"skills/s/SKILL.md": SKILL + "Run `npm run build`.\n"},
+        {"scripts/publish.py": "VERSION_FILES = [\"package.json\", \"scripts/package.json\"]\n"},
+        {"hooks/a.ts": "const TEST = /\\b(npm (run )?test|yarn test|bun test|node --test)\\b/\n"},
+        {"src/a.ts": "const why = \"the default `npm test` ran it, and `npm run go` too\"\n"},
+        {"rules/a.md": "Read design/tasks/*.md first.\n", "design/tasks/b-npm-test.md": "Then npm test ran.\n"},
+    ],
+)
+def test_a_package_script_that_nothing_starts_does_not_count(tmp_path: Path, more: dict[str, str]) -> None:
+    """"test": "vitest run src/a.test.ts" made 385 unit tests of llm-externalizer count: 1194 false rows."""
+    assert _used(_plugin(tmp_path, {"package.json": PACKAGE, "tests/go.js": JS, **more})) == set()
+
+
+OVER_LINES = "const a = `x ${\n  f(\"y\")\n} it's`\nconst b = `\nthe user's text\n`\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "used"),
+    [
+        ("// see tests/go.js\n", False),
+        ("/** as\n * tests/go.js shows,\n * it is `odd` */\n", False),
+        ("run(`node tests/go.js`)\n", True),
+        ("run(`\n// first\nnode tests/go.js\n`)\n", True),
+        ("run(`\n// ${\"`\"}\nnode tests/go.js\n`)\n", True),
+        ("const r = /[`]/\nrun(`\n// node tests/go.js\n`)\n", True),
+        ("run(`cd x ${`node a // ; node tests/go.js`}`)\n", True),
+        ("const b = `${c ? `x ${d}` : \"\"}`  // see tests/go.js\n", False),
+        ("const b = c / 2 // tests/go.js / 3\n", False),
+        ("const b = f(c) / 2 // half\n// see tests/go.js\n", False),
+        ("if (a) /x//2; run(\"node tests/go.js\")\n", True),
+        ("if (a) /x//2; const c = `\n// ${1}`; run(\"node tests/go.js\")\n", True),
+        ("const b = /[`\"/*]/.test(c) // tests/go.js\n", False),
+        ("const b = c.map((d) => d / 2) // tests/go.js, it's one\n", False),
+        ("const r = /[/*]/\nrun(\"node tests/go.js\") // */\n", True),
+        ("if (a) /[/*]/.test(b)\nrun(\"node tests/go.js\") /* */\n", True),
+        ("const c = a + /[/*]/.source\nrun(\"node tests/go.js\") /* */\n", True),
+        ("run(\"cd x; // \\\"; node tests/go.js\")\n", True),
+        ("#!/usr/bin/env node\nrun(`node tests/go.js`)\n", True),
+        ("const c = `a ${{b: `}`}.b} // ` + run(`node tests/go.js`)\n", True),
+        ("run(`cd x ${`\nnode a // ; node tests/go.js\n`}`)\n", True),
+        ("run(`cd ${\"}\" + `node a // ; node tests/go.js`}`)\n", True),
+        ("run(`cd ${a.replace(/'/g, \"\") + '}' + `node a // ; node tests/go.js`}`)\n", True),
+    ],
+)
+@pytest.mark.parametrize("above", ["", OVER_LINES])
+def test_a_comment_in_a_program_with_long_strings_does_not_count(tmp_path: Path, above: str, text: str, used: bool) -> None:
+    """A template string over several lines kept all comments of the file: 385 unit tests of llm-externalizer counted."""
+    root = _plugin(tmp_path, {"lib/a.ts": above + text, "tests/go.js": JS})
+    assert _used(root) == ({"tests/go.js"} if used else set())
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "used"),
+    [
+        ("a.tsx", "const v = <a>http://x</a>; run(\"node tests/go.js\")\n", True),
+        ("a.js", "const v = (<>http://x</>); run(\"node tests/go.js\")\n", True),
+        ("a.tsx", "// see tests/go.js\nconst v = f(a < b)\n", False),
+        ("a.ts", "const v = <T,>(a: T) => a // see tests/go.js\n", False),
+    ],
+)
+def test_text_between_tags_is_no_comment(tmp_path: Path, name: str, text: str, used: bool) -> None:
+    root = _plugin(tmp_path, {f"lib/{name}": text, "tests/go.js": JS})
+    assert _used(root) == ({"tests/go.js"} if used else set())
 
 
 CI = "jobs: {t: {steps: [{run: python3 tests/go.py}]}}\n"

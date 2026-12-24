@@ -7227,13 +7227,15 @@ def _without_suffixes(name: str) -> str:
     return name.rsplit(".", 1)[0] if "." in name.strip(".") else name
 
 
+def _path_parts(word: str) -> tuple[str, ...]:
+    path = posixpath.normpath(word.replace("\\", "/").rstrip(".,"))
+    return tuple(p for p in path.split("/") if p not in ("", ".", ".."))
+
+
 def _named_paths(text: str) -> set[tuple[str, ...]]:
     """The parts of each path, file name and Python module that ``text`` names. A variable may stand for any folder."""
     words = set(_PATH_WORD_RE.findall(re.sub(r"\$\{?\w+\}?", " ", text)))
-    found = {
-        tuple(p for p in posixpath.normpath(w.replace("\\", "/").rstrip(".,")).split("/") if p not in ("", ".", ".."))
-        for w in words
-    }
+    found = {_path_parts(w) for w in words}
     # tests.go, as in "python3 -m tests.go" and "import tests.go", is the file tests/go.py.
     found |= {tuple(w.split(".")) for w in words if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", w)}
     return found - {()}
@@ -7272,10 +7274,12 @@ def _has_test_path(rel: str) -> bool:
     """True iff the path of ``rel`` alone can exempt it: a test, or code in a folder of data or documents."""
     parts = rel.lower().split("/")  # the classifiers ignore letter case
     folders, name = "".join(f"{part}/" for part in parts[:-1]), _code_name(parts[-1])
-    if any(p.search(rel) for p in TEST_PATH_PATTERNS) or _TEST_NAME_RE.search(parts[-1]):
+    if any(p.search(rel) for p in TEST_PATH_PATTERNS) or parts[-1].startswith("test-"):
         return True
-    if not _is_code(name):
+    if not _is_code(name):  # a document called port-the-npm-test.md is exempt nowhere
         return not (_TEST_FOLDERS - _CODE_ONLY_FOLDERS).isdisjoint(parts)
+    if _TEST_NAME_RE.search(parts[-1]):
+        return True
     # LICENSE and README without a suffix are documents, not scripts.
     where = parts[-1] if "." in name else ""
     return (
@@ -7334,7 +7338,7 @@ def _without_comments(source: str, suffix: str) -> str:
     # Local import: only a plugin with such a file needs it.
     from _skillaudit_typescript_context import js_without_comments
 
-    return js_without_comments(source)
+    return js_without_comments(source, tags=suffix not in ("ts", "mts", "cts"))
 
 
 def _is_code(name: str) -> bool:
@@ -7345,7 +7349,7 @@ def _is_code(name: str) -> bool:
 # describe a launch instead ("after another word", "under a key named command") each left a way around them.
 # The tools whose settings pick files and start none of them, by file name and, in a shared file, by section.
 _PICKING_FILE_RE = re.compile(
-    r"\.?(?:tsconfig|jsconfig|cspell|jscpd|biome|codecov|mega-linter|markdownlint(?:-cli2)?|eslintrc|prettierrc|ruff|"
+    r"\.?(?:tsconfig|jsconfig|cspell|jscpd|biome|codecov|gitleaks|mega-linter|markdownlint(?:-cli2)?|eslintrc|prettierrc|ruff|"
     r"mypy|pytest|coverage|vitest|jest|eslint|prettier|tsup)(?:\.[\w-]+)*\.(?:json|jsonc|ya?ml|toml|ini|cfg|[cm]?[jt]s)"
 )
 _PICKING_SECTION_RE = re.compile(
@@ -7355,67 +7359,90 @@ _PICKING_SECTION_RE = re.compile(
 _PICKING_KEYS: frozenset[str] = frozenset(
     "include exclude extend-include extend-exclude force-exclude only-include exclude_dirs omit testpaths testmatch "
     "testpathignorepatterns collectcoveragefrom coveragepathignorepatterns coverage ignore ignores ignorepatterns "
-    "ignorepaths per-file-ignores packages files".split()
+    "ignorepaths per-file-ignores packages files path paths".split()
 )
 _LIST_SO_FAR = r"\[?\s*(?:(?:\"[^\"]*\"|'[^']*'|[\w./*@-]+)\s*,\s*)*"
-_KEY_THEN_LIST_RE = re.compile(rf"(?:^|[{{,])\s*[\"']?([\w.-]+)[\"']?\s*[=:]\s*{_LIST_SO_FAR}$")
+_KEY_THEN_LIST_RE = re.compile(rf"(?:^|[{{,])\s*(?:-\s+)?[\"']?([\w.-]+)[\"']?\s*[=:]\s*{_LIST_SO_FAR}$")
 _ONLY_A_LIST_RE = re.compile(rf"\s*(?:-\s+)?{_LIST_SO_FAR}$")
 
 
 _PICKING_BY_SECTION = ("pyproject.toml", "setup.cfg", "tox.ini")
 
 
-def _picks_files(name: str) -> bool:
-    return name in _PICKING_BY_SECTION or _PICKING_FILE_RE.fullmatch(name) is not None
+def _picks_files(rel: str) -> bool:
+    name = rel.rsplit("/", 1)[-1].lower()
+    return (
+        name in _PICKING_BY_SECTION
+        or _PICKING_FILE_RE.fullmatch(name) is not None
+        or f"/{rel}".lower().endswith("/.llm-ext/rules.yaml")  # the review rules of llm-ext, one per path
+    )
 
-def _glob_only_picks_files(text: str, glob: str, rel: str) -> bool:
-    """True iff each ``glob`` of the settings file ``rel`` (its ``text`` in lower case) stands where a known tool reads
-    a pattern: as a key ("tests/**" = ["E501"]) or in the list of a key such as exclude. Any doubt gives False."""
+
+_COMMENT_ENTRY_RE = re.compile(r"^\s*\"_comment\"\s*:\s*\"(?:[^\"\\]|\\.)*\"\s*,?\s*$", re.MULTILINE)
+_DESCRIPTION_RE = re.compile(r"\s*[\"']?description[\"']?\s*[=:]\s*(?:\"[^\"]*|'[^']*)")
+
+
+# A name is judged by the rest of its line: beyond these sizes it counts as doubt, so that no settings file can stall the
+# scan (2000 globs, each compared with all lines, took 11 s).
+_LONG_LINE = 10_000
+_MOST_COMPARISONS = 1_500_000  # for all files of a plugin; past it every test file counts as used
+
+
+def _only_picked(text: str, rel: str, wanted: set[tuple[str, ...]], spent: list[int]) -> set[tuple[str, ...]]:
+    """Those of the ``wanted`` names and globs that the settings file ``rel`` (its ``text`` in lower case) has only where
+    a known tool reads a pattern: as a key ("tests/**" = ["E501"]), in the list of a key such as exclude, or in a
+    comment. Any doubt leaves a name out."""
     name = rel.rsplit("/", 1)[-1].lower()
     known = name not in _PICKING_BY_SECTION
-    # First the name: looking for each glob of a large bundle in its text took seconds.
-    if not _picks_files(name) or glob not in text:
-        return False
-    if "\"\"\"" in text or "'''" in text or re.search(r"[|>][+-]?\d?\s*$", text, re.MULTILINE):
-        return False  # text over several lines can be a script that looks like settings
+    if not wanted or not _picks_files(rel):
+        return set()
+    seen: set[tuple[str, ...]] = set()
+    if known:  # "_comment": "tests/**/* is not compiled" is a note to the reader
+        seen |= {_path_parts(word) for note in _COMMENT_ENTRY_RE.findall(text) for word in _PATH_WORD_RE.findall(note)}
+        text = _COMMENT_ENTRY_RE.sub("", text)
+    over_lines = any(line.count(quote) % 2 for line in text.split("\n") for quote in ("\"\"\"", "'''"))
+    text = re.sub("'''|\"\"\"", lambda m: m[0][0], text)
+    if over_lines or re.search(r"[|>][+-]?\d?\s*$", text, re.MULTILINE):
+        return set()  # text over several lines can be a script that looks like settings
+    hash_comments = name.endswith((".toml", ".yaml", ".yml", ".cfg", ".ini"))
+    started: set[tuple[str, ...]] = set()
     inside = known
     opened = ""  # the key whose list goes on over the next lines
     for line in text.split("\n"):
-        if len(line) > _LONG_LINE:
-            return False
+        if len(line) > _LONG_LINE or spent[0] > _MOST_COMPARISONS:
+            return set()
+        if hash_comments and re.match(r"\s*#", line):
+            seen |= {_path_parts(word) for word in _PATH_WORD_RE.findall(line)}
+            continue
         if re.match(r"\s*\[{1,2}[a-z]", line) and "\"" not in line:
             inside, opened = known or _PICKING_SECTION_RE.match(line) is not None, ""
             continue
-        at = line.find(glob)
-        while at >= 0:
-            left = re.sub(r"[\w./@-]*$", "", line[:at])
-            right = line[at + len(glob) :]
+        for word in _PATH_WORD_RE.finditer(line):
+            parts = _path_parts(word[0])
+            if parts not in wanted:
+                continue
+            spent[0] += len(line) // 4
+            seen.add(parts)
+            left, right = line[: word.start()], line[word.end() :]
+            if inside and _DESCRIPTION_RE.fullmatch(left):
+                continue  # description = "go.test.ts: a made-up key"
             if left[-1:] in ("\"", "'") and left[:-1].count(left[-1]) % 2 == 0:
                 quote, left = left[-1], left[:-1]
-                if quote not in right:
-                    return False
-                rest, right = right.split(quote, 1)
-                if re.fullmatch(r"[\w./*{},-]*", rest) is None:
-                    return False
+                rest, closed, right = right.partition(quote)
+                if not closed or re.fullmatch(r"[\w./*{},-]*", rest) is None:
+                    started.add(parts)
+                    continue
             key = _KEY_THEN_LIST_RE.search(left)
             is_key = re.fullmatch(r"\s*\{?\s*", left) and re.match(r"\s*[=:]", right)
             named = key.group(1) if key else opened if _ONLY_A_LIST_RE.fullmatch(left) else ""
             if not inside or not (is_key or named in _PICKING_KEYS):
-                return False
-            at = line.find(glob, at + 1)
+                started.add(parts)
         start = re.search(r"(?:^|[{,])\s*[\"']?([\w.-]+)[\"']?\s*[=:]\s*\[?\s*$", line)
         if start:
             opened = start.group(1)
         elif re.match(r"\s*[\]})]", line) or re.search(r"[=:]", line):
             opened = ""
-    return True
-
-
-# A glob is judged by the rest of its line, and each by all lines: beyond these sizes it counts as doubt, so that no
-# settings file can stall the scan (2000 globs took 11 s).
-_LONG_LINE = 10_000
-_MOST_COMPARISONS = 1_500_000  # for all files of a plugin; past it every test file counts as used
-
+    return seen - started
 
 _LETTER_ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|u\{0{0,4}([0-9a-fA-F]{2})\}|x([0-9a-fA-F]{2}))")
 
@@ -7446,10 +7473,23 @@ def _suffix_of(rel: str) -> str:
 def _read_by_a_shell(rel: str, instructions: bool) -> tuple[bool, bool]:
     """Whether a shell reads the commands in ``rel``, and whether it runs them as they stand. Claude runs those in
     Markdown, and there find and cd mostly speak of the project of the user."""
-    name, suffix = rel.rsplit("/", 1)[-1].lower(), _suffix_of(rel)
-    if instructions and not _picks_files(name):
+    suffix = _suffix_of(rel)
+    if instructions and not _picks_files(rel):
         return True, suffix not in ("md", "markdown")
     return suffix in _SHELL_SUFFIXES, suffix in _SHELL_SUFFIXES
+
+
+def _what_runs(source: str, suffix: str) -> str:
+    """``source`` without its comments and docstrings."""
+    return _without_comments(_without_docstrings(source) if suffix == "py" else source, suffix)
+
+
+def _source_text(path: Path) -> str:
+    """The text of a file, empty when it cannot be read or is too large for a source."""
+    try:
+        return "" if path.stat().st_size > _USED_MAX_BYTES else path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
 
 
 def _json_as_text(text: str) -> str:
@@ -7461,6 +7501,8 @@ def _json_as_text(text: str) -> str:
     while todo:
         value = todo.pop()
         if isinstance(value, dict):
+            if isinstance(value.get("command"), str) and isinstance(value.get("args"), list):
+                found.append(" ".join([value["command"], *(a for a in value["args"] if isinstance(a, str))]))
             for key, inner in value.items():
                 found.append(key)
                 if key.lower() in ("cwd", "workingdirectory"):
@@ -7472,6 +7514,52 @@ def _json_as_text(text: str) -> str:
         elif isinstance(value, str):
             found.append(value)
     return "\n".join(found)
+
+
+# The scripts that npm starts by itself: on an installation or a release.
+_NPM_STARTS: frozenset[str] = frozenset(
+    "preinstall install postinstall preprepare prepare postprepare prepublish prepublishonly prepack postpack publish "
+    "postpublish dependencies".split()
+)
+_NPM_RE = re.compile(r"\b(?:npm|pnpm|yarn|bun|node)([ \t]+[^\n;|&`]{1,300})")
+# In a program: at the start of a string or of a command in it. "the default `npm test` ran it" starts nothing.
+_STARTS_IN_CODE_RE = re.compile(r"(?:[\"';&]|[(=,:\[][ \t]*`)[ \t]*(?:(?:sudo|env|exec|time|nohup|\w+=\S*)[ \t]+)*$")
+
+
+def _package_scripts(package: str) -> tuple[str, dict[str, str]]:
+    """The text of a package.json without the scripts that run only when somebody starts them, and those by name.
+
+    WHY: "test": "vitest run src/a.test.ts" made hundreds of unit tests count as used, although nothing runs it."""
+    try:
+        data = json.loads(package)
+        scripts = {name: command for name, command in data["scripts"].items() if isinstance(command, str)}
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return package, {}
+    by_hand = {name: command for name, command in scripts.items() if name.lower() not in _NPM_STARTS}
+    data["scripts"] = {name: command for name, command in scripts.items() if name not in by_hand}
+    return json.dumps(data, ensure_ascii=False), by_hand
+
+
+def _started_scripts(text: str, known: Collection[str], program: bool = False) -> set[str]:
+    """The ``known`` package scripts that a command in ``text`` starts: npm test, yarn go, npm --prefix web run go."""
+    found: set[str] = set()
+    for command in _NPM_RE.finditer(text):
+        if program and not _STARTS_IN_CODE_RE.search(text[max(0, command.start() - 80) : command.start()]):
+            continue
+        option = False
+        for word in command[1].split():
+            word = word.strip("\"'(),.").removeprefix("--run=")
+            word = "test" if word in ("t", "tst") else word
+            if word in known:
+                found |= {f"pre{word}", word, f"post{word}"} & set(known)
+                break
+            if word.startswith("-"):
+                option = True
+            elif option or word in ("run", "run-script"):
+                option = False  # the value of an option, or the name comes next
+            else:
+                break
+    return found
 
 
 def _as_a_shell_reads(text: str, runs: bool) -> str:
@@ -7534,15 +7622,15 @@ class _TestFileIndex(NamedTuple):
             # \s*/\w* in a regular expression is no path. Only here: a shell reads \s*/go.sh as s*/go.sh.
             paths_only = _named_paths(re.sub(r"\\[sdwb]\*", " ", text))
             globs = {p for p in globs if self._fixed(p) or p in paths_only}
-        if globs:
-            read = len(text) if _picks_files(rel.rsplit("/", 1)[-1].lower()) else 0
-            self.spent[0] += sum(len(self._candidates(p)) for p in globs) + read * len(globs) // 4
+        # include: ["tests/go.ts"] in vitest.config.ts chooses a file, as a pattern there does.
+        picked = _only_picked(text, rel, paths, self.spent)
+        globs -= picked
+        self.spent[0] += sum(len(self._candidates(p)) for p in globs)
         if self.spent[0] > _MOST_COMPARISONS:
             return found | set(self.tests)  # no plugin needs so many; judging them all could stall the scan
         for glob in globs:
-            if not _glob_only_picks_files(text, "/".join(glob), rel):
-                found.update(self._globbed(glob))
-        for named in paths:
+            found.update(self._globbed(glob))
+        for named in paths - picked:
             found.update(self._meant(named, rel, folder, text, instructions))
         return found
 
@@ -7697,16 +7785,19 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
     index = _TestFileIndex(tests, by_name, by_folder, task_files, other_names, [0])
     # First the texts that Claude itself loads: only they can send it to a CI workflow, whoever else mentions that file.
     loaded_texts = [source for source in sources if source[1]]
+    given: dict[str, list[str]] = {}  # the texts to read for a package.json: first without its scripts, then those started
+    by_hand: dict[str, list[tuple[str, str]]] = {}  # script: (package.json, command)
+    for rel, _ in loaded_texts:
+        if rel.rsplit("/", 1)[-1] == "package.json" and rel not in tests:
+            text, scripts = _package_scripts(_source_text(root / rel))
+            given[rel] = [text]
+            for script, command in scripts.items():
+                by_hand.setdefault(script, []).append((rel, command))
     others = [source for source in sources if not source[1]]
     while loaded_texts or others:
         is_loaded = bool(loaded_texts)
         rel, instructions = (loaded_texts or others).pop()
-        try:
-            if (root / rel).stat().st_size > _USED_MAX_BYTES:
-                continue
-            text = (root / rel).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+        text = given[rel].pop(0) if given.get(rel) else _source_text(root / rel)
         if rel == ".claude-plugin/plugin.json":
             text = _without_kept_workflows(text)
         suffix = _suffix_of(rel)
@@ -7715,6 +7806,12 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
             if not instructions:
                 text = _without_comments(text, suffix)
             text = f"{text}\n{_as_a_shell_reads(_json_as_text(text) if suffix == "json" else text, shell_runs)}"
+        if by_hand and _NPM_RE.search(text):
+            program = not instructions and not by_shell
+            for script in sorted(_started_scripts(_what_runs(text, suffix) if program else text, by_hand, program)):
+                for package, command in by_hand.pop(script):
+                    given[package].append(command)
+                    others.append((package, True))
         plain = _with_plain_letters(text).lower()
         spelled_here = [word for word in set(_NAME_PART_RE.findall(plain)) if word in spellings]
         if not spelled_here and not _STAR_IN_FOLDER_RE.search(plain):
@@ -7724,7 +7821,7 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
         new = index.named_in(text, rel, instructions, shell_runs) - used
         if new and not instructions and not by_shell:
             # Only now: reading comments and docstrings out of a file costs far more than looking for names.
-            code = _without_comments(_without_docstrings(text) if suffix == "py" else text, suffix)
+            code = _what_runs(text, suffix)
             new = index.named_in(code, rel, instructions) - used
         for target in sorted(new):
             used.add(target)

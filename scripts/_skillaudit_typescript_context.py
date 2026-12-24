@@ -1666,18 +1666,80 @@ def _source_facts(source: str) -> _SourceFacts:
     return facts
 
 
-def js_without_comments(source: str) -> str:
-    """The JS/TS ``source`` without its comments, or unchanged when it cannot be read safely."""
-    facts = _source_facts(source)
-    toks = facts.toks()
-    if toks is None or facts.lex_doubt():
-        return source
+_JS_PIECE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?P<ws>\s+)|(?P<comment>//[^\n]*|/\*.*?\*/)|(?P<word>[\w$]+)"
+    r"|(?P<str>\x27(?:\\.|[^\x27\\\n])*\x27|\"(?:\\.|[^\"\\\n])*\")|(?P<open>[\x27\"]|/\*)|(?P<char>.)",
+    re.DOTALL,
+)
+_JS_TEMPLATE_TEXT_RE: Final[re.Pattern[str]] = re.compile(r"(?:[^`\\$]|\\.|\$(?!\{))*", re.DOTALL)
+_JS_REGEX_RE: Final[re.Pattern[str]] = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
+_JS_BEFORE_REGEX: Final[frozenset[str]] = frozenset(
+    ["", *"(,=:[!&|?{;~^*%", *"return typeof case in of delete void throw new instanceof do else yield await".split()]
+)
+
+
+def js_without_comments(source: str, tags: bool = True) -> str:
+    """The JS/TS ``source`` without its comments, or unchanged when it cannot be read safely.
+
+    WHY its own reader: ``_ts_lex`` ends a template literal at the next backtick, so one that spans lines or holds
+    another one was doubt, and then every comment of the file stayed. ``tags``: the file may hold JSX, whose text can
+    have // in it; that is doubt."""
     kept: list[str] = []
-    at = 0
-    for kind, start, end in toks:
+    at = i = 0  # what is copied so far, where we read
+    before = ""  # the last word or character of the code: tells a division from a regular expression
+    braces: list[int] = []  # the open braces in each ${ } around this place
+    in_template = False
+    while i < len(source):
+        if in_template:
+            i = _JS_TEMPLATE_TEXT_RE.match(source, i).end()  # type: ignore[union-attr]
+            if source.startswith("${", i):
+                braces.append(0)
+                before, i = "{", i + 2
+            elif source.startswith("`", i):
+                before, i = "`", i + 1
+            else:
+                return source
+            in_template = False
+            continue
+        piece = _JS_PIECE_RE.match(source, i)
+        if piece is None or piece.lastgroup == "open":
+            return source
+        kind, text = piece.lastgroup, piece[0]
+        i = piece.end()
         if kind == "comment":
-            kept.append(source[at:start] + "\n")
-            at = end
+            kept.append(source[at : piece.start()] + "\n")
+            at = i
+        elif text == "/" and before not in ("`", "\"") and not (before[-1:].isalnum() and before not in _JS_BEFORE_REGEX):
+            literal = _JS_REGEX_RE.match(source, piece.start())
+            if literal is None:
+                if before in _JS_BEFORE_REGEX:
+                    return source
+            elif before in _JS_BEFORE_REGEX:
+                before, i = "\"", literal.end()
+                continue
+            else:  # after ) } + - < > it may be both: go on only where both readings give the same
+                end = literal.end()
+                if source[end : end + 1] in ("/", "*"):  # f(c) / 2 // half, or a regular expression divided by the rest
+                    end = _JS_PIECE_RE.match(source, end - 1).end()  # type: ignore[union-attr]
+                inner = source[i:end]
+                if re.search(r"[\x27\"`{}]", inner) or re.search(r"//|/\*", inner[: literal.end() - i - 1]):
+                    return source
+                before, i = "\"", end
+                continue
+            before = text
+        elif text == "<" and tags and before in _JS_BEFORE_REGEX and re.match(r"[\w>]", source[i : i + 1]):
+            return source
+        elif text == "`":
+            in_template = True
+        elif text == "}" and braces and braces[-1] == 0:
+            braces.pop()
+            in_template = True
+        elif kind != "ws":
+            if braces:
+                braces[-1] += (text == "{") - (text == "}")
+            before = "\"" if kind == "str" else text
+    if in_template or braces:
+        return source
     return "".join(kept) + source[at:]
 
 

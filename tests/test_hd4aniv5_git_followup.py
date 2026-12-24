@@ -577,7 +577,7 @@ def test_every_git_call_of_a_scan_on_the_target_is_hardened(
         assert bare == [], f"git ran on the target without the _git_run hardening: {bare}"
         if kind == "plugin":
             joined = [" ".join(argv) for _cwd, argv in aimed]
-            for needle in ("ls-tree HEAD sub", "tag --list", "config --get remote.origin.url"):
+            for needle in ("ls-tree HEAD sub", "refs/tags", "config --get remote.origin.url"):
                 assert any(needle in j for j in joined), f"SANITY: `{needle}` was not reached: {joined}"
 
 
