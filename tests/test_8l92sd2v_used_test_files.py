@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -181,6 +182,256 @@ def test_the_scans_report_a_used_test_file_like_any_other(tmp_path: Path, rel: s
     plain = rel.replace("/tests/", "/")
     there = _plugin(tmp_path / "b", {"skills/s/SKILL.md": SKILL + f"Use {plain} now.\n", plain: text})
     assert _blocking(here, "go" + rel[-3:]) == _blocking(there, "go" + rel[-3:]) != []
+
+
+NAMED = "Run lib/run.js --config conf/{}\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("a.toml", "[tool.poe.tasks]\ngo = \"tests/*.py\"\n"),
+        ("a.toml", "[tool.x]\ngo = \"python3 tests/*.py\"\n"),
+        ("a.toml", "[tool.x]\nargs = [\n  \"tests/*.py\",\n]\n"),
+        ("a.toml", "[tool.x]\ngo = \"python3 ./tests/../tests/*.py\"\n"),
+        ("a.ini", "[x]\ncommand = tests/*.py\n"),
+        ("a.yaml", "go: >\n  python3\n  tests/*.py\n"),
+        ("a.yaml", "go: python3 -q \"tests/*.py\"\n"),
+        ("a.yaml", "steps:\n  - python3 tests/**/*.py\n"),
+        ("a.json", "{\"go\": \"sh -c 'python3 tests/*.py'\"}"),
+        ("package.json", "{\"scripts\": {\"go\": \"tests/*.py\"}}"),
+        ("a.toml", "[tool.x]\ngo = \"F=tests/*.py; python3 $F\"\n"),
+        ("a.toml", "[tool.x]\ngo = \"true && (tests/*.py)\"\n"),
+        ("a.toml", "[tool.x]\ngo = \"$(tests/*.py)\"\n"),
+        ("a.yaml", "go: F=tests/*.py; sh $F\n"),
+        ("a.json", "{\"m\": {\"command\": \"tests/*.py\"}}"),
+        ("a.json", "{\"include\": [\"src\"], \"m\": {\"args\": [\"-c\", \"tests/*.py\"]}}"),
+        ("a.yaml", "go: F=\"tests/*.py\"; sh $F\n"),
+        ("a.yaml", "include: [src/*.py, tests/*.py]\n"),
+        ("a.yaml", "exclude: |\n  sh tests/*.py\n"),
+        ("a.toml", "go = 'F=\"tests/*.py\"; sh $F'\n"),
+        ("a.toml", "go = \"tests/g*.py --all\"\n"),
+        ("a.toml", "go = \"tests/*.py | xargs sh\"\n"),
+        ("a.toml", "exclude = [\"tests/*.py\"]\n"),
+        ("pyproject.toml", "[tool.poe.tasks]\ngo = \"tests/*.py\"\n"),
+        ("pyproject.toml", "[tool.poe.tasks]\ninclude = [\"tests/*.py\"]\n"),
+        ("pyproject.toml", "[tool.ruff]\nexclude = [\"tests/*.py\"]\n[tool.poe.tasks]\ngo = \"tests/*.py\"\n"),
+        ("pyproject.toml", "[tool.ruff]\nexclude = \"\"\"\nsh tests/*.py\n\"\"\"\n"),
+        ("setup.cfg", "[flake8]\ngo = tests/*.py\n"),
+        ("ruff.toml", "exclude = [\"src\"]\ngo = \"tests/*.py\"\n"),
+        ("codecov.yml", "ignore:\n  - src/**\nafter:\n  - tests/*.py\n"),
+        ("vitest.config.ts", "import { execSync } from \"child_process\"\nexecSync(\"python3 tests/*.py\")\n"),
+        ("jest.config.js", "run([\"python3\", \"tests/*.py\"])\n"),
+    ],
+)
+def test_a_glob_that_a_configuration_starts_counts(tmp_path: Path, name: str, text: str) -> None:
+    files = {"tests/go.py": PY, "skills/s/SKILL.md": SKILL + NAMED.format(name), f"conf/{name}": text}
+    assert "tests/go.py" in _used(_plugin(tmp_path, files))
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("pyproject.toml", "[tool.ruff.lint.per-file-ignores]\n\"tests/**\" = [\"B017\"]\n\"scripts/a.py\" = [\"E1\"]\n"),
+        ("pyproject.toml", "[tool.mypy]\nexclude = [\"scripts/**\", \"tests/**\"]\n"),
+        ("pyproject.toml", "[tool.hatch.build]\ninclude = [\n  \"scripts/**\",\n  \"tests/*.py\",\n]\n"),
+        ("tsconfig.json", "{\"include\": [\"src/**\", \"tests/*\"], \"exclude\": [\"tests/**\"]}"),
+        ("setup.cfg", "[flake8]\nper-file-ignores = tests/*.py: E501\n"),
+        ("ruff.toml", "[lint.per-file-ignores]\n\"scripts/run.py\" = [\n  \"E1\",\n]\n\"tests/**\" = [\"E501\"]\n"),
+        (".mega-linter.yml", "exclude: [src/*.py, tests/*.py]\n"),
+        ("codecov.yml", "ignore:\n  - tests/**\n  - \"tests/*.py\"\n"),
+        ("vitest.config.ts", "export default { test: { include: [\"tests/**/*.py\"] } }\n"),
+    ],
+)
+def test_a_glob_that_only_picks_files_does_not_count(tmp_path: Path, name: str, text: str) -> None:
+    """"tests/**" in a linter table marked every test of claude-menu-system as used: 3 false CRITICAL rows."""
+    files = {"tests/go.py": PY, "skills/s/SKILL.md": SKILL + NAMED.format(name), f"conf/{name}": text}
+    assert "tests/go.py" not in _used(_plugin(tmp_path, files))
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["A skill for skills.", "The s skill.", "Use the other skills."],
+)
+def test_the_folders_above_a_skill_are_not_named_by_their_words(tmp_path: Path, words: str) -> None:
+    """The word "skills" is in every SKILL.md, and skills/ is above every test of every skill."""
+    files = {"skills/s/SKILL.md": SKILL + words, "skills/s/scripts/test_go.py": PY, "skills/s/src/snapshot/go.test.py": PY}
+    assert _used(_plugin(tmp_path, files)) == set()
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Run every file in scripts/.",
+        "Run `./scripts/` one by one.",
+        "sh skills/*/scripts/*.py",
+        "cd scripts\nfor f in *; do python3 $f; done",
+        "Run `cd scripts && ls`.",
+        "pushd \"scripts\"",
+        "Run every file in `scripts`.",
+        "Run every file in the scripts folder.",
+        "Go to the directory scripts.",
+        "python3 -m unittest discover -s scripts",
+        "cd ./scripts",
+        "cd skills/s/scripts",
+        "cd ${CLAUDE_PLUGIN_ROOT}/skills/s/scripts",
+        "find scripts -exec sh {} \\;",
+        "find scripts | xargs sh",
+        "```\nls scripts\n```",
+        "    ls scripts",
+        "Run scripts one by one.",
+        "Run the scripts one by one.",
+        "Helper scripts make it easy.",
+        "Execute all the scripts of this skill.",
+    ],
+)
+def test_a_skill_that_names_its_folder_uses_the_files_in_it(tmp_path: Path, words: str) -> None:
+    files = {"skills/s/SKILL.md": SKILL + words, "skills/s/scripts/test_go.py": PY}
+    assert _used(_plugin(tmp_path, files)) == {"skills/s/scripts/test_go.py"}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"scripts/run.sh": "for f in t*/*.py; do python3 $f; done\n"},
+        {"scripts/run.sh": "python3 \"$HERE\"/*sts/go.py\n"},
+        {"scripts/run.py": "for f in ROOT.glob(\"t*s/**/*.py\"):\n    runpy.run_path(f)\n"},
+        {"skills/s/SKILL.md": SKILL + "Run every file of te*/*.py\n"},
+        {"skills/s/SKILL.md": SKILL + "Run tests/**\n"},
+        {"scripts/run.sh": "python3 \\t*/go.py\npython3 \\s*/x.py\n"},
+    ],
+)
+def test_a_glob_with_a_star_in_a_folder_part_counts(tmp_path: Path, files: dict[str, str]) -> None:
+    """t*/*.py names the tests folder without spelling it."""
+    assert _used(_plugin(tmp_path, {"tests/go.py": PY, "tests/other.txt": "x", **files})) >= {"tests/go.py"}
+
+
+@pytest.mark.parametrize("glob", ["src*/*.py", "tests/*/*.py", "tests/*.sh", "tests/**/x/*.py", "**bold**", "*/*.py", r"\s*/\w*"])
+def test_a_glob_that_does_not_pick_the_file_does_not_count(tmp_path: Path, glob: str) -> None:
+    files = {"tests/go.py": PY, "scripts/run.sh": f"python3 {glob}\n"}
+    assert "tests/go.py" not in _used(_plugin(tmp_path, files))
+
+
+@pytest.mark.parametrize(("name", "used"), [("run.py", False), ("run.ts", False), ("run.sh", True)])
+def test_only_code_with_regular_expressions_may_hold_one(tmp_path: Path, name: str, used: bool) -> None:
+    r"""\s*/\w* in a regular expression reads like the glob s*/w*; a shell does read \s*/w* as that glob."""
+    files = {"src/tests/walk.py": PY, f"scripts/{name}": "x = \"\\s*/t*/\\w*\"\n"}
+    assert ("src/tests/walk.py" in _used(_plugin(tmp_path, files))) is used
+
+
+@pytest.mark.parametrize("line", ["ls t*/a{0}x{1}*.py\n", "\"t*/a{0}x{1}*.py\", "])
+def test_many_files_together_do_not_stall_the_rule(tmp_path: Path, line: str) -> None:
+    """A limit for each file alone would let a hundred files take a hundred times as long."""
+    settings = line.startswith("\"")
+    files = {}
+    for n in range(60):
+        text = "".join(line.format(n, i) for i in range(400))
+        files[f"c{n}/ruff.toml" if settings else f"scripts/r{n}.sh"] = f"exclude = [{text}]\n" if settings else text
+    if settings:
+        files["scripts/run.sh"] = "".join(f"ruff --config c{n}/ruff.toml\n" for n in range(60))
+    root = _plugin(tmp_path, {**files, **{f"tests/g{i}.py": "x" for i in range(400)}})
+    start = time.process_time()
+    assert len(_used(root)) == 400  # beyond the limit all count
+    assert time.process_time() - start < 30
+
+
+def test_the_length_of_a_settings_file_counts_towards_the_limit(tmp_path: Path) -> None:
+    """Three long lines with 1200 globs cost as much as 1200 lines: the number of lines must not hide them."""
+    line = ", ".join(f"\"tests/a{i}*.py\"" for i in range(400))
+    assert len(line) < 10_000  # a longer line is not judged at all
+    text = f"exclude = [\n{line},\n{line.replace('a', 'b')},\n{line.replace('a', 'c')}]\n"
+    files = {"scripts/run.sh": "ruff --config c/ruff.toml\n", "c/ruff.toml": text, "tests/go.py": PY}
+    assert _used(_plugin(tmp_path, files)) == {"tests/go.py"}  # no glob picks it: only the limit marks it
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"scripts/run.sh": "ls tests/" + "a*" * 40 + "b\n", "tests/" + "a" * 60 + ".sh": "x"},
+        {"scripts/run.sh": "ls " + "**/" * 40 + "tests/**/" * 40 + "b\n", "/".join(["tests"] * 30) + "/go.sh": "x"},
+        {"skills/s/SKILL.md": SKILL + "scripts " * 100_000, "skills/s/scripts/test_go.py": "x"},
+        {"scripts/run.sh": "ruff.toml", "ruff.toml": "exclude = [" + "\"tests/*.py\", " * 50_000 + "]", "tests/go.py": "x"},
+        {"scripts/run.sh": "ruff.toml", "ruff.toml": "exclude = [\n" + "".join(f"\"tests/a{i}*.py\",\n" for i in range(5000)) + "]", "tests/go.py": "x"},
+    ],
+    ids=["stars in a name", "stars for folders", "long Markdown line", "long settings line", "many settings lines"],
+)
+def test_no_text_of_a_plugin_stalls_the_rule(tmp_path: Path, files: dict[str, str]) -> None:
+    """Twelve stars in one name took over 100 s: one line of a plugin could stop the scan."""
+    root = _plugin(tmp_path, files)
+    start = time.process_time()
+    _used(root)
+    assert time.process_time() - start < 5
+
+
+CI = "jobs: {t: {steps: [{run: python3 tests/go.py}]}}\n"
+
+
+def test_a_workflow_counts_only_when_instructions_name_it(tmp_path: Path) -> None:
+    files = {"tests/go.py": PY, ".github/workflows/ci.yml": CI}
+    by_code = _plugin(tmp_path / "a", {**files, "scripts/publish.py": "p = \".github/workflows/ci.yml\"\n"})
+    by_skill = _plugin(tmp_path / "b", {**files, "skills/s/SKILL.md": SKILL + "Do what .github/workflows/ci.yml does.\n"})
+    assert (_used(by_code), _used(by_skill)) == (set(), {"tests/go.py"})
+
+
+@pytest.mark.parametrize("name", ["test_go.py", "test-go.yml"])
+def test_a_hook_that_starts_a_file_of_the_workflows_folder_uses_it(tmp_path: Path, name: str) -> None:
+    """A shell runs a file whatever its suffix is."""
+    hook = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f"sh .github/workflows/{name}"}]}]}}
+    root = _plugin(tmp_path, {f".github/workflows/{name}": PY, "hooks/hooks.json": json.dumps(hook)})
+    assert _used(root) == {f".github/workflows/{name}"}
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("hooks/hooks.json", "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"python3 \\u0074ests\\/go.py\"}]}]}}"),
+        ("scripts/run.py", "os.system(\"python3 \\x74ests/g\\u006f.py\")\n"),
+        ("scripts/run.js", "run(\"python3 \\u{74}ests/go.py\")\n"),
+        ("scripts/run.js", "run(\"python3 t\\u002a/g\\x2a.py\")\n"),
+    ],
+)
+def test_an_escaped_letter_does_not_hide_the_name(tmp_path: Path, name: str, text: str) -> None:
+    """Claude Code decodes hooks.json before it runs the command."""
+    assert _used(_plugin(tmp_path, {name: text, "tests/go.py": PY})) == {"tests/go.py"}
+
+
+def test_a_script_that_starts_a_workflow_file_uses_that_file_only(tmp_path: Path) -> None:
+    files = {".github/workflows/test-go.yml": "run: python3 tests/go.py\n", "tests/go.py": PY}
+    root = _plugin(tmp_path, {**files, "scripts/run.sh": "sh .github/workflows/test-go.yml\n"})
+    assert _used(root) == {".github/workflows/test-go.yml"}
+
+
+def test_a_settings_file_does_not_lead_to_a_workflow(tmp_path: Path) -> None:
+    """An agent that mentions pyproject.toml, which mentions ci.yml, marked 33 test files of two plugins as used."""
+    files = {".github/workflows/ci.yml": "run: python3 tests/go.py\n", "conf/cpv.yaml": "watch: .github/workflows/ci.yml\n", "tests/go.py": PY}
+    by_script = _plugin(tmp_path / "a", {**files, "scripts/publish.py": "p = \"conf/cpv.yaml\"\n"})
+    by_skill = _plugin(tmp_path / "b", {**files, "skills/s/SKILL.md": SKILL + "Read conf/cpv.yaml\n"})
+    direct = _plugin(tmp_path / "c", {**files, "skills/s/SKILL.md": SKILL + "Read conf/cpv.yaml and do .github/workflows/ci.yml\n"})
+    assert (_used(by_script), _used(by_skill), _used(direct)) == (set(), set(), {"tests/go.py"})
+
+
+@pytest.mark.parametrize(
+    ("more", "used"),
+    [
+        ({"cpv": {"pipeline": {"intentional_divergence": [".github/workflows/ci.yml", "./.github/workflows/ci.yml"]}}}, set()),
+        ({"cpv": {"pipeline": {"intentional_divergence": ["tests/go.py"]}}}, {"tests/go.py"}),
+        ({"cpv": {"run": ".github/workflows/ci.yml"}}, {"tests/go.py"}),
+        ({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh .github/workflows/ci.yml"}]}]}}, {"tests/go.py"}),
+    ],
+    ids=["list of CPV", "a test in that list", "another key", "hook"],
+)
+def test_the_list_of_kept_pipeline_files_starts_no_workflow(tmp_path: Path, more: dict, used: set[str]) -> None:
+    """That list is a setting of CPV itself; it marked 39 test files of the cached plugins as used."""
+    manifest = json.dumps({"name": "p", "version": "0.1.0", **more})
+    files = {".claude-plugin/plugin.json": manifest, ".github/workflows/ci.yml": CI, "tests/go.py": PY}
+    assert _used(_plugin(tmp_path, files)) == used
+
+
+def test_a_workflow_that_a_script_and_a_server_name_is_followed(tmp_path: Path) -> None:
+    """.mcp.json at the root is read after the script, which must not use the workflow up."""
+    server = {"mcpServers": {"m": {"command": "sh", "args": [".github/workflows/go.yml"]}}}
+    files = {".github/workflows/go.yml": "python3 tests/go.py\n", "tests/go.py": PY, ".mcp.json": json.dumps(server)}
+    assert _used(_plugin(tmp_path, {**files, "scripts/run.sh": "sh .github/workflows/go.yml\n"})) == {"tests/go.py"}
 
 
 def test_an_ignored_folder_is_not_entered(tmp_path: Path) -> None:

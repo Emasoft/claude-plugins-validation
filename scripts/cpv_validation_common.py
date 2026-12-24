@@ -22,12 +22,13 @@ import functools
 import getpass
 import json
 import os
+import posixpath
 import re
 import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Literal, NamedTuple
@@ -7211,6 +7212,8 @@ _HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({"py", "sh", "bash", "zsh", "
 _JS_SUFFIXES: frozenset[str] = frozenset({"js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"})
 _PATH_WORD_RE = re.compile(r"[\w.@+*/\\-]+")
 _NAME_PART_RE = re.compile(r"[\w@+-]+")
+# t*/go.sh names the tests folder without spelling it.
+_STAR_IN_FOLDER_RE = re.compile(r"\*[\w.@+*-]{0,80}[/\\]")
 
 
 def _without_suffixes(name: str) -> str:
@@ -7222,7 +7225,8 @@ def _named_paths(text: str) -> set[tuple[str, ...]]:
     """The parts of each path, file name and Python module that ``text`` names. A variable may stand for any folder."""
     words = set(_PATH_WORD_RE.findall(re.sub(r"\$\{?\w+\}?", " ", text)))
     found = {
-        tuple(p for p in w.replace("\\", "/").rstrip(".,").split("/") if p not in ("", ".", "..")) for w in words
+        tuple(p for p in posixpath.normpath(w.replace("\\", "/").rstrip(".,")).split("/") if p not in ("", ".", ".."))
+        for w in words
     }
     # tests.go, as in "python3 -m tests.go" and "import tests.go", is the file tests/go.py.
     found |= {tuple(w.split(".")) for w in words if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", w)}
@@ -7296,6 +7300,97 @@ def _is_code(name: str) -> bool:
     return "." not in name or name.rsplit(".", 1)[-1].lower() in _CODE_SUFFIXES
 
 
+# WHY this way round: a glob in a settings file counts as a launch unless its place is one of these. Three attempts to
+# describe a launch instead ("after another word", "under a key named command") each left a way around them.
+# The tools whose settings pick files and start none of them, by file name and, in a shared file, by section.
+_PICKING_FILE_RE = re.compile(
+    r"\.?(?:tsconfig|jsconfig|cspell|jscpd|biome|codecov|mega-linter|markdownlint(?:-cli2)?|eslintrc|prettierrc|ruff|"
+    r"mypy|pytest|coverage|vitest|jest|eslint|prettier|tsup)(?:\.[\w-]+)*\.(?:json|jsonc|ya?ml|toml|ini|cfg|[cm]?[jt]s)"
+)
+_PICKING_SECTION_RE = re.compile(
+    r"\s*\[{1,2}\s*(?:tool\.(?:ruff|mypy|pytest|coverage|hatch\.build|black|isort|pyright|bandit|setuptools|pylint|"
+    r"codespell|uv\.build-backend)\b|(?:flake8|mypy|isort|pycodestyle|pydocstyle|coverage|tool:pytest|codespell)\b)"
+)
+_PICKING_KEYS: frozenset[str] = frozenset(
+    "include exclude extend-include extend-exclude force-exclude only-include exclude_dirs omit testpaths testmatch "
+    "testpathignorepatterns collectcoveragefrom coveragepathignorepatterns coverage ignore ignores ignorepatterns "
+    "ignorepaths per-file-ignores packages files".split()
+)
+_LIST_SO_FAR = r"\[?\s*(?:(?:\"[^\"]*\"|'[^']*'|[\w./*@-]+)\s*,\s*)*"
+_KEY_THEN_LIST_RE = re.compile(rf"(?:^|[{{,])\s*[\"']?([\w.-]+)[\"']?\s*[=:]\s*{_LIST_SO_FAR}$")
+_ONLY_A_LIST_RE = re.compile(rf"\s*(?:-\s+)?{_LIST_SO_FAR}$")
+
+
+_PICKING_BY_SECTION = ("pyproject.toml", "setup.cfg", "tox.ini")
+
+
+def _picks_files(name: str) -> bool:
+    return name in _PICKING_BY_SECTION or _PICKING_FILE_RE.fullmatch(name) is not None
+
+def _glob_only_picks_files(text: str, glob: str, rel: str) -> bool:
+    """True iff each ``glob`` of the settings file ``rel`` (its ``text`` in lower case) stands where a known tool reads
+    a pattern: as a key ("tests/**" = ["E501"]) or in the list of a key such as exclude. Any doubt gives False."""
+    name = rel.rsplit("/", 1)[-1].lower()
+    known = name not in _PICKING_BY_SECTION
+    # First the name: looking for each glob of a large bundle in its text took seconds.
+    if not _picks_files(name) or glob not in text:
+        return False
+    if "\"\"\"" in text or "'''" in text or re.search(r"[|>][+-]?\d?\s*$", text, re.MULTILINE):
+        return False  # text over several lines can be a script that looks like settings
+    inside = known
+    opened = ""  # the key whose list goes on over the next lines
+    for line in text.split("\n"):
+        if len(line) > _LONG_LINE:
+            return False
+        if re.match(r"\s*\[{1,2}[a-z]", line) and "\"" not in line:
+            inside, opened = known or _PICKING_SECTION_RE.match(line) is not None, ""
+            continue
+        at = line.find(glob)
+        while at >= 0:
+            left = re.sub(r"[\w./@-]*$", "", line[:at])
+            right = line[at + len(glob) :]
+            if left[-1:] in ("\"", "'") and left[:-1].count(left[-1]) % 2 == 0:
+                quote, left = left[-1], left[:-1]
+                if quote not in right:
+                    return False
+                rest, right = right.split(quote, 1)
+                if re.fullmatch(r"[\w./*{},-]*", rest) is None:
+                    return False
+            key = _KEY_THEN_LIST_RE.search(left)
+            is_key = re.fullmatch(r"\s*\{?\s*", left) and re.match(r"\s*[=:]", right)
+            named = key.group(1) if key else opened if _ONLY_A_LIST_RE.fullmatch(left) else ""
+            if not inside or not (is_key or named in _PICKING_KEYS):
+                return False
+            at = line.find(glob, at + 1)
+        start = re.search(r"(?:^|[{,])\s*[\"']?([\w.-]+)[\"']?\s*[=:]\s*\[?\s*$", line)
+        if start:
+            opened = start.group(1)
+        elif re.match(r"\s*[\]})]", line) or re.search(r"[=:]", line):
+            opened = ""
+    return True
+
+
+# A glob is judged by the rest of its line, and each by all lines: beyond these sizes it counts as doubt, so that no
+# settings file can stall the scan (2000 globs took 11 s).
+_LONG_LINE = 10_000
+_MOST_COMPARISONS = 1_500_000  # for all files of a plugin; past it every test file counts as used
+
+
+_LETTER_ESCAPE_RE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|u\{0{0,4}([0-9a-fA-F]{2})\}|x([0-9a-fA-F]{2}))")
+
+
+def _escaped_letter(found: re.Match[str]) -> str:
+    letter = chr(int(found.group(1) or found.group(2) or found.group(3), 16))
+    return letter if letter.isascii() and letter.isprintable() else found.group(0)
+
+
+def _with_plain_letters(text: str) -> str:
+    """``text``, and once more with its escaped letters decoded: \\u0074ests in hooks.json is run as tests."""
+    if "\\u" not in text and "\\x" not in text:
+        return text
+    return f"{text}\n{_LETTER_ESCAPE_RE.sub(_escaped_letter, text)}"
+
+
 class _TestFileIndex(NamedTuple):
     """The test-named files of a plugin, by the names that a text can call them. The keys are in lower case."""
 
@@ -7304,11 +7399,12 @@ class _TestFileIndex(NamedTuple):
     by_folder: Mapping[str, list[str]]
     task_files: Mapping[str, list[str]]  # package.json and the like, by the name of their folder
     other_names: set[str]  # the names of all other files
+    spent: list[int]  # one number: the comparisons made for all files of the plugin
 
     def named_in(self, text: str, rel: str, instructions: bool) -> set[str]:
         """The test files that ``text`` of the file ``rel`` names, in any letter case: macOS and Windows open
         ``tests/go.sh`` as ``Tests/GO.sh`` too."""
-        text = text.lower()
+        text = _with_plain_letters(text).lower()
         folder = rel.rpartition("/")[0].lower()
         found: set[str] = set()
         paths = _named_paths(text)  # each distinct word once: a file repeats few names many times
@@ -7316,17 +7412,26 @@ class _TestFileIndex(NamedTuple):
             # Anywhere in the text: "cd tests" and "npm run go" may stand on two lines.
             for part in {part for path in paths for part in path} & self.task_files.keys():
                 found.update(self.task_files[part])
+        globs = {p for p in paths if any("*" in part for part in p) and any(re.search(r"\w", part) for part in p[:-1])}
+        if rel.rpartition(".")[2].lower() in _JS_SUFFIXES | {"py"} and any(not self._fixed(p) for p in globs):
+            # \s*/\w* in a regular expression is no path. Only here: a shell reads \s*/go.sh as s*/go.sh.
+            paths_only = _named_paths(re.sub(r"\\[sdwb]\*", " ", text))
+            globs = {p for p in globs if self._fixed(p) or p in paths_only}
+        if globs:
+            read = len(text) if _picks_files(rel.rsplit("/", 1)[-1].lower()) else 0
+            self.spent[0] += sum(len(self._candidates(p)) for p in globs) + read * len(globs) // 4
+        if self.spent[0] > _MOST_COMPARISONS:
+            return found | set(self.tests)  # no plugin needs so many; judging them all could stall the scan
+        for glob in globs:
+            if not _glob_only_picks_files(text, "/".join(glob), rel):
+                found.update(self._globbed(glob))
         for named in paths:
             found.update(self._meant(named, rel, folder, text, instructions))
         return found
 
     def _meant(self, named: tuple[str, ...], rel: str, folder: str, text: str, instructions: bool) -> Iterator[str]:
         last = named[-1]
-        if "*" in last and len(named) > 1:
-            # tests/*.sh: every such file below that folder.
-            for target in self.by_folder.get(named[-2], ()):
-                if "/".join(named[:-1]) in target.lower() and fnmatch.fnmatch(target.lower().rsplit("/", 1)[-1], last):
-                    yield target
+        if any("*" in part for part in named):
             return
         # TypeScript is imported under the name of the JavaScript it becomes: ./go.js is go.ts.
         emitted = _without_suffixes(last) if last.endswith((".js", ".mjs", ".cjs", ".jsx")) else last
@@ -7343,11 +7448,45 @@ class _TestFileIndex(NamedTuple):
                 meant = target not in self.tests or last not in self.other_names or _on_a_line_with(text, last, own[:-1])
             if meant:
                 yield target
-        if instructions and _INSTRUCTION_DIRS.intersection(folder.split("/")):
+        if instructions and _INSTRUCTION_DIRS.intersection(folder.split("/")) and last in self.by_folder:
             # A skill that names its own tests folder. The one at the root is the developer's, unless a glob names it.
-            for target in self.by_folder.get(last, ()):
-                if target.lower().startswith(folder + "/"):
+            # Only a folder inside the skill counts: the words "skills" and the name of the skill are in every SKILL.md.
+            # An everyday word (scripts, src) counts as well: judging by the sentence missed "run the scripts one by one",
+            # and on 177 plugin folders the exception for plain sentences spared no file.
+            above = folder.split("/")
+            for target in self.by_folder[last]:
+                own = target.lower().split("/")
+                if own[: len(above)] == above and last in own[len(above) : -1]:
                     yield target
+
+    @staticmethod
+    def _fixed(glob: tuple[str, ...]) -> list[str]:
+        return [part for part in glob[:-1] if "*" not in part]
+
+    def _candidates(self, glob: tuple[str, ...]) -> Collection[str]:
+        fixed = self._fixed(glob)
+        return self.by_folder.get(fixed[-1], ()) if fixed else self.tests
+
+    def _globbed(self, glob: tuple[str, ...]) -> Iterator[str]:
+        """The test files that a glob such as tests/*.sh, t*/*.sh or tests/**/*.sh picks."""
+        for target in self._candidates(glob):
+            if _glob_picks(glob, target.lower().split("/")):
+                yield target
+
+
+def _glob_picks(glob: tuple[str, ...], path: list[str]) -> bool:
+    """True iff ``glob``, read from any folder of ``path``, picks the file. WHY part by part: one regular expression for
+    the whole glob took 8 s for ten stars and far more for twelve, so that one line could stop a scan."""
+    reached = set(range(len(path)))  # how many parts of the path the glob has used up
+    for number, part in enumerate(glob, 1):
+        if part == "**":
+            first = min(reached) + (number == len(glob))
+            reached = set(range(first, len(path) + 1))
+        else:
+            reached = {at + 1 for at in reached if at < len(path) and fnmatch.fnmatchcase(path[at], part)}
+        if not reached:
+            return False
+    return len(path) in reached
 
 
 def _on_a_line_with(text: str, name: str, folders: list[str]) -> bool:
@@ -7355,6 +7494,20 @@ def _on_a_line_with(text: str, name: str, folders: list[str]) -> bool:
     return any(
         any(folder in path for path in _named_paths(line) for folder in folders) for line in text.split("\n") if name in line
     )
+
+
+_CI_WORKFLOW_RE = re.compile(r"\.github/workflows/[^/]+\.ya?ml", re.IGNORECASE)
+
+
+def _without_kept_workflows(manifest: str) -> str:
+    """plugin.json without the CI workflows in cpv.pipeline.intentional_divergence, a list that only CPV reads."""
+    try:
+        data = json.loads(manifest)
+        kept = data["cpv"]["pipeline"]["intentional_divergence"]
+        kept[:] = [entry for entry in kept if not _CI_WORKFLOW_RE.fullmatch(str(entry).removeprefix("./"))]
+        return json.dumps(data, ensure_ascii=False)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return manifest
 
 
 @functools.lru_cache(maxsize=8)
@@ -7424,17 +7577,24 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
             by_folder.setdefault(folder, []).append(rel)
     # The first part of each name: enough to leave out a file or a line that can name nothing here.
     spellings = {part for key in (*by_name, *by_folder) for part in _NAME_PART_RE.findall(key)[:1]}
-    index = _TestFileIndex(tests, by_name, by_folder, task_files, other_names)
-    while sources:
-        rel, instructions = sources.pop()
+    index = _TestFileIndex(tests, by_name, by_folder, task_files, other_names, [0])
+    # First the texts that Claude itself loads: only they can send it to a CI workflow, whoever else mentions that file.
+    loaded_texts = [source for source in sources if source[1]]
+    others = [source for source in sources if not source[1]]
+    while loaded_texts or others:
+        is_loaded = bool(loaded_texts)
+        rel, instructions = (loaded_texts or others).pop()
         try:
             if (root / rel).stat().st_size > _USED_MAX_BYTES:
                 continue
             text = (root / rel).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        spelled_here = [word for word in set(_NAME_PART_RE.findall(text.lower())) if word in spellings]
-        if not spelled_here:
+        if rel == ".claude-plugin/plugin.json":
+            text = _without_kept_workflows(text)
+        plain = _with_plain_letters(text).lower()
+        spelled_here = [word for word in set(_NAME_PART_RE.findall(plain)) if word in spellings]
+        if not spelled_here and not _STAR_IN_FOLDER_RE.search(plain):
             continue
         suffix = rel.rsplit("/", 1)[-1].rpartition(".")[2].lower() if "." in rel.rsplit("/", 1)[-1] else ""
         if suffix == "py":
@@ -7446,12 +7606,15 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
             new = index.named_in(code, rel, instructions) - used
         for target in sorted(new):
             used.add(target)
+            if not is_loaded and _CI_WORKFLOW_RE.fullmatch(target):
+                # Its tests run on a build server, not here.
+                continue
             markdown = target.lower().endswith((".md", ".markdown"))
             name = target.rsplit("/", 1)[-1].lower()
             if markdown or name in _TASK_FILE_NAMES or name.endswith(_CONFIG_SUFFIXES):
-                sources.append((target, True))
+                others.append((target, True))
             elif _is_code(name):
-                sources.append((target, False))
+                others.append((target, False))
     return frozenset((root / rel).resolve() for rel in used if rel in tests)
 
 
@@ -7462,7 +7625,10 @@ def used_test_files(plugin_root: Path) -> frozenset[Path]:
     exemption a way past every scanner. Used are: Markdown in an instruction folder, a file that loaded text or a
     configuration file names, a file that the plugin's code names outside a comment line, and what those files name.
     LIMITS: a name that the code puts together from pieces is not seen, and prose that sends the reader to the tests folder
-    at the root of the plugin without naming a file or a glob (``run the scripts in tests/``) names no file. A source over 16 MB is not read."""
+    at the root of the plugin without naming a file or a glob (``run the scripts in tests/``, ``cd tests``) names no file.
+    Nor does a glob without a word in a folder part (``*/*.sh``), and in Python and JavaScript one that looks like a
+    regular expression (``\\s*/go.sh``) is left out. A source over 16 MB is not read. A plugin with more globs than any
+    known one needs gets all its test files counted."""
     try:
         root_str = str(Path(plugin_root).resolve())
     except (OSError, RuntimeError):
