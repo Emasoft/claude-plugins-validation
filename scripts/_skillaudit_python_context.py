@@ -1180,6 +1180,49 @@ def _is_pytest_monkeypatch(line: str, match: str) -> bool:
     return "monkeypatch" in m or "monkeypatch" in line.lower()
 
 
+_MONKEYPATCH_WORD_RE: Final[re.Pattern[str]] = re.compile(r"monkey.?patch", re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=4)
+def _pytest_monkeypatch_lines(source: str) -> frozenset[int]:
+    """The 0-based lines whose every "monkeypatch" is the fixture that pytest passes to a test under this name.
+
+    WHY not the path of the file: a test file that the plugin runs is judged like any other (TRDD-8L92SD2V), and this name
+    says no more there than elsewhere. Proven by the syntax: a test or a fixture takes the parameter ``monkeypatch``, and
+    the word is that parameter, its use in a function that takes it, or the class ``MonkeyPatch`` of pytest."""
+    if "monkeypatch" not in source or "\r" in source:  # Python ends a line at \r too: its line numbers would not be ours
+        return frozenset()
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return frozenset()
+    takers = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and any(arg.arg == "monkeypatch" for arg in (*node.args.args, *node.args.kwonlyargs))
+    ]
+    if not any(f.name.startswith("test") or any("fixture" in ast.unparse(d) for d in f.decorator_list) for f in takers):
+        return frozenset()
+    proven: set[tuple[int, int]] = set()
+    for node in (inner for taker in takers for inner in ast.walk(taker)):
+        if isinstance(node, ast.arg) and node.arg == "monkeypatch" or isinstance(node, ast.Name) and node.id == "monkeypatch":
+            proven.add((node.lineno - 1, node.col_offset))
+        elif isinstance(node, ast.Name) and node.id == "MonkeyPatch":
+            proven.add((node.lineno - 1, node.col_offset))
+        elif isinstance(node, ast.Attribute) and ast.unparse(node) == "pytest.MonkeyPatch":
+            proven.add((node.lineno - 1, node.col_offset + len("pytest.")))
+    for imported in ast.walk(tree):
+        if isinstance(imported, ast.ImportFrom) and imported.module == "pytest":
+            proven.update((n.lineno - 1, n.col_offset) for n in imported.names if n.name == "MonkeyPatch")
+    lines = source.split("\n")
+    return frozenset(
+        at
+        for at in {line for line, _column in proven}
+        if all((at, len(lines[at][: word.start()].encode())) in proven for word in _MONKEYPATCH_WORD_RE.finditer(lines[at]))
+    )
+
+
 # ── Issue #41 — OBFUSCATION html.unescape discriminator (Python) ──
 # ``html.unescape(...)`` is HTML-entity DECODING (rendering text readable),
 # the opposite of obfuscation. The OBFUSCATION rule fires on the substring
@@ -3538,6 +3581,8 @@ def classify(
     # patterns that still fire.
     if rule_id == "TOOL_SHADOW" and _is_python_test_file(file_path) and _is_pytest_monkeypatch(line_text, match):
         return "safe_literal"
+    if rule_id == "TOOL_SHADOW" and _MONKEYPATCH_WORD_RE.fullmatch(match) and line_idx in _pytest_monkeypatch_lines(source):
+        return "safe_literal"
 
     # Issue #41 — OBFUSCATION FP: ``html.unescape(...)`` is HTML-entity
     # DECODING (the opposite of obfuscation). Bare global ``unescape(``
@@ -4656,7 +4701,8 @@ def _is_python_test_file(file_path: str) -> bool:
     file. Accepts basenames starting with ``test_`` and ending with
     ``.py``; ``conftest.py``; ``*_test.py``; or any path containing a
     ``tests``/``test``/``__tests__``/``fixtures``/``__mocks__`` dir."""
-    from cpv_validation_common import in_executed_mod_file_scope  # noqa: PLC0415 - that module imports the classifiers
+    # Imported here because that module imports the classifiers.
+    from cpv_validation_common import in_executed_mod_file_scope  # noqa: PLC0415
 
     if in_executed_mod_file_scope():
         return False  # the plugin runs it (TRDD-8L92SD2V)

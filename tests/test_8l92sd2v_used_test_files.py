@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -648,6 +649,59 @@ def test_a_long_rust_file_does_not_stall_a_scan(piece: str) -> None:
     start = time.process_time()
     common._without_rust_comments(piece * 300_000)
     assert time.process_time() - start < 10
+
+
+# What no code of a used test file deserves a finding for: the fixture of pytest, and backticks in comments.
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("def test_a(monkeypatch):\n    monkeypatch.setenv('A', '1')\n", False),
+        ("import pytest\ndef test_a(monkeypatch: pytest.MonkeyPatch) -> None:\n    monkeypatch.delenv('A')\n", False),
+        ("from pytest import MonkeyPatch, fixture\n@fixture\ndef a(monkeypatch: MonkeyPatch):\n    monkeypatch.undo()\n", False),
+        ("def test_a(monkeypatch):\n    _b(monkeypatch)\ndef _b(monkeypatch):\n    monkeypatch.undo()\n", False),
+        ("def a(monkeypatch):\n    monkeypatch.setattr(x, 'y', z)\n", True),  # nothing here is a test
+        ("def test_a(monkeypatch):\n    pass\nmonkeypatch.setenv('A', '1')\n", True),
+        ("def test_a(monkeypatch):\n    monkeypatch.setenv('A', 'monkey-patch it')\n", True),
+        ("def test_a(monkeypatch):\n    monkeypatch.setenv('A', 'override the tool')\n", True),
+        ("def test_a(monkeypatch:\n    monkeypatch.setenv('A', '1')\n", True),
+    ],
+)
+def test_the_fixture_of_pytest_shadows_no_tool(text: str, found: bool) -> None:
+    rule = re.compile(r"override.{0,20}tool|monkey.?patch", re.IGNORECASE)
+    with common.executed_mod_file_scope(True):
+        verdicts = {
+            py.classify("tests/test_a.py", text, at, hit[0], "TOOL_SHADOW")
+            for at, line in enumerate(text.split("\n"))
+            for hit in rule.finditer(line)
+        }
+    assert (verdicts != {"safe_literal"}) == found
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ('"""Runs `a.py` as a subprocess."""\nx = 1\n', False),
+        ('def a():\n    """`--help` of a script.\n\n    Each `b` is a subprocess.\n    """\n', False),
+        ("x = 1  # each `a` is a subprocess\n", False),
+        ("subprocess.run('echo `id`', shell=True)\n", True),
+        ("subprocess.run('echo `id`', shell=True)  # `a`\n", True),
+        ('x = """`id`"""; subprocess.run(x, shell=True)\n', True),
+        ('def a(x=subprocess.run("`id`", shell=True)): """b"""\n', True),
+        ('def a(x=subprocess.run("`id`", shell=True)): """b\nc"""\n', True),
+        ('def a():\n    """b\n    c"""; subprocess.run("`id`", shell=True)  # `d`\n', True),
+        ('"""`a` subprocess"""\r\nx = 1\n', True),
+        ('"""`id` subprocess"""\nimport os\nos.system(__doc__)\n', True),
+        ('"""`id` subprocess"""\nimport inspect\nrun(inspect.getdoc(a))\n', True),
+        ('"""`id` subprocess"""\nx = (\n', True),
+    ],
+)
+def test_a_backtick_in_a_python_comment_runs_nothing(text: str, found: bool) -> None:
+    report = ValidationReport()
+    with common.executed_mod_file_scope(True):
+        vs.scan_for_injection(text, "tests/test_a.py", report)
+    assert any("backtick" in row.message for row in report.results) == found
 
 
 CI = "jobs: {t: {steps: [{run: python3 tests/go.py}]}}\n"

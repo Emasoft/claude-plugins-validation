@@ -30,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import hashlib
+import io
 import json
 import os
 import posixpath
@@ -41,6 +43,7 @@ import sys
 import tempfile
 import threading
 import time
+import tokenize
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -4142,6 +4145,36 @@ def _surrounding_lines(content_lines: list[str], idx: int, window: int = 4) -> l
     return content_lines[lo:idx] + content_lines[idx + 1 : hi]
 
 
+@functools.lru_cache(maxsize=2)
+def _python_lines_without_prose(source: str) -> tuple[str, ...]:
+    """The lines of a Python file without comments and docstrings: Python runs neither.
+
+    Unchanged when the file does not parse; a docstring stays when something in the file reads docstrings."""
+    lines = source.split("\n")
+    if "\r" in source:  # Python ends a line there too, so its line numbers would not be ours
+        return tuple(lines)
+    docstrings: set[tuple[int, int]] = set()
+    try:
+        if "__doc__" not in source and "getdoc" not in source:
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+                    first = node.body[0]
+                    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+                        before = lines[first.lineno - 1].encode()[: first.col_offset].decode()
+                        docstrings.add((first.lineno, len(before)))
+        tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
+    except (SyntaxError, ValueError, RecursionError, MemoryError, tokenize.TokenError):
+        return tuple(lines)
+    for token in reversed(tokens):  # from the end, so that the columns before it stay right
+        if token.type == tokenize.COMMENT or (token.type == tokenize.STRING and token.start in docstrings):
+            (top, left), (bottom, right) = token.start, token.end
+            before, after = lines[top - 1][:left], lines[bottom - 1][right:]
+            lines[top - 1 : bottom] = [""] * (bottom - top + 1)
+            lines[bottom - 1] = after
+            lines[top - 1] = before + lines[top - 1]
+    return tuple(lines)
+
+
 def _python_docstring_line_set(lines: list[str], *, one_based: bool) -> set[int]:
     """Return the set of line indices that fall inside a Python docstring.
 
@@ -4384,6 +4417,8 @@ def scan_for_injection(content: str, file_path: str, report: ValidationReport) -
                     )
                     if not any(indicator in line for indicator in shell_exec_indicators):
                         continue
+                    if is_python_file and not pattern.search(_python_lines_without_prose(content)[line_num - 1]):
+                        continue  # a comment or a docstring
             else:
                 # `$(...)` rule. Shell scripts legitimately use this — the
                 # whole reason we computed `skip_command_sub` above. The
