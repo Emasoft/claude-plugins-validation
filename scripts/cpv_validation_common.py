@@ -7229,7 +7229,16 @@ def _without_suffixes(name: str) -> str:
 
 def _path_parts(word: str) -> tuple[str, ...]:
     path = posixpath.normpath(word.replace("\\", "/").rstrip(".,"))
-    return tuple(p for p in path.split("/") if p not in ("", ".", ".."))
+    parts = tuple(p for p in path.split("/") if p not in ("", ".", ".."))
+    # A file in any folder is just that file: **/go.sh, which $ROOT/$SUB/go.sh becomes.
+    return parts[1:] if parts[:1] == ("**",) and "*" not in "".join(parts[1:]) else parts
+
+
+def _with_joined_variables(text: str) -> str:
+    """A variable inside a path can be anything, so it becomes a star, and two where it stands for whole folders. WHY:
+    work/${NAME}/tests/*.py was cut at the variable and read as tests/*.py."""
+    text = re.sub(r"(?<=/)(?:\$\{[^{}\s]*\}|\$\w+)(?=/)", "**", text)
+    return re.sub(r"(?<=[\w.*/-])(?:\$\{[^{}\s]*\}|\$\w+)", "*", text)
 
 
 def _named_paths(text: str) -> set[tuple[str, ...]]:
@@ -7259,6 +7268,7 @@ _CODE_SUFFIXES: frozenset[str] = frozenset(
 )
 
 
+_TOOL_CACHES: frozenset[str] = frozenset({".ruff_cache", ".mypy_cache", ".pytest_cache"})
 # go.sh.sample and go.example hold code too.
 _SAMPLE_SUFFIX_RE = re.compile(r"(?<=.)\.(?:example|sample|template|dist|tpl)$")
 # Only the classifiers of code know these. WHY not for all files: design/specs/ made 40 documents tests, __fixtures__/
@@ -7286,6 +7296,8 @@ def _has_test_path(rel: str) -> bool:
         name != parts[-1]
         or not _TEST_FOLDERS.isdisjoint(parts)
         or not RESEARCH_DATA_SEGMENTS.isdisjoint(parts[:-1])
+        # Scratch scripts and tool caches that ship by accident: they start nothing until something names them.
+        or any(part.endswith("_dev") or part in _TOOL_CACHES for part in parts[:-1])
         or any(p.search(folders + where) for p in (*DOC_PATH_PATTERNS, *SAMPLE_FILE_PATTERNS))
     )
 
@@ -7329,10 +7341,45 @@ def _without_docstrings(source: str) -> str:
     return "\n".join(lines)
 
 
+_RUST_PIECE_RE = re.compile(
+    r"(?P<raw>(?<!\w)[bc]?r(?P<h>#*)\")|(?P<text>\"(?:\\.|[^\"\\])*\"|'(?:\\[^\n]|[^'\\\n])')|(?P<line>//[^\n]*)|(?P<block>/\*)|\"",
+    re.DOTALL,
+)
+_RUST_BLOCK_MARK_RE = re.compile(r"/\*|\*/")
+
+
+def _without_rust_comments(source: str) -> str:
+    kept: list[str] = []
+    at = i = 0
+    while piece := _RUST_PIECE_RE.search(source, i):
+        i = piece.end()
+        if piece["text"]:
+            continue
+        if piece["raw"]:
+            end = source.find("\"" + piece["h"], i)
+            if end < 0:
+                return source
+            i = end + 1 + len(piece["h"])
+            continue
+        depth = 1 if piece["block"] else 0  # block comments nest
+        while depth:
+            mark = _RUST_BLOCK_MARK_RE.search(source, i)
+            if mark is None:
+                return source
+            depth, i = depth + (1 if mark[0] == "/*" else -1), mark.end()
+        if not piece["block"] and not piece["line"]:
+            return source  # a quote that does not close
+        kept.append(source[at : piece.start()] + "\n")
+        at = i
+    return "".join(kept) + source[at:]
+
+
 def _without_comments(source: str, suffix: str) -> str:
     """``source`` without its comments; on any doubt what may be a comment stays, so that no code is taken for one."""
     if suffix in _HASH_COMMENT_SUFFIXES or not suffix:
         return "\n".join(line for line in source.split("\n") if not re.match(r"\s*#(?!!)", line))
+    if suffix == "rs":
+        return _without_rust_comments(source)
     if suffix not in _JS_SUFFIXES:
         return source
     # Local import: only a plugin with such a file needs it.
@@ -7577,7 +7624,7 @@ def _as_a_shell_reads(text: str, runs: bool) -> str:
     for _ in range(3):  # choices in choices
         text = re.sub(r"\{([^{}\s:\"']*)\}", lambda m: "*" if "," in m[1] or ".." in m[1] else m[0], text)
     text = re.sub(r"[\"'\\]", "", text)
-    text = re.sub(r"(?<=[\w.*/-])(?:\$\{[^{}\s]*\}|\$\w+)", "*", text).replace("?", "*")
+    text = _with_joined_variables(text).replace("?", "*")
     if not runs:
         return text
     plain = re.sub(r"\$\{?\w+\}?", " ", text)
@@ -7805,7 +7852,8 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
         if by_shell:
             if not instructions:
                 text = _without_comments(text, suffix)
-            text = f"{text}\n{_as_a_shell_reads(_json_as_text(text) if suffix == "json" else text, shell_runs)}"
+            read = _as_a_shell_reads(_json_as_text(text) if suffix == "json" else text, shell_runs)
+            text = f"{_with_joined_variables(text)}\n{read}"
         if by_hand and _NPM_RE.search(text):
             program = not instructions and not by_shell
             for script in sorted(_started_scripts(_what_runs(text, suffix) if program else text, by_hand, program)):

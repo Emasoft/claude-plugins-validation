@@ -604,6 +604,52 @@ def test_text_between_tags_is_no_comment(tmp_path: Path, name: str, text: str, u
     assert _used(root) == ({"tests/go.js"} if used else set())
 
 
+@pytest.mark.parametrize(
+    ("files", "used"),
+    [
+        ({"reports_dev/a.py": "run(\"tests/go.js\")\n"}, set()),
+        ({".ruff_cache/0.1/123": "\0\1tests/go.js\0"}, set()),
+        ({"rust/src/tests.rs": "/// `tests/go.js` pins it.\nfn a() {}\n"}, set()),
+        ({"rust/src/a.rs": "const A: &str = r#\"it is \"so\"\n// `\"#;\n/* x /* tests/go.js */ y */ fn a<'b>(c: &'b str) -> char { '\"' }\n"}, set()),
+        ({"rust/src/a.rs": "fn a() { run(\"cd x // ; node tests/go.js\") }\n"}, {"tests/go.js"}),
+        ({"rust/src/a.rs": "fn a() { run(r#\"\n// \"x\"; node tests/go.js\n\"#) }\n"}, {"tests/go.js"}),
+        ({"rust/src/a.rs": "fn a() { let b = '\"'; run(\"// node tests/go.js\") }\n"}, {"tests/go.js"}),
+        ({"hooks/hooks.json": _hook("sh reports_dev/a.sh"), "reports_dev/a.sh": "node tests/go.js\n"}, {"reports_dev/a.sh", "tests/go.js"}),
+        ({"hooks/hooks.json": _hook("for f in x_dev/*.sh; do sh $f; done"), "x_dev/a.sh": "node tests/go.js\n"}, {"x_dev/a.sh", "tests/go.js"}),
+        ({"skills/s/SKILL.md": SKILL + "cp work/${NAME}/tests/*.js done/${NAME}/tests/\n"}, set()),
+        ({"scripts/a.sh": "node \"$ROOT/$SUB/tests/go.js\"\n"}, {"tests/go.js"}),
+        ({"scripts/a.sh": "node \"$ROOT/$SUB/go.js\"\n"}, {"tests/go.js"}),
+        ({"skills/s/SKILL.md": SKILL + "Run ${CLAUDE_PLUGIN_ROOT}/tests/*.js\n"}, {"tests/go.js"}),
+    ],
+)
+def test_who_starts_a_file(tmp_path: Path, files: dict[str, str], used: set[str]) -> None:
+    assert _used(_plugin(tmp_path, {**files, "tests/go.js": JS})) == used
+
+
+@pytest.mark.parametrize(
+    ("source", "kept"),
+    [
+        ("a /* x /* y */ z */ b", "a \n b"),
+        ('r##"a "# // k"## // d', 'r##"a "# // k"## \n'),
+        (r"""let c = '\''; let d = '"'; // x""", r"""let c = '\''; let d = '"'; """ + "\n"),
+        (r'"a\"b // c" // d', r'"a\"b // c" ' + "\n"),
+        # Doubt keeps the text: a string or a comment that does not close.
+        ('// a\n"open', '// a\n"open'),
+        ('// a\nr#"open"', '// a\nr#"open"'),
+        ("// a\n/* open", "// a\n/* open"),
+    ],
+)
+def test_comments_of_rust(source: str, kept: str) -> None:
+    assert common._without_rust_comments(source) == kept
+
+
+@pytest.mark.parametrize("piece", ['r##"', '"a', "/*", "//\n", "'\\", "r#"])
+def test_a_long_rust_file_does_not_stall_a_scan(piece: str) -> None:
+    start = time.process_time()
+    common._without_rust_comments(piece * 300_000)
+    assert time.process_time() - start < 10
+
+
 CI = "jobs: {t: {steps: [{run: python3 tests/go.py}]}}\n"
 
 
