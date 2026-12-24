@@ -2964,7 +2964,7 @@ def _run_skillaudit_native(plugin_root: Path, report: ValidationReport) -> None:
                         # "replace" substitutes U+FFFD and preserves line/offset
                         # alignment so the line lookup stays accurate.
                         body = fpath.read_text(encoding="utf-8", errors="replace")
-                        if cpv_self_scan_skip_line(rel, body, int(line)):
+                        if cpv_self_scan_skip_line(rel, body, int(line), plugin_root):
                             return True
                         if judge.is_fp_corpus(rel, body):
                             return True

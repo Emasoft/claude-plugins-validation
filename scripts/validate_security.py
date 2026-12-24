@@ -107,6 +107,7 @@ from cpv_validation_common import (
     PHASE3_PATTERNS,
     PHASE4_PATTERNS,
     RELATIVE_STARTUP_APPEND_RE,
+    RESEARCH_DATA_SEGMENTS,
     SECRET_PATTERNS,
     TIMEBOMB_PATTERNS,
     USER_PATH_PATTERNS,
@@ -1862,7 +1863,7 @@ def is_test_file_parametrize_body(
     if line_no < 1:
         return False
     norm = file_path.lower().replace("\\", "/")
-    if not _PYTEST_TEST_FILE_RE.search(norm):
+    if in_executed_mod_file_scope() or not _PYTEST_TEST_FILE_RE.search(norm):
         return False
     return is_parametrize_body_line(content, line_no)
 
@@ -1871,6 +1872,7 @@ def cpv_self_scan_skip_line(
     file_path: str,
     content: str | list[str] | None,
     line_no: int,
+    plugin_root: Path | None = None,
 ) -> bool:
     """Return True if a specific (file, line_no) pair should be skipped
     during a CPV-self-scan OR universally for test fixture parametrize
@@ -1902,7 +1904,10 @@ def cpv_self_scan_skip_line(
     if cpv_self_scan_skip(file_path):
         return True
     # v2.48 P-2 — universal parametrize-body suppression.
-    if is_test_file_parametrize_body(file_path, content, line_no):
+    # Not in a file that the plugin runs (TRDD-8L92SD2V): a decorator is executed on import. Callers outside the scan
+    # of a file name the root, because the scope is gone there.
+    used = plugin_root is not None and is_executed_mod_file(plugin_root, file_path)
+    if not used and is_test_file_parametrize_body(file_path, content, line_no):
         return True
     # SECURITY (RT3 / G6): the content predicate `is_pattern_source_line`
     # keys on attacker-controllable signals (a `*_PATTERNS=[…]` collection
@@ -3916,24 +3921,6 @@ def _is_variable_anchored_absolute_path(line: str, match_start: int) -> bool:
 # matches a structural shape, never a specific plugin's path.
 # =============================================================================
 
-_RESEARCH_DATA_SEGMENTS: frozenset[str] = frozenset(
-    {
-        "datasets",
-        "dataset",
-        "fixtures",
-        "fixture",
-        "corpus",
-        "corpora",
-        "samples",
-        "exemplars",
-        "benchmarks",
-        "benchmark",
-        "golden",
-        "snapshots",
-        "research",
-        "examples_data",
-    }
-)
 
 
 def _is_research_data_path(rel_path: str) -> bool:
@@ -3948,8 +3935,10 @@ def _is_research_data_path(rel_path: str) -> bool:
     """
     if not rel_path:
         return False
+    if in_executed_mod_file_scope():
+        return False  # the plugin runs this file, so it is no data (TRDD-8L92SD2V)
     segments = rel_path.replace("\\", "/").lower().split("/")
-    return any(seg in _RESEARCH_DATA_SEGMENTS for seg in segments)
+    return not RESEARCH_DATA_SEGMENTS.isdisjoint(segments)
 
 
 def _is_tabular_data_file(rel_path: str) -> bool:
@@ -6080,7 +6069,7 @@ def scan_for_credential_harvest(content: str, file_path: str, report: Validation
     # markdown-skip: example files are instruction surface but not
     # credential surface.
     basename_lc = file_normalized.rsplit("/", 1)[-1]
-    if re.search(r"\.example(?:\.[^.]+)*$|\.sample(?:\.[^.]+)*$", basename_lc):
+    if not in_executed_mod_file_scope() and re.search(r"\.example(?:\.[^.]+)*$|\.sample(?:\.[^.]+)*$", basename_lc):
         return 0
     is_python = file_lower.endswith(".py")
     is_js_ts = is_js_ts_file(file_path, content)
@@ -7551,7 +7540,7 @@ def check_cc_audit(plugin_path: Path, report: ValidationReport) -> int:
                         # R2 round 4 (A1): the plugin-relative `rel`, not the
                         # absolute `file_ref` — the path-shaped branch of the
                         # helper must not see the directories above the root.
-                        if cpv_self_scan_skip_line(rel, body, int(line)):
+                        if cpv_self_scan_skip_line(rel, body, int(line), plugin_path):
                             continue
                 except OSError:
                     pass
@@ -8101,7 +8090,7 @@ def check_tirith_scanner(plugin_path: Path, report: ValidationReport) -> int:
                     fpath = Path(f_abs)
                     if fpath.is_file() and fpath.stat().st_size < 2_000_000:
                         body = fpath.read_text(encoding="utf-8", errors="ignore")
-                        if cpv_self_scan_skip_line(rel, body, int(line)):
+                        if cpv_self_scan_skip_line(rel, body, int(line), plugin_path):
                             continue
                         # FP-corpus markdown skip (file-level, requires
                         # both directory shape AND in-file marker).
@@ -10908,7 +10897,7 @@ def check_semgrep(plugin_path: Path, report: ValidationReport) -> int:
                     if judge.is_fp_corpus(rel, body):
                         continue
                     # Per-line catalog/docstring/comment pattern-source skip.
-                    if isinstance(line_no, int) and line_no > 0 and cpv_self_scan_skip_line(rel, body, int(line_no)):
+                    if isinstance(line_no, int) and line_no > 0 and cpv_self_scan_skip_line(rel, body, int(line_no), plugin_path):
                         continue
             except OSError:
                 pass
@@ -10963,7 +10952,7 @@ def make_cisco_should_skip(plugin_path: Path) -> "Callable[[str, int | None], bo
                 fpath = Path(file_path)
                 if fpath.is_file() and fpath.stat().st_size < 2_000_000:
                     body = fpath.read_text(encoding="utf-8", errors="ignore")
-                    if cpv_self_scan_skip_line(file_path, body, int(line)):
+                    if cpv_self_scan_skip_line(file_path, body, int(line), plugin_path):
                         return True
                     if judge.is_fp_corpus(file_path, body):
                         return True
@@ -11282,7 +11271,7 @@ def make_skillaudit_should_skip(plugin_root: Path) -> "Callable[[str, int | None
                     read_inside_root = False
                 if read_inside_root and fpath.is_file() and fpath.stat().st_size < 2_000_000:
                     body = fpath.read_text(encoding="utf-8", errors="ignore")
-                    if cpv_self_scan_skip_line(rel, body, int(line)):
+                    if cpv_self_scan_skip_line(rel, body, int(line), plugin_root):
                         return True
                     if judge.is_fp_corpus(rel, body):
                         return True

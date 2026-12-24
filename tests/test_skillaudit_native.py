@@ -92,6 +92,8 @@ class TestSkillAuditNativeModule:
         allowed_stdlib = {
             "base64",
             "binascii",
+            # ``contextlib`` added for TRDD-8L92SD2V: pure stdlib, no I/O. A null context for a file that is not in use.
+            "contextlib",
             "hashlib",
             "json",
             # ``os`` added in task #384 (Agent B1) — pure stdlib, used for

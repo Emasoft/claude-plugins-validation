@@ -3830,14 +3830,20 @@ def is_test_path(path: str) -> bool:
     return any(p.search(path) for p in TEST_PATH_PATTERNS)
 
 
+def _is_code_in_use(path: str) -> bool:
+    """True while a used file is scanned that holds code: started from docs/ or called go.sh.sample, it is neither a
+    document nor a sample (TRDD-8L92SD2V). A used Markdown file stays a document, like any other."""
+    return in_executed_mod_file_scope() and _is_code(_code_name(path.replace("\\", "/").rsplit("/", 1)[-1]))
+
+
 def is_doc_path(path: str) -> bool:
     """Return True if `path` is documentation (markdown, rst, or docs/ directory)."""
-    return any(p.search(path) for p in DOC_PATH_PATTERNS)
+    return any(p.search(path) for p in DOC_PATH_PATTERNS) and not _is_code_in_use(path)
 
 
 def is_sample_file(path: str) -> bool:
     """Return True if `path` is a template/sample/example file (.env.example, etc.)."""
-    return any(p.search(path) for p in SAMPLE_FILE_PATTERNS)
+    return any(p.search(path) for p in SAMPLE_FILE_PATTERNS) and not _is_code_in_use(path)
 
 
 # Severity tier order (worst → least). Used by demote_severity().
@@ -7208,7 +7214,7 @@ _TASK_FILE_NAMES: frozenset[str] = frozenset({"package.json", "makefile", "gnuma
 _TASK_RUNNER_RE = re.compile(r"\b(?:npm|npx|yarn|pnpm|bun|node|deno|turbo|nx|lerna|make|gmake|just)\b")
 _CONFIG_SUFFIXES: tuple[str, ...] = (".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf")
 _USED_MAX_BYTES = 16_000_000
-_HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({"py", "sh", "bash", "zsh", "rb", "pl", "ps1"})
+_HASH_COMMENT_SUFFIXES: frozenset[str] = frozenset({"py", "sh", "bash", "zsh", "ksh", "command", "rb", "pl", "ps1"})
 _JS_SUFFIXES: frozenset[str] = frozenset({"js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx"})
 _PATH_WORD_RE = re.compile(r"[\w.@+*/\\-]+")
 _NAME_PART_RE = re.compile(r"[\w@+-]+")
@@ -7233,16 +7239,51 @@ def _named_paths(text: str) -> set[tuple[str, ...]]:
     return found - {()}
 
 
-# The names that the path exemptions of this module and of validate_security (_TEST_PATH_RE) take for a test.
-_TEST_NAME_RE = re.compile(r"^test[-_]|^conftest\.|\.(?:test|spec)\.|[-_](?:test|spec)\.[^.]+$", re.IGNORECASE)
+# The names that any scanner takes for a test: the path exemptions of this module and of validate_security, and the
+# shell, Python and TypeScript classifiers. A name that is missing here could never count as used.
+_TEST_NAME_RE = re.compile(
+    r"^(?:test|e2e|smoke)[-_]|^conftest\.|\.(?:test|spec)\.|[-_](?:test|spec)(?:\.[^.]+)?$|test-(?:harness|helper|util)"
+)
+# Folders of data for research. Their rows look like attacks, so the path rules of validate_security leave them out.
+RESEARCH_DATA_SEGMENTS: frozenset[str] = frozenset(
+    "datasets dataset fixtures fixture corpus corpora samples exemplars benchmarks benchmark golden snapshots research "
+    "examples_data".split()
+)
+_TEST_FOLDERS: frozenset[str] = frozenset(
+    "test tests __test__ __tests__ spec specs e2e fixture fixtures __fixtures__ mocks __mocks__".split()
+)
 _CODE_SUFFIXES: frozenset[str] = frozenset(
-    "py sh bash zsh js mjs cjs jsx ts mts cts tsx rb pl php lua ps1 cmd bat swift go rs".split()
+    "py sh bash zsh ksh command js mjs cjs jsx ts mts cts tsx rb pl php lua ps1 cmd bat swift go rs".split()
 )
 
 
-def _has_test_path(rel: str) -> bool:
-    return any(p.search(rel) for p in TEST_PATH_PATTERNS) or _TEST_NAME_RE.search(rel.rsplit("/", 1)[-1]) is not None
+# go.sh.sample and go.example hold code too.
+_SAMPLE_SUFFIX_RE = re.compile(r"(?<=.)\.(?:example|sample|template|dist|tpl)$")
+# Only the classifiers of code know these. WHY not for all files: design/specs/ made 40 documents tests, __fixtures__/
+# 118 JSON files.
+_CODE_ONLY_FOLDERS: frozenset[str] = frozenset({"specs", "__fixtures__", "mocks", "__mocks__"})
 
+
+def _code_name(name: str) -> str:
+    return _SAMPLE_SUFFIX_RE.sub("", name.lower())
+
+
+def _has_test_path(rel: str) -> bool:
+    """True iff the path of ``rel`` alone can exempt it: a test, or code in a folder of data or documents."""
+    parts = rel.lower().split("/")  # the classifiers ignore letter case
+    folders, name = "".join(f"{part}/" for part in parts[:-1]), _code_name(parts[-1])
+    if any(p.search(rel) for p in TEST_PATH_PATTERNS) or _TEST_NAME_RE.search(parts[-1]):
+        return True
+    if not _is_code(name):
+        return not (_TEST_FOLDERS - _CODE_ONLY_FOLDERS).isdisjoint(parts)
+    # LICENSE and README without a suffix are documents, not scripts.
+    where = parts[-1] if "." in name else ""
+    return (
+        name != parts[-1]
+        or not _TEST_FOLDERS.isdisjoint(parts)
+        or not RESEARCH_DATA_SEGMENTS.isdisjoint(parts[:-1])
+        or any(p.search(folders + where) for p in (*DOC_PATH_PATTERNS, *SAMPLE_FILE_PATTERNS))
+    )
 
 _FROM_IMPORT_RE = re.compile(r"\bfrom[ \t]+([\w.]+)[ \t]+import[ \t\\]*(\([^)]*\)|[^\n;#]*)")
 
@@ -7391,6 +7432,72 @@ def _with_plain_letters(text: str) -> str:
     return f"{text}\n{_LETTER_ESCAPE_RE.sub(_escaped_letter, text)}"
 
 
+_SHELL_SUFFIXES: frozenset[str] = frozenset({"", "sh", "bash", "zsh", "ksh", "command"})
+_ENTERED_FOLDER_RE = re.compile(r"\b(?:cd|pushd|chdir)[ \t]+(?:-\S+[ \t]+)*([^\s;&|()]+)")
+_LISTED_FOLDERS_RE = re.compile(r"\b(?:find|fd|ls)[ \t]+([^;&|\n]*)")
+
+
+def _suffix_of(rel: str) -> str:
+    """The suffix of ``rel`` in lower case: "sh" of go.sh and of go.sh.sample, "" of run."""
+    name = _code_name(rel.rsplit("/", 1)[-1])
+    return name.rpartition(".")[2] if "." in name else ""
+
+
+def _read_by_a_shell(rel: str, instructions: bool) -> tuple[bool, bool]:
+    """Whether a shell reads the commands in ``rel``, and whether it runs them as they stand. Claude runs those in
+    Markdown, and there find and cd mostly speak of the project of the user."""
+    name, suffix = rel.rsplit("/", 1)[-1].lower(), _suffix_of(rel)
+    if instructions and not _picks_files(name):
+        return True, suffix not in ("md", "markdown")
+    return suffix in _SHELL_SUFFIXES, suffix in _SHELL_SUFFIXES
+
+
+def _json_as_text(text: str) -> str:
+    """The strings of a JSON file, one per line, decoded as Claude Code decodes them; the text itself if it is none."""
+    try:
+        todo, found = [json.loads(text)], []
+    except (ValueError, RecursionError):
+        return text
+    while todo:
+        value = todo.pop()
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                found.append(key)
+                if key.lower() in ("cwd", "workingdirectory"):
+                    found.append(f"cd {inner}")
+                if key != "description":  # prose: "find the tests that fail" runs nothing
+                    todo.append(inner)
+        elif isinstance(value, list):
+            todo += value
+        elif isinstance(value, str):
+            found.append(value)
+    return "\n".join(found)
+
+
+def _as_a_shell_reads(text: str, runs: bool) -> str:
+    """``text`` after the steps of a shell that change a name: quotes go, and a variable or a choice inside a path can
+    be anything, so it becomes a star. With ``runs`` also the folders that cd enters and that find or ls lists.
+
+    WHY one place: each spelling was a way of its own to start a test file unseen (tests/g?.py, te""sts/go.py)."""
+    text = re.sub(r"\\\r?\n", "", _with_plain_letters(text))
+    text = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), text)  # the octal letters of a $-quoted word
+    text = re.sub(r"\$(?=[\"'])", "", text)
+    text = re.sub(r"\$\{\w+:?[-=+]([^{}]*)\}", r"\1", text)  # ${x:-tests}
+    text = re.sub(r"(?<=[\w.*/-])\$\([^()]*\)", "*", text)
+    text = re.sub(r"[@!?+*]\([^()\s]*\)", "*", text)
+    text = re.sub(r"\[[^\]\[\s/\"']+\]", "*", text)
+    for _ in range(3):  # choices in choices
+        text = re.sub(r"\{([^{}\s:\"']*)\}", lambda m: "*" if "," in m[1] or ".." in m[1] else m[0], text)
+    text = re.sub(r"[\"'\\]", "", text)
+    text = re.sub(r"(?<=[\w.*/-])(?:\$\{[^{}\s]*\}|\$\w+)", "*", text).replace("?", "*")
+    if not runs:
+        return text
+    plain = re.sub(r"\$\{?\w+\}?", " ", text)
+    reached = [f"{word}/*" for part in _ENTERED_FOLDER_RE.findall(plain) for word in _PATH_WORD_RE.findall(part)]
+    for part in _LISTED_FOLDERS_RE.findall(plain):
+        reached += [f"**/{word}" if "*" in word else f"{word}/**" for word in _PATH_WORD_RE.findall(part)]
+    return "\n".join([text, *sorted(set(reached))])
+
 class _TestFileIndex(NamedTuple):
     """The test-named files of a plugin, by the names that a text can call them. The keys are in lower case."""
 
@@ -7401,9 +7508,10 @@ class _TestFileIndex(NamedTuple):
     other_names: set[str]  # the names of all other files
     spent: list[int]  # one number: the comparisons made for all files of the plugin
 
-    def named_in(self, text: str, rel: str, instructions: bool) -> set[str]:
+    def named_in(self, text: str, rel: str, instructions: bool, shell_runs: bool = False) -> set[str]:
         """The test files that ``text`` of the file ``rel`` names, in any letter case: macOS and Windows open
-        ``tests/go.sh`` as ``Tests/GO.sh`` too."""
+        ``tests/go.sh`` as ``Tests/GO.sh`` too. ``shell_runs``: a shell runs the text as it stands."""
+        suffix = _suffix_of(rel)
         text = _with_plain_letters(text).lower()
         folder = rel.rpartition("/")[0].lower()
         found: set[str] = set()
@@ -7412,8 +7520,17 @@ class _TestFileIndex(NamedTuple):
             # Anywhere in the text: "cd tests" and "npm run go" may stand on two lines.
             for part in {part for path in paths for part in path} & self.task_files.keys():
                 found.update(self.task_files[part])
-        globs = {p for p in paths if any("*" in part for part in p) and any(re.search(r"\w", part) for part in p[:-1])}
-        if rel.rpartition(".")[2].lower() in _JS_SUFFIXES | {"py"} and any(not self._fixed(p) for p in globs):
+        globs = {
+            p
+            for p in paths
+            if any("*" in part for part in p)
+            and (
+                any(re.search(r"\w", part) for part in p[:-1])
+                # */*.sh: a shell runs it, Markdown bold looks like it.
+                or (shell_runs and len(p) > 1 and re.search(r"\.\w+$", p[-1]))
+            )
+        }
+        if suffix in _JS_SUFFIXES | {"py"} and any(not self._fixed(p) for p in globs):
             # \s*/\w* in a regular expression is no path. Only here: a shell reads \s*/go.sh as s*/go.sh.
             paths_only = _named_paths(re.sub(r"\\[sdwb]\*", " ", text))
             globs = {p for p in globs if self._fixed(p) or p in paths_only}
@@ -7592,15 +7709,20 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
             continue
         if rel == ".claude-plugin/plugin.json":
             text = _without_kept_workflows(text)
+        suffix = _suffix_of(rel)
+        by_shell, shell_runs = _read_by_a_shell(rel, instructions)
+        if by_shell:
+            if not instructions:
+                text = _without_comments(text, suffix)
+            text = f"{text}\n{_as_a_shell_reads(_json_as_text(text) if suffix == "json" else text, shell_runs)}"
         plain = _with_plain_letters(text).lower()
         spelled_here = [word for word in set(_NAME_PART_RE.findall(plain)) if word in spellings]
         if not spelled_here and not _STAR_IN_FOLDER_RE.search(plain):
             continue
-        suffix = rel.rsplit("/", 1)[-1].rpartition(".")[2].lower() if "." in rel.rsplit("/", 1)[-1] else ""
         if suffix == "py":
             text = _with_import_paths(text)
-        new = index.named_in(text, rel, instructions) - used
-        if new and not instructions:
+        new = index.named_in(text, rel, instructions, shell_runs) - used
+        if new and not instructions and not by_shell:
             # Only now: reading comments and docstrings out of a file costs far more than looking for names.
             code = _without_comments(_without_docstrings(text) if suffix == "py" else text, suffix)
             new = index.named_in(code, rel, instructions) - used
@@ -7613,7 +7735,7 @@ def _used_test_files_cached(root_str: str, _stamp: tuple[tuple[str, int, int], .
             name = target.rsplit("/", 1)[-1].lower()
             if markdown or name in _TASK_FILE_NAMES or name.endswith(_CONFIG_SUFFIXES):
                 others.append((target, True))
-            elif _is_code(name):
+            elif _is_code(_code_name(name)):
                 others.append((target, False))
     return frozenset((root / rel).resolve() for rel in used if rel in tests)
 
@@ -7623,12 +7745,13 @@ def used_test_files(plugin_root: Path) -> frozenset[Path]:
 
     WHY: a test path exempts a file because nothing in use runs it. A SKILL.md that says to run ``tests/go.sh`` made that
     exemption a way past every scanner. Used are: Markdown in an instruction folder, a file that loaded text or a
-    configuration file names, a file that the plugin's code names outside a comment line, and what those files name.
-    LIMITS: a name that the code puts together from pieces is not seen, and prose that sends the reader to the tests folder
-    at the root of the plugin without naming a file or a glob (``run the scripts in tests/``, ``cd tests``) names no file.
-    Nor does a glob without a word in a folder part (``*/*.sh``), and in Python and JavaScript one that looks like a
-    regular expression (``\\s*/go.sh``) is left out. A source over 16 MB is not read. A plugin with more globs than any
-    known one needs gets all its test files counted."""
+    configuration file names, a file that the plugin's code names outside a comment line, and what those files name. A
+    text that a shell reads is read by the rules of the shell (_as_a_shell_reads).
+    LIMITS (TRDD-264A1BVN): a name that Python or JavaScript puts together from pieces is not seen, nor one whose pieces
+    a shell keeps in variables. Prose that sends the reader to the tests folder at the root of the plugin without naming a
+    file or a glob (``run the scripts in tests/``, ``cd tests``) names no file, nor does ``*/*.sh`` in Markdown. In
+    Python and JavaScript a glob that looks like a regular expression (``\\s*/go.sh``) is left out. A source over 16 MB
+    is not read. A plugin with more globs than any known one needs gets all its test files counted."""
     try:
         root_str = str(Path(plugin_root).resolve())
     except (OSError, RuntimeError):

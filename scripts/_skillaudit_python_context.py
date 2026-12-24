@@ -4656,6 +4656,10 @@ def _is_python_test_file(file_path: str) -> bool:
     file. Accepts basenames starting with ``test_`` and ending with
     ``.py``; ``conftest.py``; ``*_test.py``; or any path containing a
     ``tests``/``test``/``__tests__``/``fixtures``/``__mocks__`` dir."""
+    from cpv_validation_common import in_executed_mod_file_scope  # noqa: PLC0415 - that module imports the classifiers
+
+    if in_executed_mod_file_scope():
+        return False  # the plugin runs it (TRDD-8L92SD2V)
     fp = file_path.replace("\\", "/").lower()
     if not fp:
         return False

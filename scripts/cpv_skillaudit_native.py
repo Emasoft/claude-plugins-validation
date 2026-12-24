@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import hashlib
 import json
 import os
@@ -5478,11 +5479,16 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
     # suppression), and that depends on OTHER files (hooks.json, the importing module), so such a file
     # is never cached. Only computed when the plugin root is known (the scan entry points set it).
     executed_mod = False
+    used_scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
     if plugin_root_str:
         try:
-            from cpv_validation_common import is_executed_mod_file  # noqa: PLC0415
+            from cpv_validation_common import (  # noqa: PLC0415
+                executed_mod_file_scope,
+                is_executed_mod_file,
+            )
 
             executed_mod = is_executed_mod_file(Path(plugin_root_str), file_path)
+            used_scope = executed_mod_file_scope(executed_mod)
         except ImportError:
             executed_mod = False
     cache_on = _cache_enabled() and not executed_mod
@@ -5526,7 +5532,9 @@ def _scan_one_file_skillaudit(file_path: Path) -> list[dict[str, Any]]:
     # classed as a test (its test-file blanket suppression stays off for it).
     _SCAN_STATE.executed_mod = executed_mod
     try:
-        findings = scan_content(content, rel)
+        # The shell and Python classifiers and the shared path checks ask this scope.
+        with used_scope:
+            findings = scan_content(content, rel)
     finally:
         _SCAN_STATE.plugin_root = prev_root
         _SCAN_STATE.executed_mod = prev_executed

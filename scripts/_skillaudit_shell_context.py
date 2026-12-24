@@ -357,6 +357,10 @@ def _is_shell_test_file(file_path: str) -> bool:
     hard-suppressed real install scripts). Used to suppress
     TIME_BOMB / RESOURCE_ABUSE / etc. in test scaffolding (sleep, tmux/screen).
     """
+    from cpv_validation_common import in_executed_mod_file_scope  # noqa: PLC0415 - that module imports the classifiers
+
+    if in_executed_mod_file_scope():
+        return False  # the plugin runs it (TRDD-8L92SD2V)
     fp = file_path.replace("\\", "/").lower()
     if not fp:
         return False
