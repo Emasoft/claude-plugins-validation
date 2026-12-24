@@ -8828,7 +8828,9 @@ def _git_tags(plugin_root: Path) -> list[str] | None:
     if not (plugin_root / ".git").exists():
         return None
     try:
-        r = _git_run(str(plugin_root), "tag", "--list", timeout=10)
+        # Not "tag --list": a repository can sort its tags by signature. git then starts the signature program, which
+        # _git_run replaces by "false", and dies when that one ends before git has written to it.
+        r = _git_run(str(plugin_root), "for-each-ref", "--format=%(refname:strip=2)", "refs/tags", timeout=10)
     except (OSError, subprocess.SubprocessError):
         return None
     if r is None or r.returncode != 0:

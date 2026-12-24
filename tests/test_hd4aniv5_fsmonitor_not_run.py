@@ -294,7 +294,8 @@ def test_tag_listing_never_runs_the_target_signature_program(tmp_path: Path, kin
     log.unlink()
 
     target = _signed_tag_repo(tmp_path, "target", log, kind)
-    tags = validate_plugin._git_tags(target)
+    # Many times: "git tag --list" died in 1 of 10 runs here, when the replaced program ended before git wrote to it.
+    answers = [validate_plugin._git_tags(target) for _ in range(40)]
 
-    assert "v1" in str(tags), f"SANITY: the tag must still be listed: {tags!r}"
+    assert answers == [["v1"]] * 40, f"SANITY: the tag must be listed every time: {answers!r}"
     assert _ran(log) == [], f"tag listing ran the target {kind} signature program: {_ran(log)}"
