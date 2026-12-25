@@ -2,6 +2,60 @@
 
 All notable changes to the Claude Plugins Validation plugin will be documented in this file.
 
+## [5.39.8] - 2026-12-25
+
+### Bug Fixes
+
+- **lint:** Two more provable control-character checks (issue 322)
+- **paths:** A relative path that exists in the plugin is not a home path (issue 376, TRDD-MGIOTCPX)
+- **security:** RC-39 follows every cd to the home folder on an earlier line (TRDD-2FF386BN)
+- **cache:** A scan result is not cached when the tool version could not be read (TRDD-DRUU15TG)
+- **cache:** A linter run through uvx is not cached without a version either (TRDD-DRUU15TG)
+- **publish:** A release keeps the hand-written text of CHANGELOG.md (issue 388, TRDD-5G91NTH4)
+- **security:** Three clears no longer hide a launch through a table (V6BS5LXD, POM4HCCT, BV1Y739B)
+- **lint:** ShellCheck sees the scripts that a script sources (TRDD-I8PQ8TJ6)
+- **security:** A file that no linter has read blocks strict (TRDD-OBRZIX4F)
+- **publish:** A release keeps a hand-edited section heading (issue 388, TRDD-5G91NTH4)
+- **security:** A quoted command table or test line is reported again (V6BS5LXD, POM4HCCT)
+- **security:** A file name or a corpus marker hides nothing (TRDD-9F4VMVF3, TRDD-4R9WMUNF)
+- **security:** A test path exempts no file that the plugin uses (TRDD-8L92SD2V)
+- **security:** More ways to load a test file count as use (TRDD-8L92SD2V)
+- **security:** A configuration or task file can start a test file (TRDD-8L92SD2V)
+- **rules:** The RE2 audit names the changed TOOL_CONFUSION pattern as not runnable in RE2
+- **security:** A test file counts as used only when something starts or names it (TRDD-8L92SD2V)
+- **validate:** List tags without git dying on a signature sort (TRDD-FOAS6T61)
+- **security:** A used test file is judged like any other file, whatever spells its name (TRDD-8L92SD2V, TRDD-264A1BVN)
+- **security:** Only a test file that something starts loses its exemption (TRDD-8L92SD2V)
+- **security:** Scratch folders, Rust comments and variables in a path start no test file (TRDD-8L92SD2V)
+- **security:** The pytest fixture shadows no tool, a backtick in a Python comment runs nothing (TRDD-8L92SD2V)
+- **publish:** More time for the gates on a loaded host (TRDD-9F4VMVF3, issue 377)
+- **publish:** The tests start when the validation is done (TRDD-9F4VMVF3)
+
+### Miscellaneous Tasks
+
+- Re-derive the counts of scripts and test files
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+- Regenerate the self-hash manifests
+
+### Performance
+
+- **audit:** Walk each syntax tree once, not per match (TRDD-BCRC4WK8)
+
+### Testing
+
+- Two tests wait longer for outside tools on a loaded host (TRDD-9F4VMVF3)
+- Limits that only bound a hang are wide, speed is measured in processor time
+
 ## [5.39.7] - 2026-12-23
 
 ### Bug Fixes
