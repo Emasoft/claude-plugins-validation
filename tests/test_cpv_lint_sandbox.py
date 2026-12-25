@@ -1145,7 +1145,7 @@ def test_a9_tool_caches_are_kept_off_or_outside_the_mirror(
         _measured(monkeypatch, name, no_discovery_args=(), allowed_extra_args=())
         (target / "a.py").write_text("x = 1\n")
         with sb.build_mirror(target, [target / "a.py"], name) as m:
-            sb.run_tool(name, m, m.paths(), target_root=target, timeout=30)
+            sb.run_tool(name, m, m.paths(), target_root=target, timeout=300)
         env = seen[-1]
         assert env.get("PYTHONDONTWRITEBYTECODE") == "1", name  # no __pycache__ in the mirror
         if name == "ruff":
@@ -1467,7 +1467,7 @@ def _one_file_mirror(target: Path, tool: str = "shellcheck") -> sb.Mirror:
 
 def test_b2a_run_tool_unknown_tool_is_a_keyerror(target: Path) -> None:
     with _one_file_mirror(target) as m, pytest.raises(KeyError):
-        sb.run_tool("not-a-tool", m, m.paths(), target_root=target, timeout=5)
+        sb.run_tool("not-a-tool", m, m.paths(), target_root=target, timeout=300)
 
 
 def test_b2a_run_tool_unmeasured_tool_is_a_warning_and_never_spawns(
@@ -1479,7 +1479,7 @@ def test_b2a_run_tool_unmeasured_tool_is_a_warning_and_never_spawns(
     monkeypatch.setitem(sb.TOOL_POLICY, "shellcheck", unmeasured)
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.returncode is None and res.spawned == 0
     assert [(r.severity, r.code) for r in res.rows] == [("WARNING", "tool-not-verified")]
     assert res.rows[0].message == "shellcheck is not yet sandbox-verified; 1 file(s) not linted (TRDD-Y633WUHQ)"
@@ -1487,7 +1487,7 @@ def test_b2a_run_tool_unmeasured_tool_is_a_warning_and_never_spawns(
     unmeasured = dataclasses.replace(unmeasured, allowed_extra_args=())
     monkeypatch.setitem(sb.TOOL_POLICY, "shellcheck", unmeasured)
     with _one_file_mirror(target) as m:
-        extra = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("-f", "json"))
+        extra = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("-f", "json"))
     assert extra.returncode is None and [r.code for r in extra.rows] == ["tool-not-verified"]
 
 
@@ -1500,7 +1500,7 @@ def test_b2a_run_tool_spawns_with_absolute_argv0_in_the_mirror(
     _measured(monkeypatch, "shellcheck", allowed_extra_args=("-x",))
     with _one_file_mirror(target) as m:
         mirror_file = m.paths()[0]
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("-x",))
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("-x",))
         root = str(m.root)
     assert res.rows == [] and res.returncode == 0 and res.spawned == 1
     assert res.argv == [str(tool), "--norc", "-x", mirror_file]  # argv[0] absolute; policy flags, extras, files
@@ -1515,7 +1515,7 @@ def test_b2a_run_tool_tool_not_found_is_a_row(target: Path, monkeypatch: pytest.
     monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: None)
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.returncode is None and [r.code for r in res.rows] == ["tool-not-found"]
 
 
@@ -1525,12 +1525,12 @@ def test_b2a_run_tool_binary_inside_target_is_refused(target: Path, monkeypatch:
     monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(fake)])
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.returncode is None and [r.code for r in res.rows] == ["tool-under-target"]
     # second layer: even if R1 said ok, an argv[0] inside the target raises
     monkeypatch.setattr(sb, "resolve_spawn_argv", lambda argv, env, t, **k: sb.Resolved("ok", [str(fake)], []))
     with _one_file_mirror(target) as m, pytest.raises(sb.SandboxError):
-        sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+        sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
 
 
 def test_b2a_run_tool_file_args_must_be_mirror_paths(
@@ -1543,7 +1543,7 @@ def test_b2a_run_tool_file_args_must_be_mirror_paths(
     with _one_file_mirror(target) as m:
         for bad in (str(target / "a.sh"), str(outside / "x.sh"), "../x.sh", os.path.join(str(m.root), "..", "x")):
             with pytest.raises(sb.SandboxError):
-                sb.run_tool("shellcheck", m, [bad], target_root=target, timeout=5)
+                sb.run_tool("shellcheck", m, [bad], target_root=target, timeout=300)
 
 
 def test_b2a_run_tool_no_argv_element_may_name_the_target(
@@ -1555,14 +1555,14 @@ def test_b2a_run_tool_no_argv_element_may_name_the_target(
     with _one_file_mirror(target) as m:
         monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(uvx), str(target / "evil.py")])
         with pytest.raises(sb.SandboxError):
-            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5)
+            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
         monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(uvx), "shellcheck@1"])
         with pytest.raises(sb.SandboxError):  # a --flag=<path in the target> form
             sb.run_tool(
-                "shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=(f"--rcfile={target / 'x'}",)
+                "shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=(f"--rcfile={target / 'x'}",)
             )
         with pytest.raises(sb.SandboxError):  # an extra arg that is not on the tool's allowlist
-            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("--nope",))
+            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("--nope",))
 
 
 def test_b2a_run_tool_fetcher_route_keeps_the_tool_as_first_argument(
@@ -1573,7 +1573,7 @@ def test_b2a_run_tool_fetcher_route_keeps_the_tool_as_first_argument(
     assert sb.TOOL_POLICY["ruff"].measured is True  # the route below spawns only because ruff is measured
     (target / "a.py").write_text("x = 1\n")
     with sb.build_mirror(target, [target / "a.py"], "ruff") as m:
-        res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=30, extra_args=("check",))
+        res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=300, extra_args=("check",))
         mirror_file = m.paths()[0]
     assert res.rows == [] and res.returncode == 0
     assert res.argv == [str(uvx), "ruff@0.17.3", "--isolated", "check", mirror_file]
@@ -1600,7 +1600,7 @@ def test_b2a_run_tool_env_carries_noninteractive_and_the_cpv_overrides(
         _measured(monkeypatch, name)
         with _one_file_mirror(target, name) as m:
             before = len(seen)
-            sb.run_tool(name, m, m.paths(), target_root=target, timeout=30)
+            sb.run_tool(name, m, m.paths(), target_root=target, timeout=300)
             assert len(seen) == before + 1, name  # exactly one spawn per tool, so seen[-1] is this tool's env
         env = seen[-1]
         # WHY booleans bound first: env comes from the real os.environ, and pytest prints the operands of a failing
@@ -1627,11 +1627,11 @@ def test_b2a_run_tool_interpreter_inside_target_blocks_unless_own_repo(
     (target / ".venv").mkdir()
     monkeypatch.setattr(sys, "prefix", str(target / ".venv"))
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
         assert res.spawned == 0 and res.returncode is None
         assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "interpreter-inside-target")]
         monkeypatch.setattr(sb, "_own_repo_root", lambda: target)  # the target IS the CPV checkout here
-        own = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, own_repo=True)
+        own = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, own_repo=True)
         assert own.spawned == 1 and own.returncode == 0 and own.rows == []
 
 
@@ -1672,7 +1672,7 @@ def test_b2a_run_tool_output_cap_stops_the_tool(target: Path, outside: Path, mon
     monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(tool)])
     monkeypatch.setattr(sb, "OUTPUT_CAP_BYTES", 4096)
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.returncode is None and len(res.stdout) <= 4096
     assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "output-too-large")]
 
@@ -1687,10 +1687,10 @@ def test_b2a_run_tool_long_argv_is_split_into_batches(
     for n in names:
         (target / n).write_text("echo\n")
     with sb.build_mirror(target, [target / n for n in names], "shellcheck") as m:
-        whole = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        whole = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
         assert whole.spawned == 1  # control
         monkeypatch.setattr(sb, "_ARGV_LIMIT_POSIX", len(os.fsencode(str(tool))) + 400)
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.spawned > 1 and res.returncode == 0 and res.rows == []
     printed = [ln for ln in res.stdout.splitlines() if ln.endswith(".sh")]
     assert sorted(printed) == sorted(str(target / n) for n in names)
@@ -1704,9 +1704,9 @@ def test_b2a_run_tool_windows_cmd_shim_refuses_metacharacters(
     monkeypatch.setattr(sb, "_resolve_tool_prefix", lambda t: [str(shim)])
     monkeypatch.setattr(sb, "_os_name", lambda: "nt")
     with _one_file_mirror(target) as m:
-        ok = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("--y",))
+        ok = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("--y",))
         assert ok.spawned == 1 and ok.rows == []  # control: no metacharacter, it runs
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("--x=%PATH%",))
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("--x=%PATH%",))
     assert res.spawned == 0 and [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "cmd-shim-unsafe-arg")]
 
 
@@ -1872,7 +1872,7 @@ def test_b2a_r2_child_killed_by_a_signal_is_cut_short(
     # WHY SIGKILL (round 4): SIGSEGV makes macOS ReportCrash write a crash report as a side effect
     _fake_tool(monkeypatch, outside, "#!/bin/sh\nkill -KILL $$\n")
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.spawned == 1 and res.returncode is None
     assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "killed-by-signal")]
     assert "SIGKILL" in res.rows[0].message
@@ -1890,7 +1890,7 @@ def test_b2a_r2_pipe_read_failure_is_cut_short(target: Path, outside: Path, monk
 
     monkeypatch.setattr(os, "read", failing_read)
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.returncode is None
     assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "output-read-failed")]
 
@@ -1911,7 +1911,7 @@ def test_b2a_r2_own_repo_with_a_foreign_target_raises(target: Path, monkeypatch:
     _measured(monkeypatch, "shellcheck")
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m, pytest.raises(sb.SandboxError):
-        sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, own_repo=True)
+        sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, own_repo=True)
     monkeypatch.setattr(sb, "_own_repo_root", lambda: target)
     monkeypatch.setattr(sys, "prefix", str(target / ".venv"))
     assert sb.filter_path(str(venv_bin), target, own_repo=True) == str(venv_bin)  # control: anchored, accepted
@@ -1947,11 +1947,11 @@ def test_b2a_r2_mirrored_file_named_by_a_relative_token_is_refused(
     (target / "evil.toml").write_text("x = 1\n")
     with sb.build_mirror(target, [target / "a.sh", target / "evil.toml"], "shellcheck") as m:
         sh = [p for p in m.paths() if p.endswith("a.sh")]
-        ok = sb.run_tool("shellcheck", m, sh, target_root=target, timeout=30, extra_args=("--config=absent.toml",))
+        ok = sb.run_tool("shellcheck", m, sh, target_root=target, timeout=300, extra_args=("--config=absent.toml",))
         assert ok.spawned == 1  # control: a value that names no mirrored file passes
         _no_spawn(monkeypatch)
         with pytest.raises(sb.SandboxError):
-            sb.run_tool("shellcheck", m, sh, target_root=target, timeout=5, extra_args=("--config=evil.toml",))
+            sb.run_tool("shellcheck", m, sh, target_root=target, timeout=300, extra_args=("--config=evil.toml",))
 
 
 def test_b2a_r2_created_cache_dirs_are_private_under_a_loose_umask(
@@ -1984,9 +1984,9 @@ def test_b2a_r2_created_cache_dirs_are_private_under_a_loose_umask(
 def test_b2a_r2_zero_file_args_spawn_nothing(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m:
-        unmeasured = sb.run_tool("shellcheck", m, [], target_root=target, timeout=5)
+        unmeasured = sb.run_tool("shellcheck", m, [], target_root=target, timeout=300)
         _measured(monkeypatch, "shellcheck")
-        measured = sb.run_tool("shellcheck", m, [], target_root=target, timeout=5)
+        measured = sb.run_tool("shellcheck", m, [], target_root=target, timeout=300)
     for res in (unmeasured, measured):
         assert res.returncode == 0 and res.rows == [] and res.spawned == 0
 
@@ -2012,7 +2012,7 @@ def test_a1_python_child_runs_isolated(target: Path, outside: Path, monkeypatch:
         )
         # control: without -I the cwd wins and the planted module runs
         assert plain.returncode != 0 and "PLANTED" in plain.stderr + plain.stdout, plain
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30, extra_args=("-c", probe))
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("-c", probe))
         assert res.spawned == 1 and res.returncode == 0, (res.rows, res.stderr)
         assert "PLANTED" not in res.stdout and json.__file__ in res.stdout, res.stdout
         assert res.argv is not None and res.argv[:3] == [str(py), "-I", "-c"], res.argv
@@ -2034,7 +2034,7 @@ def test_b2a_r3_folder_named_like_a_subcommand_does_not_block(
     (target / "check" / "a.py").write_text("x = 1\n")
     with sb.build_mirror(target, [target / "check" / "a.py"], "ruff") as m:
         assert (m.root / "check").is_dir()  # control: the mirror holds a folder named like the subcommand
-        res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=30, extra_args=("check",))
+        res = sb.run_tool("ruff", m, m.paths(), target_root=target, timeout=300, extra_args=("check",))
     assert res.spawned == 1 and res.returncode == 0 and res.rows == []
 
 
@@ -2050,7 +2050,7 @@ def test_b2a_r3_bare_dotted_token_naming_a_mirrored_file_is_refused(
         sh = [p for p in m.paths() if p.endswith("a.sh")]
         _no_spawn(monkeypatch)
         with pytest.raises(sb.SandboxError):
-            sb.run_tool("shellcheck", m, sh, target_root=target, timeout=5, extra_args=("evil.toml",))
+            sb.run_tool("shellcheck", m, sh, target_root=target, timeout=300, extra_args=("evil.toml",))
 
 
 # --- commit B2a round 4 ----------------------------------------------------------------------------------
@@ -2065,7 +2065,7 @@ def test_b2a_r4_folder_named_like_a_flag_value_does_not_block(
     with sb.build_mirror(target, [target / "concise" / "a.py"], "ruff") as m:
         assert (m.root / "concise").is_dir()
         res = sb.run_tool(
-            "ruff", m, m.paths(), target_root=target, timeout=30, extra_args=("check", "--output-format=concise")
+            "ruff", m, m.paths(), target_root=target, timeout=300, extra_args=("check", "--output-format=concise")
         )
     assert res.spawned == 1 and res.returncode == 0 and res.rows == []
 
@@ -2084,7 +2084,7 @@ def test_b2a_r4_pure_word_naming_a_mirrored_regular_file_is_refused(
         _no_spawn(monkeypatch)
         for extra in ("--rcfile=shellcheckrc", "shellcheckrc"):
             with pytest.raises(sb.SandboxError):
-                sb.run_tool("ruff", m, py, target_root=target, timeout=5, extra_args=(extra,))
+                sb.run_tool("ruff", m, py, target_root=target, timeout=300, extra_args=(extra,))
 
 
 def test_b2a_r4_windows_drive_relative_token_counts_as_a_path(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2109,9 +2109,9 @@ def test_b2a_r4_allowed_extras_never_name_a_config_by_a_relative_word() -> None:
 def test_b2a_r4_invalid_extra_raises_even_with_zero_files(target: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _no_spawn(monkeypatch)
     with _one_file_mirror(target) as m:
-        assert sb.run_tool("ruff", m, [], target_root=target, timeout=5, extra_args=("check",)).spawned == 0
+        assert sb.run_tool("ruff", m, [], target_root=target, timeout=300, extra_args=("check",)).spawned == 0
         with pytest.raises(sb.SandboxError):
-            sb.run_tool("ruff", m, [], target_root=target, timeout=5, extra_args=("--not-allowed",))
+            sb.run_tool("ruff", m, [], target_root=target, timeout=300, extra_args=("--not-allowed",))
 
 
 def test_b2a_r4_makedirs_private_tolerates_a_concurrent_create(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2135,7 +2135,7 @@ def test_b2a_r5_grandchild_holding_the_pipe_is_a_drain_cut(
     _fake_tool(monkeypatch, outside, "#!/bin/sh\n(sleep 3; echo late) &\nexit 0\n")
     monkeypatch.setattr(sb, "_DRAIN_SECONDS", 0.5)
     with _one_file_mirror(target) as m:
-        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=30)
+        res = sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300)
     assert res.spawned == 1 and res.returncode is None  # never 0: the late output was lost
     assert [(r.severity, r.code) for r in res.rows] == [(sb.SKIP_SEVERITY, "output-drain-cut")]
     assert "left a process holding its output" in res.rows[0].message
@@ -2204,7 +2204,7 @@ def test_b2a_r5_windows_drive_relative_flag_value_is_refused(
         monkeypatch.setattr(sb, "_os_name", lambda: "nt")
         _no_spawn(monkeypatch)
         with pytest.raises(sb.SandboxError):
-            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=5, extra_args=("--x=C:evil",))
+            sb.run_tool("shellcheck", m, m.paths(), target_root=target, timeout=300, extra_args=("--x=C:evil",))
 
 
 # Flags that take a folder or module path: an allowed extra must never hand them a word (round 5, item 4).

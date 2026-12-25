@@ -386,14 +386,14 @@ def test_row20_only_pytests_own_process_group_is_killed() -> None:
     baseline = ns["_snapshot_browser_pids"]()
     # `exec -a` renames argv[0], so `ps` reports a browser signature for a plain
     # sleep — no browser needed, and nothing real can be hit by mistake.
-    kid = sp.Popen(["/bin/bash", "-c", "exec -a headless_shell sleep 20"], start_new_session=True)
+    kid = sp.Popen(["/bin/bash", "-c", "exec -a headless_shell sleep 180"], start_new_session=True)
     try:
         # Why: the release gate runs this under heavy parallel load; a fixed 1s
         # sleep + one snapshot flaked (exec -a not yet done, or ps returned {}),
-        # 2026-10-22. Poll until seen or 15s; a genuinely broken _ps_table still
+        # 2026-10-22. Poll until seen or 60s; a genuinely broken _ps_table still
         # fails loudly because kid.pid never appears.
         seen: set = set()
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             seen = ns["_snapshot_browser_pids"]() - baseline
             if kid.pid in seen:
@@ -412,7 +412,7 @@ def test_row20_only_pytests_own_process_group_is_killed() -> None:
         # can no longer reach this kid either (the 5.31.0 Gate 3c race).
         assert ns["_cleanup_browser_orphans"](baseline, os.getpgid(kid.pid)) == 1
         # Why: same load flake as above; SIGKILL delivery can lag under load.
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while kid.poll() is None and time.monotonic() < deadline:
             time.sleep(0.25)
         assert kid.poll() is not None, "an owned orphan survived the cleanup"

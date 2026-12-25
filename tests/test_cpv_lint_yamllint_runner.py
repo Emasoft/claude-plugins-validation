@@ -45,7 +45,7 @@ def test_yamllint_preserves_cpv_diagnostics(tmp_path: Path, monkeypatch: pytest.
         capture_output=True,
         encoding="utf-8",
         check=False,
-        timeout=10,
+        timeout=300,
     )
     assert control.returncode == 1, (control.stdout, control.stderr)
     assert "(truthy)" in control.stdout and "(key-duplicates)" in control.stdout, control.stdout
@@ -54,12 +54,12 @@ def test_yamllint_preserves_cpv_diagnostics(tmp_path: Path, monkeypatch: pytest.
     with sb.build_mirror(target, [source, local], "yamllint") as mirror:
         assert len(mirror.paths()) == 1 and mirror.excluded == [".yamllint"]
         monkeypatch.setitem(sb.TOOL_POLICY, "yamllint", replace(policy, measured=False))
-        blocked = sb.run_tool("yamllint", mirror, mirror.paths(), target_root=target, timeout=10.0)
+        blocked = sb.run_tool("yamllint", mirror, mirror.paths(), target_root=target, timeout=300.0)
         assert blocked.spawned == 0 and blocked.returncode is None
         assert [row.code for row in blocked.rows] == ["tool-not-verified"]
 
         monkeypatch.setitem(sb.TOOL_POLICY, "yamllint", replace(policy, measured=True))
-        result = sb.run_tool("yamllint", mirror, mirror.paths(), target_root=target, timeout=10.0)
+        result = sb.run_tool("yamllint", mirror, mirror.paths(), target_root=target, timeout=300.0)
         assert result.spawned == 1 and result.returncode == 1, result
         assert not result.rows, result.rows
         assert result.argv is not None and str(cpv_config) in result.argv

@@ -141,7 +141,7 @@ def test_bare_name_spawn_after_hardening_runs_no_planted_program(
     _use(monkeypatch, home, entry, cwd)
     cvc.harden_process_path([root])
     with pytest.raises(FileNotFoundError):
-        subprocess.run(["toolx"], capture_output=True, timeout=30, check=False)
+        subprocess.run(["toolx"], capture_output=True, timeout=300, check=False)
     assert _ran(marker) == ""
 
 
@@ -159,7 +159,7 @@ def test_a_root_added_after_the_import_call_drops_a_folder_linking_into_it(
     assert cvc.harden_process_path() == str(outside)
     assert cvc.harden_process_path([root]) == _DEFAULT
     with pytest.raises(FileNotFoundError):
-        subprocess.run(["toolx"], capture_output=True, timeout=30, check=False)
+        subprocess.run(["toolx"], capture_output=True, timeout=300, check=False)
     assert _ran(marker) == ""
 
 
@@ -188,7 +188,7 @@ def test_open_gap_link_into_a_marker_only_plugin_is_not_refused(
     _use(monkeypatch, home, str(outside), tmp_path)
     cvc.harden_process_path([root])
     assert cvc.safe_which("toolx") is None  # the gate refuses it
-    subprocess.run(["toolx"], capture_output=True, timeout=30, check=False)
+    subprocess.run(["toolx"], capture_output=True, timeout=300, check=False)
     assert _ran(marker) == ""  # fails today: the bare-name spawn ran the dev plugin copy
 
 
@@ -379,7 +379,7 @@ def test_windows_bare_name_spawn_does_not_search_the_cwd(tmp_path: Path, monkeyp
     monkeypatch.chdir(tmp_path)
     cvc.harden_process_path([tmp_path])
     with pytest.raises(FileNotFoundError):
-        subprocess.run(["cpvprobe534"], capture_output=True, timeout=30, check=False)
+        subprocess.run(["cpvprobe534"], capture_output=True, timeout=300, check=False)
     assert cvc.safe_which("cpvprobe534") is None
 
 

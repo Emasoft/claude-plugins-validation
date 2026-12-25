@@ -27,7 +27,7 @@ FINDING = ".gitignore missing coverage for: Claude Code cache directory (.claude
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=15)
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=120)
 
 
 def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gitignore: str) -> Path:

@@ -58,7 +58,7 @@ def test_positive_control_plain_git_runs_the_configured_hook(tmp_path: Path) -> 
 
 def test_git_run_does_not_run_the_configured_hook(tmp_path: Path) -> None:
     repo, marker = _hostile_repo(tmp_path, "marker-hardened")
-    proc = cvc._git_run(str(repo), "status", "--porcelain", timeout=30)
+    proc = cvc._git_run(str(repo), "status", "--porcelain", timeout=300)
     assert proc is not None and proc.returncode == 0
     assert not marker.exists()
 

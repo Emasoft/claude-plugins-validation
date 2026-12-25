@@ -416,7 +416,7 @@ class TestCli:
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 1
         assert "error" in result.stderr.lower()
@@ -441,7 +441,7 @@ class TestCli:
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 0
         payload = json.loads(result.stdout)

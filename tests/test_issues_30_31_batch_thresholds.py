@@ -205,7 +205,7 @@ class TestIssue31BrowserOrphanCleanup:
         """Spawn a harmless process whose argv[0] is a browser signature, in its own session."""
         # `exec -a` renames argv[0] so `ps` reports a browser signature for a plain sleep.
         return subprocess.Popen(
-            ["/bin/bash", "-c", "exec -a headless_shell sleep 30"],
+            ["/bin/bash", "-c", "exec -a headless_shell sleep 180"],
             start_new_session=True,
         )
 
@@ -213,14 +213,14 @@ class TestIssue31BrowserOrphanCleanup:
     def _reap(kid: subprocess.Popen[bytes]) -> None:
         """Kill and reap the fake browser."""
         kid.kill()
-        kid.wait(timeout=10)
+        kid.wait(timeout=60)
 
     @staticmethod
     def _wait_seen(pid: int) -> None:
         """Wait until _snapshot_browser_pids() reports pid (exec -a lags under load)."""
         from publish import _snapshot_browser_pids
 
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if pid in _snapshot_browser_pids():
                 return

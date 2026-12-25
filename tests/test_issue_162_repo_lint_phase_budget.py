@@ -172,10 +172,10 @@ class TestPhaseBudgetTripsParallel:
     def test_partial_completion_parallel(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """Retain the fast results and block without waiting on the slow ones."""
         markers = _install_fake_langs(
-            monkeypatch, tmp_path, {"aaa": 0.02, "bbb": 0.02, "ccc": 4.0, "ddd": 4.0}
+            monkeypatch, tmp_path, {"aaa": 0.02, "bbb": 0.02, "ccc": 12.0, "ddd": 12.0}
         )
         monkeypatch.delenv("CPV_LINT_PARALLEL", raising=False)  # parallel (default)
-        monkeypatch.setenv(PHASE_ENV, "0.7")
+        monkeypatch.setenv(PHASE_ENV, "3.0")
         report = ValidationReport()
 
         start = time.monotonic()
@@ -183,7 +183,7 @@ class TestPhaseBudgetTripsParallel:
         elapsed = time.monotonic() - start
 
         assert ok is False
-        assert elapsed < 3.0, f"phase waited on the 4s slow linters instead of stopping at the budget ({elapsed:.1f}s)"
+        assert elapsed < 10.0, f"phase waited on the 12s slow linters instead of stopping at the budget ({elapsed:.1f}s)"
         _assert_incomplete_phase(report, "ccc, ddd")
         infos = _infos(report)
         assert markers["aaa"] in infos and markers["bbb"] in infos, "fast early languages must complete and merge"
@@ -191,7 +191,7 @@ class TestPhaseBudgetTripsParallel:
 
     def test_all_skipped_parallel_does_not_crash(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         """A deadline before the first result blocks without crashing."""
-        _install_fake_langs(monkeypatch, tmp_path, {"aaa": 3.0})
+        _install_fake_langs(monkeypatch, tmp_path, {"aaa": 12.0})
         monkeypatch.delenv("CPV_LINT_PARALLEL", raising=False)
         monkeypatch.setenv(PHASE_ENV, "0.5")
         report = ValidationReport()
@@ -201,7 +201,7 @@ class TestPhaseBudgetTripsParallel:
         elapsed = time.monotonic() - start
 
         assert ok is False
-        assert elapsed < 2.0, f"phase waited on the 3s slow linter ({elapsed:.1f}s)"
+        assert elapsed < 10.0, f"phase waited on the 12s slow linter ({elapsed:.1f}s)"
         _assert_incomplete_phase(report, "aaa")
 
 

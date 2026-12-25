@@ -218,5 +218,5 @@ def test_fsmonitor_hook_never_runs(tmp_path: Path) -> None:
     cvc.is_vendored_path(Path("node_modules/x.md"), root)
     # `status` is the git command that does consult core.fsmonitor; _git_run must
     # neutralise the hook for every command it runs.
-    cvc._git_run(str(root), "status", "--porcelain", timeout=30)
+    cvc._git_run(str(root), "status", "--porcelain", timeout=300)
     assert not marker.exists()

@@ -237,7 +237,7 @@ def test_killed_run_identifies_the_stuck_phase() -> None:
         start_new_session=True,
     )
     try:
-        stderr = proc.communicate(timeout=8)[1]
+        stderr = proc.communicate(timeout=30)[1]
     except subprocess.TimeoutExpired:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)

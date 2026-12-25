@@ -36,7 +36,7 @@ def test_eslint_uses_cpv_config_without_losing_diagnostics(tmp_path: Path, monke
         capture_output=True,
         encoding="utf-8",
         check=False,
-        timeout=60,  # was 10 (issue 379): one parallel run timed out here; the cause was not reproduced
+        timeout=300,  # a limit for a hang, not for a loaded host: 10 s and 60 s both ran out there
     )
     assert control.returncode == 1, (control.stdout, control.stderr)
     # A failing exit code alone does not prove that the local rule ran.
@@ -54,11 +54,11 @@ def test_eslint_uses_cpv_config_without_losing_diagnostics(tmp_path: Path, monke
         # WHY unmeasured HERE: eslint is measured in production since commit B3, and this test covers the
         # unmeasured path (spec 2b) by un-measuring it locally.
         monkeypatch.setitem(sb.TOOL_POLICY, "eslint", replace(policy, measured=False))
-        refusal = sb.run_tool("eslint", mirror, files, target_root=target, timeout=10.0)
+        refusal = sb.run_tool("eslint", mirror, files, target_root=target, timeout=300.0)
         assert refusal.spawned == 0 and refusal.returncode is None
         assert [row.code for row in refusal.rows] == ["tool-not-verified"]
         monkeypatch.setitem(sb.TOOL_POLICY, "eslint", policy)
-        result = sb.run_tool("eslint", mirror, files, target_root=target, timeout=10.0)
+        result = sb.run_tool("eslint", mirror, files, target_root=target, timeout=300.0)
         assert result.spawned == 1 and result.returncode == 1 and not result.rows, result
         assert result.argv == [
             str(launcher),

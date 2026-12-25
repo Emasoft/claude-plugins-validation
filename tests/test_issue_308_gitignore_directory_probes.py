@@ -25,7 +25,7 @@ _PYTHON_CACHE_FINDING = ".gitignore missing coverage for: Python cache files (__
 
 
 def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=15)
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, timeout=120)
 
 
 def _init_repo(repo: Path, monkeypatch: pytest.MonkeyPatch, gitignore: str) -> None:

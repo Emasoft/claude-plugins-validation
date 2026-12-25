@@ -53,7 +53,7 @@ def _run(tmp_path: Path, *extra_args: str) -> subprocess.CompletedProcess:
         [sys.executable, str(SCRIPT), "--root", str(tmp_path), *extra_args],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=300,
     )
 
 
@@ -232,7 +232,7 @@ def test_setup_marketplace_automation_copies_and_makes_executable(tmp_path: Path
         ],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=300,
     )
     assert result.returncode == 0, result.stderr
     dst = marketplace / "scripts" / "render_readme_table.py"

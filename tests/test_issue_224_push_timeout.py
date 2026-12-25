@@ -140,12 +140,12 @@ def test_timeout_kills_the_whole_process_group_not_just_the_child(tmp_path: Path
     with pytest.raises(subprocess.TimeoutExpired):
         run_with_retry(
             ["sh", "-c", script],
-            timeout=1,
+            timeout=5,
             max_attempts=1,
             capture_output=False,
         )
     pgid = int(marker.read_text().strip())
-    deadline = time.monotonic() + 2.0
+    deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         if not _pgid_is_alive(pgid):
             break

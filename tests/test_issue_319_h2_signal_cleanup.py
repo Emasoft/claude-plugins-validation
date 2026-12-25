@@ -122,7 +122,7 @@ def test_sigterm_still_ends_the_process_when_the_unlink_is_denied(private: Path)
         private.chmod(stat.S_IRUSR | stat.S_IXUSR)  # the unlink in the handler now raises PermissionError
         proc.send_signal(signal.SIGTERM)
         try:
-            code = proc.wait(timeout=15)
+            code = proc.wait(timeout=120)
         except subprocess.TimeoutExpired:
             code = None
     finally:
@@ -145,7 +145,7 @@ def test_sigterm_with_a_writable_folder_still_removes_the_file_and_dies_by_sigte
         cfg = Path(proc.stdout.readline().strip())
         assert cfg.is_file()
         proc.send_signal(signal.SIGTERM)
-        code = proc.wait(timeout=15)
+        code = proc.wait(timeout=120)
     finally:
         if proc.poll() is None:
             proc.kill()

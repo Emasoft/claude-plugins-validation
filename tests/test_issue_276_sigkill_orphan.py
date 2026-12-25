@@ -53,7 +53,7 @@ css._run_in_own_process_group([sys.executable, "-c", {scanner!r}, {token!r}, {ma
 def _token_processes(snapshot: Path, token: str) -> list[str]:
     """Write a ps snapshot to ``snapshot``, then return the live (non-zombie) rows naming ``token``."""
     with snapshot.open("w", encoding="utf-8") as fh:
-        subprocess.run(["ps", "-axww", "-o", "pid=,stat=,command="], stdout=fh, check=True, timeout=30)
+        subprocess.run(["ps", "-axww", "-o", "pid=,stat=,command="], stdout=fh, check=True, timeout=300)
     rows = []
     for line in snapshot.read_text(encoding="utf-8", errors="replace").splitlines():
         parts = line.split(None, 2)
@@ -87,9 +87,9 @@ def test_sigkill_of_caller_kills_scanner_and_grandchild(tmp_path: Path) -> None:
         before = _token_processes(snapshot, token)
         assert len(before) >= 2, f"snapshot did not see the running stand-ins: {before}"
         os.kill(driver.pid, signal.SIGKILL)
-        driver.wait(timeout=10)
+        driver.wait(timeout=120)
         survivors = before
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             survivors = _token_processes(snapshot, token)
             if not survivors:
@@ -112,7 +112,7 @@ def test_control_output_and_returncode_pass_through(tmp_path: Path) -> None:
     """Still-works control: stdout, stderr and a non-zero exit status reach the caller intact."""
     completed = css._run_in_own_process_group(
         [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"],
-        timeout=30,
+        timeout=300,
     )
     assert completed.returncode == 3
     assert completed.stdout == "out\n"
@@ -124,7 +124,7 @@ def test_control_output_and_returncode_pass_through(tmp_path: Path) -> None:
 def test_control_signal_death_keeps_negative_returncode() -> None:
     """Still-works control: a scanner killed by a signal still reports -signum, as Popen does."""
     completed = css._run_in_own_process_group(
-        [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"], timeout=30
+        [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGTERM)"], timeout=300
     )
     assert completed.returncode == -signal.SIGTERM
 
@@ -134,7 +134,7 @@ def test_control_signal_death_keeps_negative_returncode() -> None:
 def test_control_sigkill_death_keeps_negative_returncode() -> None:
     """Still-works control: a scanner that dies by SIGKILL reports -9, not a guard error."""
     completed = css._run_in_own_process_group(
-        [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"], timeout=30
+        [sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"], timeout=300
     )
     assert completed.returncode == -signal.SIGKILL, completed.stderr
 
@@ -142,7 +142,7 @@ def test_control_sigkill_death_keeps_negative_returncode() -> None:
 def test_control_missing_binary_still_raises_file_not_found() -> None:
     """Still-works control: a missing scanner binary still raises FileNotFoundError (run_cisco_scan exit_code -3)."""
     with pytest.raises(FileNotFoundError):
-        css._run_in_own_process_group([f"cpv-no-such-scanner-{uuid.uuid4().hex}"], timeout=30)
+        css._run_in_own_process_group([f"cpv-no-such-scanner-{uuid.uuid4().hex}"], timeout=300)
 
 
 _GUARD = REPO_ROOT / "scripts" / "cpv_orphan_guard.py"
@@ -197,7 +197,7 @@ def test_missing_guard_file_falls_back_with_one_stderr_line(
 ) -> None:
     """A missing guard file still runs the scan, and says so on stderr (fixed text, no path)."""
     monkeypatch.setattr(css, "_ORPHAN_GUARD", tmp_path / "absent-guard.py")
-    completed = css._run_in_own_process_group([sys.executable, "-c", 'print("ran")'], timeout=30)
+    completed = css._run_in_own_process_group([sys.executable, "-c", 'print("ran")'], timeout=300)
     assert completed.returncode == 0
     assert completed.stdout == "ran\n"
     err = capsys.readouterr().err

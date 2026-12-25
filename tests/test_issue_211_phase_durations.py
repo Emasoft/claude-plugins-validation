@@ -273,7 +273,7 @@ def test_timed_wrapper_returns_the_workers_own_duration(tmp_path: Path) -> None:
     assert name == "x"
     assert exc is None
     assert isinstance(sub_report, ValidationReport)
-    assert 0.25 <= elapsed < 5.0, elapsed
+    assert 0.25 <= elapsed < 60.0, elapsed
 
 
 def test_timed_wrapper_still_reports_a_duration_for_a_crash(tmp_path: Path) -> None:

@@ -62,7 +62,7 @@ def test_successful_run_reports_elapsed_time(tmp_path: Path, capfd) -> None:
     ns = _load_hook_namespace()
     quick = tmp_path / "quick.py"
     quick.write_text("print('ok')\n", encoding="utf-8")
-    rc = ns["run_script"]([sys.executable], quick, None, timeout=30)
+    rc = ns["run_script"]([sys.executable], quick, None, timeout=300)
     assert rc == 0
     out = capfd.readouterr().out
     assert "completed in" in out and "budget" in out, f"no timing instrumentation in output: {out!r}"

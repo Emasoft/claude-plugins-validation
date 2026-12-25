@@ -81,7 +81,7 @@ def test_timeout_kills_grandchild(tmp_path: Path) -> None:
 
 def test_registry_empty_after_normal_exit() -> None:
     """A scan that finishes normally is returned intact and deregistered."""
-    completed = css._run_in_own_process_group([sys.executable, "-c", "print('ok')"], timeout=30)
+    completed = css._run_in_own_process_group([sys.executable, "-c", "print('ok')"], timeout=300)
     assert completed.returncode == 0
     assert completed.stdout == "ok\n"
     assert not css._live_scanners
@@ -95,7 +95,7 @@ def test_kill_live_scanner_groups_reaps_running_group(tmp_path: Path) -> None:
 
     def scan() -> None:
         try:
-            outcome["completed"] = css._run_in_own_process_group(_grandchild_command(marker), timeout=30)
+            outcome["completed"] = css._run_in_own_process_group(_grandchild_command(marker), timeout=300)
         except BaseException as exc:  # noqa: BLE001 — surfaced through the assertion below
             outcome["error"] = exc
 
@@ -105,7 +105,7 @@ def test_kill_live_scanner_groups_reaps_running_group(tmp_path: Path) -> None:
     try:
         css.kill_live_scanner_groups()
         assert _is_gone(pid), f"grandchild {pid} survived kill_live_scanner_groups"
-        thread.join(timeout=10)
+        thread.join(timeout=120)
         assert not thread.is_alive(), "scan thread did not finish after its group was killed"
     finally:
         _force_kill(pid)
@@ -120,14 +120,14 @@ def test_watchdog_reap_children_kills_scanner_group(tmp_path: Path) -> None:
 
     marker = tmp_path / "grandchild.pid"
     thread = threading.Thread(
-        target=lambda: css._run_in_own_process_group(_grandchild_command(marker), timeout=30), daemon=True
+        target=lambda: css._run_in_own_process_group(_grandchild_command(marker), timeout=300), daemon=True
     )
     thread.start()
     pid = _wait_for_pid(marker)
     try:
         cpv_watchdog._reap_children()
         assert _is_gone(pid), f"grandchild {pid} survived the watchdog reaper"
-        thread.join(timeout=10)
+        thread.join(timeout=120)
         assert not thread.is_alive()
     finally:
         _force_kill(pid)

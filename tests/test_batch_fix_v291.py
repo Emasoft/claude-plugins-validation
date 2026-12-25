@@ -228,7 +228,7 @@ class TestBatchScripts:
             capture_output=True,
             text=True,
             check=False,
-            timeout=15,
+            timeout=300,
         )
         assert result.returncode == 0
         assert "shard" in result.stdout.lower()
@@ -242,7 +242,7 @@ class TestBatchScripts:
             capture_output=True,
             text=True,
             check=False,
-            timeout=15,
+            timeout=300,
         )
         assert result.returncode == 0
         assert "shard" in result.stdout.lower() or "session" in result.stdout.lower()

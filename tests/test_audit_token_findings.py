@@ -319,9 +319,9 @@ class TestFinding4BpeRefactorIdentical:
         """A long single-repeated-char pre-token completes quickly (no quadratic blowup)."""
         ranks = cte._load_ranks()
         assert ranks is not None
-        start = time.perf_counter()
+        start = time.process_time()  # not wall time: a loaded host stretches that
         count = cte._bpe(b"a" * 10000, ranks)
-        elapsed = time.perf_counter() - start
+        elapsed = time.process_time() - start
         assert count > 0
         # The old quadratic path took ~3.2 s on this input; the heap version is
         # well under a second. Generous ceiling to stay non-flaky under load.

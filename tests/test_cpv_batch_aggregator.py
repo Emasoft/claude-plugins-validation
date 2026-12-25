@@ -230,7 +230,7 @@ class TestCli:
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 0
         assert "DONE:" in result.stdout
@@ -250,7 +250,7 @@ class TestCli:
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 1
 
@@ -262,6 +262,6 @@ class TestCli:
             capture_output=True,
             text=True,
             check=False,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 1

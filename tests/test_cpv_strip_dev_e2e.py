@@ -181,7 +181,7 @@ def test_dry_run_summary_lists_steps(tmp_path):
         [sys.executable, str(REPO_ROOT / "scripts" / "cpv_strip_dev.py"), str(target), "--dry-run"],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=300,
         check=False,
     )
     assert res.returncode == 0
@@ -210,7 +210,7 @@ def test_dry_run_warns_when_working_tree_dirty(tmp_path):
         [sys.executable, str(REPO_ROOT / "scripts" / "cpv_strip_dev.py"), str(target), "--dry-run"],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=300,
         check=False,
     )
     assert res.returncode == 0
@@ -234,7 +234,7 @@ def test_live_execution_blocked_with_clear_message(tmp_path):
         [sys.executable, str(REPO_ROOT / "scripts" / "cpv_strip_dev.py"), str(target), "--extract", "tests/"],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=300,
         check=False,
     )
     # Live execution requires --auto. Without --auto, this falls through

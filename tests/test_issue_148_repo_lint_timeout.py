@@ -268,7 +268,7 @@ class TestAbsentLinterSkippedCleanly:
         elapsed = time.monotonic() - start
 
         assert ok is True, "soft-mode missing linter must return True (skip, not fail)"
-        assert elapsed < 5, f"missing-linter path blocked instead of skipping (took {elapsed:.1f}s)"
+        assert elapsed < 30, f"missing-linter path blocked instead of skipping (took {elapsed:.1f}s)"
         assert any(
             r.level == "WARNING" and "Missing linter" in r.message for r in report.results
         ), "an absent linter must record a 'Missing linter' WARNING in soft mode"

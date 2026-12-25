@@ -62,7 +62,7 @@ def _run_signal_case(tmp_path: Path, sig: int, driver_template: str = _DRIVER) -
     driver = subprocess.Popen([sys.executable, "-c", code], cwd=REPO_ROOT)
     sleep_pid = 0
     try:
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             if marker.is_file() and marker.read_text(encoding="utf-8").strip().isdigit():
                 sleep_pid = int(marker.read_text(encoding="utf-8").strip())
@@ -73,10 +73,10 @@ def _run_signal_case(tmp_path: Path, sig: int, driver_template: str = _DRIVER) -
         time.sleep(0.3)  # let the driver reach communicate() and finish installing handlers
         driver.send_signal(sig)
         try:
-            returncode = driver.wait(timeout=5)
+            returncode = driver.wait(timeout=60)
         except subprocess.TimeoutExpired:
             pytest.fail(f"driver did not exit after signal {sig}")
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline and _pid_alive(sleep_pid):
             time.sleep(0.05)
         assert not _pid_alive(sleep_pid), f"scanner child {sleep_pid} orphaned after signal {sig}"

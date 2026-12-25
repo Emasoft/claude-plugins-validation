@@ -308,17 +308,17 @@ class TestBucketD_ErrorHandling:
         import time
 
         patterns = {f"R{i:04d}": rf"\bkeyword_{i}\b" for i in range(1000)}
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         m = HybridMatcher(patterns)
-        compile_secs = time.perf_counter() - t0
+        compile_secs = time.process_time() - t0
         assert compile_secs < 5.0, f"1000-pattern compile took {compile_secs:.2f}s — perf cliff"
 
         # Scanning text that hits exactly 10 of the 1000 patterns (those at
         # indexes 0, 10, 20, ..., 90). Word boundaries prevent overlap.
         text = " ".join(f"keyword_{i}" for i in range(0, 100, 10))
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         results = m.scan(text)
-        scan_secs = time.perf_counter() - t0
+        scan_secs = time.process_time() - t0
         assert scan_secs < 2.0, f"1000-pattern scan took {scan_secs:.2f}s — perf cliff"
         assert len(results) == 10
 

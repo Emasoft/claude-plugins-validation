@@ -131,7 +131,7 @@ def test_real_runner_raises_unicode_error_on_invalid_utf8_stdout(tmp_path: Path)
     """The input the mapping above defends against: the real runner decodes stdout as UTF-8."""
     code = "import sys; sys.stdout.buffer.write(b'\\xff\\xfe'); sys.stdout.flush()"
     with pytest.raises(UnicodeDecodeError):
-        scan._run_in_own_process_group([sys.executable, "-c", code], timeout=30, cwd=tmp_path)
+        scan._run_in_own_process_group([sys.executable, "-c", code], timeout=300, cwd=tmp_path)
 
 
 # ---- B3: benign side and the same-family real findings still behave ----
@@ -211,7 +211,7 @@ def test_planted_uv_in_a_relative_or_empty_path_entry_never_runs(
     if not guard:
         monkeypatch.setattr(scan, "_ORPHAN_GUARD", tmp_path / "missing_guard.py")
     with pytest.raises(FileNotFoundError):
-        scan._run_in_own_process_group(["uv", "x"], timeout=30, cwd=child_cwd)
+        scan._run_in_own_process_group(["uv", "x"], timeout=300, cwd=child_cwd)
     assert not marker.exists(), "a uv planted next to a relative or empty PATH entry was executed"
 
 
@@ -229,7 +229,7 @@ def test_command_with_a_relative_separator_is_refused(
     if not guard:
         monkeypatch.setattr(scan, "_ORPHAN_GUARD", tmp_path / "missing_guard.py")
     with pytest.raises(FileNotFoundError):
-        scan._run_in_own_process_group([name, "x"], timeout=30, cwd=tmp_path)
+        scan._run_in_own_process_group([name, "x"], timeout=300, cwd=tmp_path)
     assert not marker.exists()
 
 
@@ -242,7 +242,7 @@ def test_uv_in_an_absolute_path_entry_still_runs_even_with_relative_entries_arou
     good.mkdir()
     _executable(good / "uv", _GOOD)
     monkeypatch.setenv("PATH", f".::bin:{good}:")
-    result = scan._run_in_own_process_group(["uv", "hello"], timeout=30, cwd=tmp_path)
+    result = scan._run_in_own_process_group(["uv", "hello"], timeout=300, cwd=tmp_path)
     assert result.returncode == 0
     assert result.stdout.strip() == "ran-hello"
 

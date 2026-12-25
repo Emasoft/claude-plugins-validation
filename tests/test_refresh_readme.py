@@ -207,7 +207,7 @@ def test_refresh_readme_cli(tmp_path):
         [sys.executable, str(REPO_ROOT / "scripts" / "refresh_readme.py"), str(plugin)],
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=300,
         check=False,
     )
     assert res.returncode == 0

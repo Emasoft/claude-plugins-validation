@@ -68,7 +68,7 @@ def _run_child(arm: str, timeout: float):
 
 def test_blocked_main_thread_is_killed_and_exits_non_zero():
     """A main thread stuck on a lock is terminated with the budget exit code."""
-    proc = _run_child("import cpv_watchdog; cpv_watchdog.arm(budget_s=1.0)", timeout=30)
+    proc = _run_child("import cpv_watchdog; cpv_watchdog.arm(budget_s=1.0)", timeout=120)
     assert proc.returncode == cpv_watchdog.EXIT_BUDGET_EXCEEDED, proc.stderr
     assert "UNREACHABLE" not in proc.stdout
 
@@ -79,7 +79,7 @@ def test_expiry_never_exits_zero():
     A clean exit here would convert a hang into a silent VALID verdict — worse
     than the hang, because nothing would announce that the run never finished.
     """
-    proc = _run_child("import cpv_watchdog; cpv_watchdog.arm(budget_s=1.0)", timeout=30)
+    proc = _run_child("import cpv_watchdog; cpv_watchdog.arm(budget_s=1.0)", timeout=120)
     assert proc.returncode != 0
 
 
@@ -90,7 +90,7 @@ def test_abort_diagnostic_is_loud_and_names_the_phase():
         "cpv_watchdog.note_phase_start('security_execclass_gate'); "
         "cpv_watchdog.arm(budget_s=1.0)"
     )
-    proc = _run_child(arm, timeout=30)
+    proc = _run_child(arm, timeout=120)
     assert "security_execclass_gate" in proc.stderr
     assert "budget" in proc.stderr.lower()
     # Must not be mistakable for a verdict on the plugin.
@@ -105,7 +105,7 @@ def test_abort_dumps_python_stacks_of_all_threads():
     operator with nothing but "it hung", which is what made #189 take three
     rounds of guessing.
     """
-    proc = _run_child("import cpv_watchdog; cpv_watchdog.arm(budget_s=1.0)", timeout=30)
+    proc = _run_child("import cpv_watchdog; cpv_watchdog.arm(budget_s=1.0)", timeout=120)
     assert "Python stacks of all threads at abort" in proc.stderr
     # Frames must actually be present — a header with no stack is worse than no
     # header, because it looks like the diagnosis happened. faulthandler prints
@@ -142,7 +142,7 @@ def test_normal_run_is_not_killed_and_is_not_held_open():
         print("DONE")
     """)
     proc = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", src], capture_output=True, text=True, timeout=30, check=False
+        [sys.executable, "-c", src], capture_output=True, text=True, timeout=120, check=False
     )
     assert proc.returncode == 0
     assert "DONE" in proc.stdout

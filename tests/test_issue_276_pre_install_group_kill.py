@@ -127,7 +127,7 @@ def test_plain_subprocess_run_timeout_leaves_the_grandchild(tmp_path: Path) -> N
 def test_runner_returns_output_exit_code_and_honours_cwd(tmp_path: Path) -> None:
     """A command that finishes in time behaves like subprocess.run(capture_output=True, text=True)."""
     code = 'import os, sys; print(os.getcwd()); print("err", file=sys.stderr); sys.exit(3)'
-    result = scan._run_in_own_process_group([sys.executable, "-c", code], timeout=30, cwd=tmp_path)
+    result = scan._run_in_own_process_group([sys.executable, "-c", code], timeout=300, cwd=tmp_path)
     assert result.returncode == 3
     assert os.path.samefile(result.stdout.strip(), tmp_path)
     assert result.stderr.strip() == "err"
@@ -194,7 +194,7 @@ subprocess.run([sys.executable, "-c", {standin!r}, {token!r}, {marker!r}], captu
 def _token_rows(snapshot: Path, token: str) -> list[str]:
     """Write a ps snapshot to ``snapshot``, then return its live (non-zombie) rows naming ``token``."""
     with snapshot.open("w", encoding="utf-8") as fh:
-        subprocess.run(["ps", "-axww", "-o", "pid=,stat=,command="], stdout=fh, check=True, timeout=30)
+        subprocess.run(["ps", "-axww", "-o", "pid=,stat=,command="], stdout=fh, check=True, timeout=300)
     rows = []
     for line in snapshot.read_text(encoding="utf-8", errors="replace").splitlines():
         parts = line.split(None, 2)
@@ -229,9 +229,9 @@ def _sigkill_driver_and_list_survivors(tmp_path: Path, driver_src: str) -> list[
         before = _token_rows(snapshot, token)
         assert len(before) >= 2, f"snapshot did not see the running stand-ins: {before}"
         os.kill(driver.pid, signal.SIGKILL)
-        driver.wait(timeout=10)
+        driver.wait(timeout=120)
         survivors = before
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             survivors = _token_rows(snapshot, token)
             if not survivors:
@@ -269,7 +269,7 @@ def test_missing_guard_never_starts_the_command(tmp_path: Path, monkeypatch: pyt
     marker = tmp_path / "started.txt"
     child = f'open({str(marker)!r}, "w").write("x")'
     with pytest.raises(scan._OrphanGuardMissing):
-        scan._run_in_own_process_group([sys.executable, "-c", child], timeout=30, cwd=tmp_path)
+        scan._run_in_own_process_group([sys.executable, "-c", child], timeout=300, cwd=tmp_path)
     assert not marker.exists(), "the command ran without the orphan guard"
 
 
@@ -294,4 +294,4 @@ def test_missing_guard_is_exit_2_with_its_own_message(tmp_path: Path, monkeypatc
 @posix_only
 def test_missing_binary_raises_file_not_found(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        scan._run_in_own_process_group(["cpv-276-no-such-binary"], timeout=30, cwd=tmp_path)
+        scan._run_in_own_process_group(["cpv-276-no-such-binary"], timeout=300, cwd=tmp_path)

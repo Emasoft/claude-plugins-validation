@@ -64,7 +64,7 @@ def _answered(proc: subprocess.CompletedProcess[bytes] | None) -> bool:
 def test_plugin_bin_on_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, marker = _plugin(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(root / "bin"), _real_dir()]))
-    proc = cvc._git_run(str(root), "--version", timeout=30)
+    proc = cvc._git_run(str(root), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -73,7 +73,7 @@ def test_relative_path_entry_with_cwd_in_plugin(tmp_path: Path, monkeypatch: pyt
     root, marker = _plugin(tmp_path)
     monkeypatch.chdir(root)
     monkeypatch.setenv("PATH", os.pathsep.join(["bin", _real_dir()]))
-    proc = cvc._git_run(str(root), "--version", timeout=30)
+    proc = cvc._git_run(str(root), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -82,7 +82,7 @@ def test_empty_path_entry_with_cwd_in_plugin(tmp_path: Path, monkeypatch: pytest
     root, marker = _plugin(tmp_path)
     monkeypatch.chdir(root)
     monkeypatch.setenv("PATH", os.pathsep.join(["", _real_dir()]))
-    proc = cvc._git_run(str(root), "--version", timeout=30)
+    proc = cvc._git_run(str(root), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -94,7 +94,7 @@ def test_symlinked_dir_outside_pointing_into_plugin(tmp_path: Path, monkeypatch:
     link.symlink_to(root / "bin", target_is_directory=True)
     monkeypatch.setenv("PATH", os.pathsep.join([str(link), _real_dir()]))
     _locations(monkeypatch, link / "git", REAL_GIT)
-    proc = cvc._git_run(str(root), "--version", timeout=30)
+    proc = cvc._git_run(str(root), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -106,7 +106,7 @@ def test_symlinked_file_outside_pointing_into_plugin(tmp_path: Path, monkeypatch
     (outside / "git").symlink_to(root / "bin" / "git")
     monkeypatch.setenv("PATH", os.pathsep.join([str(outside), _real_dir()]))
     _locations(monkeypatch, outside / "git", REAL_GIT)
-    proc = cvc._git_run(str(root), "--version", timeout=30)
+    proc = cvc._git_run(str(root), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -114,7 +114,7 @@ def test_symlinked_file_outside_pointing_into_plugin(tmp_path: Path, monkeypatch
 def test_root_is_a_subfolder_of_the_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, marker = _plugin(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(root / "bin"), _real_dir()]))
-    proc = cvc._git_run(str(root / "skills" / "demo"), "--version", timeout=30)
+    proc = cvc._git_run(str(root / "skills" / "demo"), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -128,7 +128,7 @@ def test_root_is_a_symlink_in_the_plugin_pointing_outside(tmp_path: Path, monkey
     (root / "link").symlink_to(outside, target_is_directory=True)
     monkeypatch.setenv("PATH", os.pathsep.join([str(root / "bin"), _real_dir()]))
     _locations(monkeypatch, root / "bin" / "git", REAL_GIT)
-    proc = cvc._git_run(str(root / "link"), "--version", timeout=30)
+    proc = cvc._git_run(str(root / "link"), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -137,7 +137,7 @@ def test_only_planted_git_on_path_is_not_run(tmp_path: Path, monkeypatch: pytest
     """The planted git is the ONLY git on PATH: PATH is never searched, so a fixed-location git answers."""
     root, marker = _plugin(tmp_path)
     monkeypatch.setenv("PATH", str(root / "bin"))
-    proc = cvc._git_run(str(root / "skills"), "--version", timeout=30)
+    proc = cvc._git_run(str(root / "skills"), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -149,8 +149,8 @@ def test_only_in_tree_git_locations_give_none_and_warn_once(
     root, marker = _plugin(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(root / "bin"), _real_dir()]))
     _locations(monkeypatch, root / "bin" / "git", root / "git")
-    first = cvc._git_run(str(root / "skills"), "--version", timeout=30)
-    second = cvc._git_run(str(root), "--version", timeout=30)
+    first = cvc._git_run(str(root / "skills"), "--version", timeout=300)
+    second = cvc._git_run(str(root), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert first is None and second is None
     err = capsys.readouterr().err
@@ -160,7 +160,7 @@ def test_only_in_tree_git_locations_give_none_and_warn_once(
 def test_pinned_git_bin_inside_plugin_is_not_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, marker = _plugin(tmp_path)
     monkeypatch.setenv("PATH", os.pathsep.join([str(root / "bin"), _real_dir()]))
-    proc = cvc._git_run(str(root), "--version", timeout=30, git_bin=str(root / "bin" / "git"))
+    proc = cvc._git_run(str(root), "--version", timeout=300, git_bin=str(root / "bin" / "git"))
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -173,7 +173,7 @@ def test_pin_outside_the_tree_that_is_not_a_fixed_location_is_not_run(
     ran = tmp_path / "marks" / "pinned-git-ran"
     pinned = _plant(tmp_path / "elsewhere" / "git", ran)
     monkeypatch.setenv("PATH", os.pathsep.join([str(pinned.parent), _real_dir()]))
-    proc = cvc._git_run(str(root), "--version", timeout=30, git_bin=str(pinned))
+    proc = cvc._git_run(str(root), "--version", timeout=300, git_bin=str(pinned))
     assert not ran.exists(), ran.read_text("utf-8")
     assert _answered(proc)
 
@@ -228,7 +228,7 @@ def test_tree_kwarg_symlink_pointing_outside_keeps_the_outer_root(
     neutral.mkdir()
     monkeypatch.setenv("PATH", os.pathsep.join([str(market / "bin"), _real_dir()]))
     _locations(monkeypatch, market / "bin" / "git", REAL_GIT)
-    proc = cvc._git_run(str(neutral), "--version", timeout=30, tree=str(market / "plugins" / "p"))
+    proc = cvc._git_run(str(neutral), "--version", timeout=300, tree=str(market / "plugins" / "p"))
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -265,11 +265,11 @@ def test_git_under_a_home_repository_runs_only_from_a_fixed_location(
     (plugin / ".claude-plugin").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(wrapper.parent))
-    proc = cvc._git_run(str(plugin), "--version", timeout=30)
+    proc = cvc._git_run(str(plugin), "--version", timeout=300)
     assert _answered(proc)
     assert not legit.exists()
     _locations(monkeypatch, wrapper)
-    assert cvc._git_run(str(plugin), "--version", timeout=30) is None
+    assert cvc._git_run(str(plugin), "--version", timeout=300) is None
     assert not legit.exists()
 
 
@@ -307,7 +307,7 @@ def test_git_only_repo_under_home_repository_refuses_its_own_git(
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", os.pathsep.join([str(repo / "bin"), str(home / ".local" / "bin")]))
     _locations(monkeypatch, repo / "bin" / "git", home / ".local" / "bin" / "git", REAL_GIT)
-    proc = cvc._git_run(str(repo / "sub"), "--version", timeout=30)
+    proc = cvc._git_run(str(repo / "sub"), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
     assert not legit.exists()
@@ -329,7 +329,7 @@ def test_nested_plugin_does_not_run_the_marketplace_git(tmp_path: Path, monkeypa
     _plant(market / "bin" / "git", marker)
     monkeypatch.setenv("PATH", str(market / "bin"))
     _locations(monkeypatch, market / "bin" / "git")
-    proc = cvc._git_run(str(plugin), "--version", timeout=30)
+    proc = cvc._git_run(str(plugin), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert proc is None
 
@@ -351,7 +351,7 @@ def test_repo_root_git_is_not_run_for_a_manifest_subfolder(tmp_path: Path, monke
     _plant(repo / "bin" / "git", marker)
     monkeypatch.setenv("PATH", str(repo / "bin"))
     _locations(monkeypatch, repo / "bin" / "git")
-    proc = cvc._git_run(str(plugin), "--version", timeout=30)
+    proc = cvc._git_run(str(plugin), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert proc is None
 
@@ -379,10 +379,10 @@ def test_relative_root_cache_does_not_leak_across_cwd(tmp_path: Path, monkeypatc
     monkeypatch.setenv("PATH", os.pathsep.join([str(root / "bin"), _real_dir()]))
     _locations(monkeypatch, root / "bin" / "git", REAL_GIT)
     monkeypatch.chdir(tmp_path / "a")
-    cvc._git_run("plugin", "--version", timeout=30)
+    cvc._git_run("plugin", "--version", timeout=300)
     before = marker.read_text("utf-8") if marker.exists() else ""
     monkeypatch.chdir(root.parent)
-    proc = cvc._git_run("plugin", "--version", timeout=30)
+    proc = cvc._git_run("plugin", "--version", timeout=300)
     after = marker.read_text("utf-8") if marker.exists() else ""
     assert after == before
     assert _answered(proc)
@@ -391,7 +391,7 @@ def test_relative_root_cache_does_not_leak_across_cwd(tmp_path: Path, monkeypatc
 def test_positive_control_real_git_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, marker = _plugin(tmp_path)
     monkeypatch.setenv("PATH", _real_dir())
-    proc = cvc._git_run(str(root), "--version", timeout=30)
+    proc = cvc._git_run(str(root), "--version", timeout=300)
     assert _answered(proc)
     assert not marker.exists()
 
@@ -411,7 +411,7 @@ def test_planted_git_under_a_home_repository_is_not_run(tmp_path: Path, monkeypa
     _plant(home / "bin" / "git", marker)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(home / "bin"))
-    proc = cvc._git_run(str(plugin), "--version", timeout=30)
+    proc = cvc._git_run(str(plugin), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)
 
@@ -430,6 +430,6 @@ def test_unmarked_target_root_git_is_not_run_through_a_subfolder(
     marker.parent.mkdir()
     _plant(target / "bin" / "git", marker)
     monkeypatch.setenv("PATH", os.pathsep.join([str(target / "bin"), _real_dir()]))
-    proc = cvc._git_run(str(target / "sub"), "--version", timeout=30)
+    proc = cvc._git_run(str(target / "sub"), "--version", timeout=300)
     assert not marker.exists(), marker.read_text("utf-8")
     assert _answered(proc)

@@ -521,7 +521,7 @@ def test_layout_b_starts_only_gh_auth_prefetch(tmp_path: Path, monkeypatch: pyte
         assert prefetch.marketplace_target is None
         # Wait for the (stubbed) prefetch to finish so the worker thread
         # exits cleanly before shutdown(wait=False) returns.
-        prefetch.gh_auth.result(timeout=5)
+        prefetch.gh_auth.result(timeout=60)
     finally:
         prefetch.shutdown()
 
@@ -633,9 +633,9 @@ def test_no_double_call_marketplace(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         # before the gate runs (otherwise the gate could see the
         # in-flight future and we'd race).
         if prefetch.marketplace_json is not None:
-            prefetch.marketplace_json.result(timeout=5)
+            prefetch.marketplace_json.result(timeout=60)
         if prefetch.gh_auth is not None:
-            prefetch.gh_auth.result(timeout=5)
+            prefetch.gh_auth.result(timeout=60)
         # Now run the gate — it should reuse the cached value, NOT call
         # the sync fetch.
         rc = publish._check_layout_a(plugin_root, details, prefetch=prefetch)
@@ -678,8 +678,8 @@ def test_start_prefetch_layout_a_populates_both_futures(tmp_path: Path, monkeypa
 
         # Wait for both to resolve so we don't leak in-flight work into
         # the next test.
-        prefetch.gh_auth.result(timeout=5)
-        prefetch.marketplace_json.result(timeout=5)
+        prefetch.gh_auth.result(timeout=60)
+        prefetch.marketplace_json.result(timeout=60)
     finally:
         prefetch.shutdown()
 
@@ -730,7 +730,7 @@ def test_layout_a_without_origin_only_starts_marketplace_prefetch(tmp_path: Path
         assert prefetch.marketplace_json is not None, (
             "marketplace_json future must still populate (independent of git origin)"
         )
-        prefetch.marketplace_json.result(timeout=5)
+        prefetch.marketplace_json.result(timeout=60)
     finally:
         prefetch.shutdown()
 

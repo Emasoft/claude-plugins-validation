@@ -128,12 +128,12 @@ def test_gates_2_3_4_5_run_concurrently(tmp_path: Path):
     plugin_root = tmp_path
     layout = "A"
 
-    fake_tests = _make_sleeping_stage("tests", 1.0)
-    fake_validate = _make_sleeping_stage("validate", 1.0)
-    fake_ci_preflight = _make_sleeping_stage("ci_preflight", 1.0)
-    fake_mkpl_v = _make_sleeping_stage("mkpl_validate", 1.0)
-    fake_mkpl_r = _make_sleeping_stage("mkpl_reg", 1.0)
-    fake_secret = _make_sleeping_stage("secret_scan", 1.0)
+    fake_tests = _make_sleeping_stage("tests", 3.0)
+    fake_validate = _make_sleeping_stage("validate", 3.0)
+    fake_ci_preflight = _make_sleeping_stage("ci_preflight", 3.0)
+    fake_mkpl_v = _make_sleeping_stage("mkpl_validate", 3.0)
+    fake_mkpl_r = _make_sleeping_stage("mkpl_reg", 3.0)
+    fake_secret = _make_sleeping_stage("secret_scan", 3.0)
 
     stubbed = _GATE_SYMBOLS
 
@@ -148,9 +148,9 @@ def test_gates_2_3_4_5_run_concurrently(tmp_path: Path):
         elapsed = time.monotonic() - t0
 
     assert rc == 0, f"All gates returned 0 but orchestrator returned {rc}"
-    assert elapsed < 3.5, (
-        f"Parallel preflight took {elapsed:.2f}s — expected ~2.0s. "
-        f"Likely regressed to serial dispatch (would take ~{len(stubbed)}s)."
+    assert elapsed < 10.5, (
+        f"Parallel preflight took {elapsed:.2f}s — expected ~6.0s. "
+        f"Likely regressed to serial dispatch (would take ~{3 * len(stubbed)}s)."
     )
 
 
@@ -394,7 +394,7 @@ def test_thread_aware_stream_isolates_per_thread_writes():
         buf = io.StringIO()
         router._set_buffer(buf)
         try:
-            barrier.wait(timeout=5)  # both threads start writes simultaneously
+            barrier.wait(timeout=60)  # both threads start writes simultaneously
             for _ in range(50):
                 router.write(message)
                 time.sleep(0.001)

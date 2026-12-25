@@ -405,7 +405,7 @@ class TestCli:
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 0, result.stderr
         assert "PLAN:" in result.stdout
@@ -433,7 +433,7 @@ class TestCli:
             capture_output=True,
             text=True,
             check=True,
-            timeout=30,
+            timeout=300,
         )
         # Simulate the dispatched agent writing its per-plugin status.
         (sd / "plugin-0.status.json").write_text(
@@ -449,7 +449,7 @@ class TestCli:
             capture_output=True,
             text=True,
             check=True,
-            timeout=30,
+            timeout=300,
         )
         data = json.loads(result.stdout)
         # CMS spec shape returned from `status`: agent emits ✓ → "ok"; agent-supplied
@@ -478,7 +478,7 @@ class TestCli:
             ],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=300,
         )
         assert result.returncode == 1
         assert "not allowed" in result.stderr

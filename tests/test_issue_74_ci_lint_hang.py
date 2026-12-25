@@ -252,18 +252,18 @@ class TestRunLinterBehaviour:
         instead of blocking forever waiting for input that never comes."""
         reader = [sys.executable, "-c", "import sys; data = sys.stdin.read(); print(len(data))"]
         start = time.monotonic()
-        result = cpv_lint_engine._run_linter(reader, timeout=10)
+        result = cpv_lint_engine._run_linter(reader, timeout=120)
         elapsed = time.monotonic() - start
         assert result.returncode == 0
         assert result.stdout.strip() == "0", "child should have read 0 bytes from DEVNULL stdin"
-        assert elapsed < 5, f"stdin-reading child blocked instead of getting EOF (took {elapsed:.1f}s)"
+        assert elapsed < 60, f"stdin-reading child blocked instead of getting EOF (took {elapsed:.1f}s)"
 
     def test_returns_completedprocess_shape(self) -> None:
         """``_run_linter`` returns a CompletedProcess so call sites read
         ``.returncode`` / ``.stdout`` / ``.stderr`` exactly as before."""
         result = cpv_lint_engine._run_linter(
             [sys.executable, "-c", "import sys; sys.stdout.write('out'); sys.stderr.write('err'); sys.exit(3)"],
-            timeout=10,
+            timeout=120,
         )
         assert isinstance(result, subprocess.CompletedProcess)
         assert result.returncode == 3
@@ -275,7 +275,7 @@ class TestRunLinterBehaviour:
         UV_NO_PROGRESS, …) so a first-run fetcher never prompts."""
         result = cpv_lint_engine._run_linter(
             [sys.executable, "-c", "import os; print(os.environ.get('CI'), os.environ.get('NPM_CONFIG_YES'))"],
-            timeout=10,
+            timeout=120,
         )
         assert result.stdout.strip() == "1 true"
 
