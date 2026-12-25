@@ -72,6 +72,10 @@ subprocess.Popen.__init__ = _init
 if spec.get("isolate"):
     import remote_validation  # import-time isolation of the remote launcher; main() is not run
 import cpv_lint_engine as cle
+import cpv_scanner_cache
+# These tests ask whether code of the target runs, not how fast a tool gives its version. On a loaded host the first of the
+# two deadlines (10 s) ran out, and a tool that was ended is never read as "closed" below.
+cpv_scanner_cache._PROBE_DEADLINES = (120.0, 120.0)
 from pathlib import Path
 rows = []
 ret = None

@@ -27,6 +27,7 @@ touch it.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,7 @@ if str(SCRIPTS) not in sys.path:
 
 import generate_plugin_repo as gen  # noqa: E402
 
-UBS_TIMEOUT_S = 1800
+UBS_TIMEOUT_S = 3600
 
 
 # Both profiles: submodule-build appends its own section (with its own
@@ -77,6 +78,8 @@ def _run_ubs(tmp_path: Path, targets: list[Path]) -> dict:
         [ubs, "--module-dir", str(module_dir), "--cache-dir", str(cache_dir),
          "--ci", "--format=json", "--files", *(str(t) for t in targets)],
         capture_output=True, text=True, timeout=UBS_TIMEOUT_S, check=False,
+        # UBS ends a module after 900 s; on a loaded host the Python module took 910 s for these two files.
+        env={**os.environ, "UBS_MODULE_TIMEOUT": str(UBS_TIMEOUT_S)},
     )
     try:
         report = json.loads(proc.stdout)
