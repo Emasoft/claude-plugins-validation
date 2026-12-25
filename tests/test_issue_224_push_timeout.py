@@ -136,7 +136,7 @@ def test_timeout_kills_the_whole_process_group_not_just_the_child(tmp_path: Path
     # The shell backgrounds a grandchild that outlives the direct child by far; it
     # records its own process group so the test can prove the group is gone.
     # `ps -o pgid=` (not $$) because the inner shell need not be the group leader.
-    script = f"sh -c 'ps -o pgid= -p $$ | tr -d \" \" > {marker}; sleep 30 & sleep 30'"
+    script = f"sh -c 'ps -o pgid= -p $$ | tr -d \" \" > {marker}; sleep 300 & sleep 300'"  # longer than the wait below
     with pytest.raises(subprocess.TimeoutExpired):
         run_with_retry(
             ["sh", "-c", script],

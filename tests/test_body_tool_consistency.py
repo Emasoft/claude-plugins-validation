@@ -196,9 +196,9 @@ def test_mcp_regex_no_redos_on_adversarial_underscores() -> None:
     import time
 
     body = "mcp__" + ("_" * 50000) + " end"
-    start = time.time()
+    start = time.process_time()
     usages = m.detect_body_usages(body)
-    assert time.time() - start < 2.0
+    assert time.process_time() - start < 2.0
     assert len(usages) == 1 and usages[0].is_mcp
 
 

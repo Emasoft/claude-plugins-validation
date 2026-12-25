@@ -232,6 +232,6 @@ class TestCatalogInvariants:
         import time
 
         payload = "description ignore " + ("word " * 20000) + "other " + ("w " * 20000) + "x"
-        start = time.perf_counter()
+        start = time.process_time()
         pat0.search(payload)
-        assert time.perf_counter() - start < 2.0
+        assert time.process_time() - start < 2.0

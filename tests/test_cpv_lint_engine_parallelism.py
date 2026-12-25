@@ -359,7 +359,7 @@ class TestSpeedup:
     )
     def test_parallel_at_least_1_5x_faster_than_serial(self, tmp_path: Path) -> None:
         _make_polyglot_fixture(tmp_path)
-        sleep_s = 0.4
+        sleep_s = 1.5
         # Five sleeping linters — the parallel fan-out floor is ~ sleep_s
         # (all run concurrently on ≥ 5 cores), the serial floor is 5 × sleep_s.
         fake_dispatch = {
@@ -404,7 +404,7 @@ class TestSpeedup:
         regression guard against accidentally reverting to a for-loop
         even when CPV_LINT_PARALLEL is not set."""
         _make_polyglot_fixture(tmp_path)
-        sleep_s = 0.3
+        sleep_s = 1.5
         fake_dispatch = {
             "python": _make_lint("python", sleep_s),
             "shell": _make_lint("shell", sleep_s),
@@ -412,7 +412,7 @@ class TestSpeedup:
             "json": _make_lint("json", sleep_s),
             "yaml": _make_lint("yaml", sleep_s),
         }
-        serial_lower_bound = sleep_s * 5  # 1.5s
+        serial_lower_bound = sleep_s * 5  # 7.5s
 
         with patch.dict(os.environ, {"CPV_LINT_PARALLEL": "1"}):
             t0 = time.perf_counter()

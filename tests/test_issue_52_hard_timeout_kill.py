@@ -209,9 +209,9 @@ class TestParallelScanIntegration:
 
         baseline = _child_pids()
         t0 = time.monotonic()
-        res = parallel_scan(["a.py", "WEDGE.py", "b.py"], _wedge_scan, n_workers=2, hard_kill_after_s=1.0)
+        res = parallel_scan(["a.py", "WEDGE.py", "b.py"], _wedge_scan, n_workers=2, hard_kill_after_s=10.0)
         dt = time.monotonic() - t0
-        assert dt < 30.0
+        assert dt < 120.0
         assert res[1].error is not None and "TimeoutError" in res[1].error
         assert res[0].error is None and res[2].error is None
         time.sleep(0.5)

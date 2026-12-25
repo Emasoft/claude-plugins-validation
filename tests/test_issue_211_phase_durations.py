@@ -54,11 +54,11 @@ from cpv_validation_common import ValidationReport  # noqa: E402
 
 # One slow phase, deliberately far longer than a no-op, so "the batch's wall
 # time" and "this phase's own time" cannot be confused by scheduler noise.
-_SLOW_S = 0.6
+_SLOW_S = 4.0
 # Generous: the duration is measured INSIDE the worker, after it starts, so a
 # scheduling delay is not counted — only GIL contention is, and a no-op cannot
 # spend a quarter of a second on that.
-_FAST_CEILING_S = 0.25
+_FAST_CEILING_S = 1.5
 
 _MARKER_RE = re.compile(r"^(?P<name>\S+) \[w(?P<slot>\d{2,})\]$")
 

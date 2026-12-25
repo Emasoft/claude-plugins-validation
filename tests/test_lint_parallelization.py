@@ -128,7 +128,7 @@ def test_lint_repo_wall_time_is_slowest_linter_not_sum(tmp_path: Path, monkeypat
     (repo / "deploy.sh").write_text("#!/bin/bash\necho hi\n")
     (repo / "README.md").write_text("# Hello\n")
 
-    sleep_s = 0.4
+    sleep_s = 2.0
 
     def _fresh_dispatch() -> dict:
         # A fresh set each run so completion side effects don't leak between runs.
