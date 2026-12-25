@@ -31,6 +31,8 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 # Defensive: tests/conftest.py adds scripts/ to sys.path; this duplicate
 # guard makes the file work when collected in isolation.
 scripts_dir = Path(__file__).parent.parent / "scripts"
@@ -110,7 +112,8 @@ def _patch_all_gates(**overrides):
 def test_gates_2_3_4_5_run_concurrently(tmp_path: Path):
     """Each of the gates sleeps 1.0s. Serial execution would take ~N seconds.
 
-    Parallel execution should finish in ~1.0s. We allow up to 2.5s before
+    The tests wait for the validation (both use every core), so parallel
+    execution should finish in ~2.0s. We allow up to 3.5s before
     flagging a regression to serial dispatch — that gives ample slack for
     thread-startup overhead, GIL contention, and slow CI runners while
     still catching an Nx serial regression.
@@ -145,10 +148,39 @@ def test_gates_2_3_4_5_run_concurrently(tmp_path: Path):
         elapsed = time.monotonic() - t0
 
     assert rc == 0, f"All gates returned 0 but orchestrator returned {rc}"
-    assert elapsed < 2.5, (
-        f"Parallel preflight took {elapsed:.2f}s — expected ~1.0s. "
+    assert elapsed < 3.5, (
+        f"Parallel preflight took {elapsed:.2f}s — expected ~2.0s. "
         f"Likely regressed to serial dispatch (would take ~{len(stubbed)}s)."
     )
+
+
+@pytest.mark.parametrize("outcome", [0, 1, RuntimeError("scan died")])
+def test_the_tests_start_when_the_validation_is_done(tmp_path: Path, outcome: int | Exception):
+    """Both start a worker per core: side by side on a loaded host the scan workers were killed as stuck. The tests run
+    whatever the validation gave, also when it raised."""
+    seen: list[str] = []
+
+    def validate(*_a: object, **_k: object) -> int:
+        seen.append("validate begins")
+        time.sleep(0.3)
+        seen.append("validate ends")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def tests(*_a: object, **_k: object) -> int:
+        seen.append("tests begin")
+        return 0
+
+    quiet = _make_sleeping_stage("quiet", 0.0)
+    with ExitStack() as stack:
+        for _p in _patch_all_gates(
+            tests=tests, validate=validate, ci_preflight=quiet, secret_scan=quiet, mkpl_validate=quiet, mkpl_reg=quiet
+        ):
+            stack.enter_context(_p)
+        rc = publish.run_preflight_parallel(tmp_path, "A")
+    assert seen == ["validate begins", "validate ends", "tests begin"]
+    assert rc == (outcome if isinstance(outcome, int) else 1)
 
 
 # ---------------------------------------------------------------------------

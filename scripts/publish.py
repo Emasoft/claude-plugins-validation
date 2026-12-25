@@ -4191,7 +4191,7 @@ def run_preflight_parallel(
     """
     print(
         f"\n{BLUE}═══ Running Gates 2-5 (incl. 3b) concurrently "
-        f"(Phase C parallel preflight) ═══{NC}"
+        f"(Phase C parallel preflight; Gate 2 starts when Gate 3 is done) ═══{NC}"
     )
 
     # Phase E (v2.79.0): Gate 5 may consume the prefetched marketplace.json
@@ -4202,16 +4202,31 @@ def run_preflight_parallel(
 
     # Stage callable lookup — wrapped in lambdas because some stages take
     # extra arguments beyond plugin_root (Gate 4 wants the layout string).
+    # The tests and the validation each start a worker per core, so they run one after the other, the shorter first. Side by
+    # side on a loaded host (2026-12-25) a scan worker got a tenth of a core, every large file passed the 300 s that end a
+    # stuck worker, and the validation was not done after two hours; alone it had taken 29 minutes that day.
+    validated = threading.Event()
+
+    def validate_first() -> int:
+        try:
+            return stage_validate_plugin(plugin_root)
+        finally:
+            validated.set()  # also when it raises: the tests must run and their result be shown
+
+    def then_test() -> int:
+        validated.wait()
+        return stage_run_tests(plugin_root)
+
     stage_callables: dict[str, Callable[[], int]] = {
-        "tests": lambda: stage_run_tests(plugin_root),
-        "validate": lambda: stage_validate_plugin(plugin_root),
+        "tests": then_test,
+        "validate": validate_first,
         "ci_preflight": lambda: stage_ci_preflight(plugin_root),
         "secret_scan": lambda: stage_secret_scan(plugin_root),
         "mkpl_validate": lambda: stage_validate_marketplace(plugin_root, layout),
         "mkpl_reg": lambda: stage_marketplace_registration_check(plugin_root, prefetch=pf),
     }
 
-    # Submit every gate simultaneously. The pool is sized to the exact number of
+    # Submit every gate at once (Gate 2 waits inside its thread, see above). The pool is sized to the exact number of
     # tasks (derived, never hardcoded — Gate 3b was added to _PARALLEL_GATE_ORDER
     # and a stale literal `4` here would have silently serialized one gate behind
     # another).
