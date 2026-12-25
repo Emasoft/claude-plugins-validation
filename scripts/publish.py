@@ -408,8 +408,9 @@ def _print_result(result: subprocess.CompletedProcess[str], cmd: list[str], chec
 # template while CPV's own copy kept the hardcoded 600s).
 _RUN_DEFAULT_TIMEOUT_SEC = 600.0
 # One validator PHASE was measured at 509s cold on CPV's own tree, so the 600s
-# default left ~90s of headroom for the whole run.
-_VALIDATOR_TIMEOUT_SEC = 1800.0
+# default left ~90s of headroom for the whole run. 2026-12-25: 1800s ended a healthy run at host load 190 on 14 cores;
+# the validator has its own budget (cpv_watchdog, 7200s) and says which phase it was in, so this one is above it.
+_VALIDATOR_TIMEOUT_SEC = 7500.0
 
 # Budget for a READ-ONLY gh probe (a secret list, a contents fetch). Without an
 # explicit bound each one inherited cpv_network_resilience's 600s per-attempt
@@ -607,8 +608,10 @@ CANON_FETCH_TIMEOUT_S = 6
 # green gate, which is the only failure a retry can still fix at that point.
 # Budgets raised 2026-12-12 (TRDD-JXAW21GA): measured Gate 2 suite 1666.76s and standalone validation 656s
 # on a loaded host sat at or over the old 1800s / 600s limits. Patience only: the gates still run in full.
-_CPV_TIMEOUT_SEC = 1800.0
-_TEST_SUITE_TIMEOUT_SEC = 3600.0
+# Raised again 2026-12-25 (TRDD-9F4VMVF3): at host load 190 on 14 cores the 22k tests did not end within 3600s and the
+# validation not within 1800s, with no failure in either; the same suite in eight parts had taken 10000s that day.
+_CPV_TIMEOUT_SEC = 7500.0
+_TEST_SUITE_TIMEOUT_SEC = 14400.0
 # The suite is budgeted TWICE: the branch-aware pre-push hook runs the full test
 # suite at G4 and again at G4b (the fork-parity probe re-runs it under a forced
 # `fork` start method), both inside the push's own clock. Budgeting one suite run

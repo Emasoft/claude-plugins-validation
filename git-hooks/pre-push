@@ -227,12 +227,12 @@ def run_script(
     python_cmd: list[str],
     script: Path,
     args: list[str] | None = None,
-    timeout: int = 1800,
+    timeout: int = 7500,
     cwd: Path | None = None,
 ) -> int:
     """Run a Python script and return its exit code, streaming output.
 
-    ``timeout`` is 1800s, not the historical 180s. Rationale, measured: the same
+    ``timeout`` is 7500s, above the validator's own budget of 7200s, not the historical 180s. Rationale, measured: the same
     ``validate_plugin.py . --verbose --strict`` invocation this hook makes runs in
     42-51s standalone on the very tree being pushed, yet repeatedly exceeded 180s
     when invoked from `publish.py`'s Gate 12 — four consecutive release attempts
@@ -1244,9 +1244,9 @@ _GIT_LOCAL_ENV_VARS = (
     "GIT_WORK_TREE",
 )
 
-# The validator's own budget is 1800 s (publish._VALIDATOR_TIMEOUT_SEC); this outer bound adds the
+# The validator run is bounded by 7500 s (publish._VALIDATOR_TIMEOUT_SEC); this outer bound adds the
 # checkout, `uv run` start-up and cleanup on top of it.
-_FEATURE_VALIDATE_TIMEOUT_SEC = 3600
+_FEATURE_VALIDATE_TIMEOUT_SEC = 9000
 
 
 def _run_feature_validate_gate(repo_root: Path, feature_refs: list[Push]) -> int:

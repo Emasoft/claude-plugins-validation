@@ -53,10 +53,12 @@ import time
 EXIT_BUDGET_EXCEEDED = 124
 
 _BUDGET_ENV = "CPV_VALIDATE_BUDGET_S"
-# 30 minutes. The reporter's healthy full run is ~3.5 min and their pathological
-# one blew a 900s harness timeout, so this is generous enough never to fire on
-# working input while still bounding a wedge to something a human will sit for.
-_DEFAULT_BUDGET_S = 1800.0
+# Two hours. The reporter's healthy full run is ~3.5 min and their pathological
+# one blew a 900s harness timeout; 30 minutes were thought never to fire on working
+# input. They did: issue 377, and on 2026-12-25 a healthy scan of a large plugin had used
+# 858s of processor time when 1800s were over, on a host at load 400. A wedge still ends,
+# only later, and still with exit 124, never with a pass.
+_DEFAULT_BUDGET_S = 7200.0
 # Below this the budget would fire during ordinary large-plugin work, so a lower
 # request is treated as a mistake rather than honoured into a broken run.
 _MIN_BUDGET_S = 30.0
