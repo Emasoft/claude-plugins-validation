@@ -40,6 +40,26 @@ from _skillaudit_shell_context import (
 
 ContextVerdict = Literal["safe_literal", "safe_doc", "code_fence_neutral", "suspect", "unknown"]
 
+
+@functools.lru_cache(maxsize=2)
+def _parsed(source: str) -> ast.Module:
+    """The syntax tree of ``source``, shared by all judgements of a file: nobody may change it. Raises like ``ast.parse``."""
+    return ast.parse(source)
+
+
+# The last tree and its nodes. WHY: about ten helpers walk the whole tree for every match; one file of 243 KB took 185 s.
+_last_walk: tuple[ast.AST, tuple[ast.AST, ...]] | None = None
+
+
+def _nodes(tree: ast.AST) -> tuple[ast.AST, ...]:
+    """``ast.walk(tree)``, walked once: the same nodes in the same order."""
+    global _last_walk
+    last = _last_walk
+    if last is None or last[0] is not tree:
+        last = _last_walk = (tree, tuple(ast.walk(tree)))
+    return last[1]
+
+
 # r03 FP iter (2026-05-28) — env-var names whose presence as a string
 # literal in the surrounding scope means a dynamic ``os.environ[var] = …``
 # could be setting a runtime-hijack var → keep visible.
@@ -557,7 +577,7 @@ def _is_inside_multiline_string_literal(tree: ast.AST, line: int) -> bool:
     considered "inside a string literal" by this helper — it returns
     False so the caller can classify by the surrounding Call instead.
     """
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -615,7 +635,7 @@ def _enclosing_function_is_template_generator(tree: ast.AST, line: int) -> bool:
     """
     enclosing: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     best_span: float = float("inf")
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         start = getattr(node, "lineno", None)
@@ -676,7 +696,7 @@ def _find_enclosing_call(tree: ast.AST, line: int) -> ast.Call | None:
     """
     best: ast.Call | None = None
     best_span = float("inf")
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         start = getattr(node, "lineno", None)
@@ -711,7 +731,7 @@ def _find_enclosing_shell_call(tree: ast.AST, line: int) -> ast.Call | None:
     """
     best: ast.Call | None = None
     best_span = float("inf")
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         start = getattr(node, "lineno", None)
@@ -837,7 +857,7 @@ def _is_inside_docstring(tree: ast.AST, line: int) -> bool:
     / ClassDef. A data string assigned to a variable is NOT a docstring and is
     excluded (it could be passed to a shell, per the user's "strings stay
     visible" rule)."""
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         body = getattr(node, "body", None)
@@ -1091,7 +1111,7 @@ def _module_static_literal_names_py(tree: ast.AST) -> frozenset[str]:
     binding_counts: dict[str, int] = {}
     rebound_elsewhere: set[str] = set()
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             binding_counts[node.id] = binding_counts.get(node.id, 0) + 1
         elif isinstance(node, ast.arg):
@@ -1139,7 +1159,7 @@ def _ssrf_advanced_destination_is_static_py(tree: ast.AST, line: int, match: str
     static_names = _module_static_literal_names_py(tree)
 
     # Assignment shape (catalog pattern 3): ``url = <static>``.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and getattr(node, "lineno", None) == line:
             value = node.value
             if value is not None and _expr_is_static_literal_py(value, static_names):
@@ -1151,7 +1171,7 @@ def _ssrf_advanced_destination_is_static_py(tree: ast.AST, line: int, match: str
     # no args at all — and checking only the outermost would miss a dynamic
     # sibling call sharing the physical line.
     saw_call = False
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         start = getattr(node, "lineno", None)
@@ -1193,12 +1213,12 @@ def _pytest_monkeypatch_lines(source: str) -> frozenset[int]:
     if "monkeypatch" not in source or "\r" in source:  # Python ends a line at \r too: its line numbers would not be ours
         return frozenset()
     try:
-        tree = ast.parse(source)
+        tree = _parsed(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return frozenset()
     takers = [
         node
-        for node in ast.walk(tree)
+        for node in _nodes(tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         and any(arg.arg == "monkeypatch" for arg in (*node.args.args, *node.args.kwonlyargs))
     ]
@@ -1212,7 +1232,7 @@ def _pytest_monkeypatch_lines(source: str) -> frozenset[int]:
             proven.add((node.lineno - 1, node.col_offset))
         elif isinstance(node, ast.Attribute) and ast.unparse(node) == "pytest.MonkeyPatch":
             proven.add((node.lineno - 1, node.col_offset + len("pytest.")))
-    for imported in ast.walk(tree):
+    for imported in _nodes(tree):
         if isinstance(imported, ast.ImportFrom) and imported.module == "pytest":
             proven.update((n.lineno - 1, n.col_offset) for n in imported.names if n.name == "MonkeyPatch")
     lines = source.split("\n")
@@ -1366,7 +1386,7 @@ def _re_compile_wrapper_names(tree: ast.AST) -> frozenset[str]:
     cannot masquerade as a compile wrapper and its argument stays visible.
     """
     names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         params = list(node.args.posonlyargs) + list(node.args.args)
@@ -1420,7 +1440,7 @@ def _re_literal_feeds_exec_sink(tree: ast.AST, target: ast.Constant) -> bool:
     shell=True)``) it IS executed, so the suppression must not apply. (audit
     MAJOR #9)
     """
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         qn = _node_qualname(node.func)
@@ -1521,7 +1541,7 @@ def _path_literal_feeds_fs_or_exec_sink(tree: ast.AST, target: ast.Constant) -> 
     visible (a path argument is plausibly executed or is a binary path —
     either way not inert data worth suppressing). (issue #57 Fix A)
     """
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         qn = _node_qualname(node.func)
@@ -1556,7 +1576,7 @@ def _outermost_pure_literal_container(tree: ast.AST, target: ast.AST) -> ast.AST
         return False
 
     parents: dict[int, ast.AST] = {}
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         for child in ast.iter_child_nodes(node):
             parents[id(child)] = node
 
@@ -1663,14 +1683,14 @@ def _string_literal_match_is_inert_no_sink(tree: ast.AST, line: int, source: str
         return False
     # An f-string (JoinedStr) covering the line is dynamic-shaped text, not a fixed
     # inert literal — do not certify it here (keep visible / let other paths handle).
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.JoinedStr):
             fstart = getattr(node, "lineno", None)
             fend = getattr(node, "end_lineno", None)
             if fstart is not None and fend is not None and fstart <= line <= fend:
                 return False
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -1719,7 +1739,7 @@ def _eval_exec_message_string_is_inert(tree: ast.AST, line: int, source: str, ma
     if not (0 <= line - 1 < len(lines)) or (match and match not in lines[line - 1]):
         return False
     # An f-string (JoinedStr) covering the line is dynamic-shaped — never certify.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.JoinedStr):
             fstart = getattr(node, "lineno", None)
             fend = getattr(node, "end_lineno", None)
@@ -1743,7 +1763,7 @@ def _eval_exec_message_string_is_inert(tree: ast.AST, line: int, source: str, ma
     # Locate the covering string Constant; require it to be SINGLE-LINE (a multi-line
     # data string could be a payload template → must stay at safe_doc, not suppress).
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -1765,7 +1785,7 @@ def _eval_exec_message_string_is_inert(tree: ast.AST, line: int, source: str, ma
     # ``cmd = "… | sh"; subprocess.run(cmd, shell=True)`` false-negative.
     sinks = _STRING_CMD_EXEC_FQNAMES | _FS_NET_SINK_FQNAMES | _SHELL_CALL_FQNAMES
     assigned_names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Assign) and node.value is target:
             for tgt in node.targets:
                 for sub in ast.walk(tgt):
@@ -1774,7 +1794,7 @@ def _eval_exec_message_string_is_inert(tree: ast.AST, line: int, source: str, ma
         elif isinstance(node, ast.AnnAssign) and node.value is target and isinstance(node.target, ast.Name):
             assigned_names.add(node.target.id)
     if assigned_names:
-        for node in ast.walk(tree):
+        for node in _nodes(tree):
             # (a) the assigned NAME (or an expression containing it) is a sink argument.
             if isinstance(node, ast.Call) and _node_qualname(node.func) in sinks:
                 for arg in list(node.args) + [kw.value for kw in node.keywords]:
@@ -1802,7 +1822,7 @@ def abs_path_const_is_inert_py_data(
     """
     if tree is None:
         try:
-            tree = ast.parse(source)
+            tree = _parsed(source)
         except (SyntaxError, ValueError):
             return False
     # A path inside a `#` COMMENT is inert documentation — comments are never
@@ -1815,7 +1835,7 @@ def abs_path_const_is_inert_py_data(
     # Locate the covering string Constant that carries the matched path.
     needle = matched_text.rstrip("/.")
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
             continue
         start = getattr(node, "lineno", None)
@@ -1857,7 +1877,7 @@ def abs_path_const_is_inert_py_data(
     # libraries, whose module / rule docstrings cite attack-target paths
     # (``/etc/passwd``, ``/etc/restic/pw``) by name to explain what each
     # detector matches. (issue #57 Fix A — docstring/description extension)
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Expr) and node.value is target:
             return True
     # A sensitive path inside a METADATA / DESCRIPTION field string — a
@@ -2007,7 +2027,7 @@ def _is_inside_llm_prompt_template_constant(tree: ast.AST, line: int) -> bool:
             return False
         return bool(start <= line <= end)
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Assign):
             if not any(isinstance(t, ast.Name) and _is_prompt_name(t.id) for t in node.targets):
                 continue
@@ -2085,7 +2105,7 @@ def _match_inside_pattern_catalog(tree: ast.AST, line: int, match: str) -> bool:
                 out.add(k.value)
         return out
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Dict):
             continue
         start = getattr(node, "lineno", None)
@@ -2156,7 +2176,7 @@ def _obfuscation_bytes_literal_is_canonical_bom(tree: ast.AST, line: int) -> boo
     to be a BOM (``b"\\xef\\xbb\\xbf\\x90\\x90..."``) is NOT cleared — its value is not
     a canonical BOM and OBFUSCATION STILL fires. Defaults False on no covering bytes
     Constant (keep visible)."""
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, bytes)):
             continue
         start = getattr(node, "lineno", None)
@@ -2279,7 +2299,7 @@ def _obfuscation_bytes_literal_is_printable_text(tree: ast.AST, line: int, sourc
         return False
     # Locate the covering bytes Constant on the line.
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, bytes):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -2292,7 +2312,7 @@ def _obfuscation_bytes_literal_is_printable_text(tree: ast.AST, line: int, sourc
         return False
     # Sink guard — a printable-looking bytes literal that is nonetheless fed to a
     # decode/deobfuscate/exec sink is part of a live pipeline; keep it visible.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         qn = _node_qualname(node.func)
@@ -2504,7 +2524,7 @@ def _match_inside_re_pattern_literal(tree: ast.AST, line: int, source: str, matc
         return False
 
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -2526,7 +2546,7 @@ def _match_inside_re_pattern_literal(tree: ast.AST, line: int, source: str, matc
     wrapper_names = _re_compile_wrapper_names(tree)
 
     # Shape 1 — target inside the first arg of an re.<func>(...) call.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if _is_re_pattern_call_or_wrapper(node, wrapper_names):
             args = node.args  # type: ignore[attr-defined]
             if args and any(sub is target for sub in ast.walk(args[0])):
@@ -2540,7 +2560,7 @@ def _match_inside_re_pattern_literal(tree: ast.AST, line: int, source: str, matc
     #   ``for p in file_patterns: re.findall(p, content)``
     # The List elements are inert pattern data fed to the regex engine.
     target_variable_names: set[str] = set()
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Assign):
             continue
         # Only consider plain ``var = [...]`` / ``var = (...)`` / ``var = {...}``
@@ -2560,7 +2580,7 @@ def _match_inside_re_pattern_literal(tree: ast.AST, line: int, source: str, matc
     if target_variable_names:
         # Search the same tree for ``re.<func>(var, ...)`` where ``var`` is
         # in target_variable_names. Also accept ``for p in var: re.<func>(p)``.
-        for node in ast.walk(tree):
+        for node in _nodes(tree):
             if not _is_re_pattern_call_or_wrapper(node, wrapper_names):
                 continue
             args = node.args  # type: ignore[attr-defined]
@@ -2572,7 +2592,7 @@ def _match_inside_re_pattern_literal(tree: ast.AST, line: int, source: str, matc
                 return True
             # Iteration: ``re.findall(p, ...)`` where `p` is the loop var
             # over our variable. Walk For statements to find p ← var.
-        for node in ast.walk(tree):
+        for node in _nodes(tree):
             if not isinstance(node, ast.For):
                 continue
             if not isinstance(node.iter, ast.Name) or node.iter.id not in target_variable_names:
@@ -2592,7 +2612,7 @@ def _match_inside_re_pattern_literal(tree: ast.AST, line: int, source: str, matc
 
     # Shape 2 — target in the pure-literal iter of a comprehension whose
     # elt compiles a regex.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.GeneratorExp, ast.ListComp, ast.SetComp)):
             continue
         if not _is_re_pattern_call_or_wrapper(node.elt, wrapper_names):
@@ -2671,7 +2691,7 @@ def _match_is_identifier_fragment(tree: ast.AST, source: str, line: int, match: 
     # literal (a plain string Constant OR an f-string / JoinedStr span), it is
     # documentation text, not a name fragment, and is handled by the safe_doc /
     # slug paths.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         start = getattr(node, "lineno", None)
         end = getattr(node, "end_lineno", None)
         if start is None or end is None or not (start <= line <= end):
@@ -2717,7 +2737,7 @@ def _match_inside_metadata_field_string(tree: ast.AST, line: int, source: str, m
     if not (0 <= line - 1 < len(lines)) or (match and match not in lines[line - 1]):
         return False
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -2728,7 +2748,7 @@ def _match_inside_metadata_field_string(tree: ast.AST, line: int, source: str, m
         return False
     if _re_literal_feeds_exec_sink(tree, target):
         return False
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.keyword) and node.arg in _METADATA_FIELD_NAMES:
             if any(sub is target for sub in ast.walk(node.value)):
                 return True
@@ -2765,14 +2785,14 @@ def _match_inside_slug_string(tree: ast.AST, line: int, source: str, match: str)
         return False
     # An f-string (JoinedStr) is formatted documentation text, not a slug
     # reference — a single word inside one is not a rule-ID / env-var name.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.JoinedStr):
             fstart = getattr(node, "lineno", None)
             fend = getattr(node, "end_lineno", None)
             if fstart is not None and fend is not None and fstart <= line <= fend:
                 return False
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -2846,7 +2866,7 @@ def _invisible_unicode_is_detector_vocab(tree: ast.AST, line: int, source: str) 
     if not _has_invisible_char(lines[line - 1]):
         return False
     target: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             start = getattr(node, "lineno", None)
             end = getattr(node, "end_lineno", None)
@@ -2857,7 +2877,7 @@ def _invisible_unicode_is_detector_vocab(tree: ast.AST, line: int, source: str) 
         return False
     # (a) inside a regex pattern literal call (stdlib re.<func> or _re wrapper).
     wrapper_names = _re_compile_wrapper_names(tree)
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if _is_re_pattern_call_or_wrapper(node, wrapper_names):
             args = node.args  # type: ignore[attr-defined]
             if args and any(sub is target for sub in ast.walk(args[0])):
@@ -2904,7 +2924,7 @@ def _subprocess_match_is_annotation_only(tree: ast.AST, line: int, match: str) -
 
     # Collect every Attribute node on `line` whose qualname is the exec target.
     targets: list[ast.Attribute] = []
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Attribute):
             continue
         if getattr(node, "lineno", None) != line:
@@ -2917,7 +2937,7 @@ def _subprocess_match_is_annotation_only(tree: ast.AST, line: int, match: str) -
 
     # Build child→parent links once so we can walk a target upward.
     parent: dict[int, ast.AST] = {}
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         for child in ast.iter_child_nodes(node):
             parent[id(child)] = node
 
@@ -2976,12 +2996,12 @@ def _subprocess_match_is_annotation_only(tree: ast.AST, line: int, match: str) -
 def stdlib_proxyhandler_calls(source: str) -> frozenset[tuple[int, int]]:
     """(line, UTF-8 column) of every argument-less ``urllib.request.ProxyHandler()`` call; empty if unparseable."""
     try:
-        tree = ast.parse(source)
+        tree = _parsed(source)
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return frozenset()
     return frozenset(
         (node.func.lineno, node.func.col_offset)
-        for node in ast.walk(tree)
+        for node in _nodes(tree)
         if isinstance(node, ast.Call)
         and not node.args
         and not node.keywords
@@ -3147,7 +3167,7 @@ def classify(
         return "safe_literal"
 
     try:
-        tree = ast.parse(source)
+        tree = _parsed(source)
     except SyntaxError:
         # Source isn't valid Python — could be a .py file with macros, a
         # partial snippet, or a stale parse. Iron rule: fall through.
@@ -3376,7 +3396,7 @@ def classify(
     # be ``.hexdigest()`` whose qualname is None; the weak-hash call is
     # nested inside). Walk every covering Call.
     if rule_id == "INSECURE_CRYPTO":
-        for node in ast.walk(tree):
+        for node in _nodes(tree):
             if not isinstance(node, ast.Call):
                 continue
             start = getattr(node, "lineno", None)
@@ -3887,7 +3907,7 @@ def _weak_hash_is_identity_usage(source: str, line_idx: int) -> bool:
     identity target) stays flagged too. (audit MAJOR #8)
     """
     try:
-        tree = ast.parse(source)
+        tree = _parsed(source)
     except SyntaxError:
         return False
     line = line_idx + 1
@@ -3895,7 +3915,7 @@ def _weak_hash_is_identity_usage(source: str, line_idx: int) -> bool:
     # The matched line must be covered by a weak-hash call, else nothing to do.
     covering_calls = [
         n
-        for n in ast.walk(tree)
+        for n in _nodes(tree)
         if isinstance(n, ast.Call)
         and _node_qualname(n.func) in _WEAK_HASH_FQNAMES
         and getattr(n, "lineno", None) is not None
@@ -3940,7 +3960,7 @@ def _weak_hash_is_identity_usage(source: str, line_idx: int) -> bool:
 
     # (3) weak-hash call directly assigned to an identity name — AST shapes the
     #     line regex misses (AnnAssign / AugAssign / NamedExpr / tuple-unpack).
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         qual = _node_qualname(node.func)
@@ -3950,7 +3970,7 @@ def _weak_hash_is_identity_usage(source: str, line_idx: int) -> bool:
         end = getattr(node, "end_lineno", None)
         if start is None or end is None or not (start <= line <= end):
             continue
-        for parent in ast.walk(tree):
+        for parent in _nodes(tree):
             for _field, value in ast.iter_fields(parent):
                 children = value if isinstance(value, list) else [value]
                 for child in children:
@@ -3983,7 +4003,7 @@ def _weak_hash_is_identity_usage(source: str, line_idx: int) -> bool:
     #         ).hexdigest()[:8]
     #     The security-sensitive-target override is preserved (a multi-line
     #     ``password_digest = hashlib.sha1(...)[:8]`` stays VISIBLE).
-    for stmt in ast.walk(tree):
+    for stmt in _nodes(tree):
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             continue
         value = stmt.value
@@ -4027,7 +4047,7 @@ def _line_is_safe_internal_assignment(tree: ast.AST, line: int, line_text: str) 
     the actual code is a sanitiser call. The matcher should not flag
     these — they are the OPPOSITE of a SSRF surface (sanitisation step).
     """
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Assign):
             continue
         if getattr(node, "lineno", None) != line:
@@ -4087,7 +4107,7 @@ def _deepest_enclosing_function(tree: ast.AST, line: int) -> ast.FunctionDef | a
     """
     enclosing: ast.FunctionDef | ast.AsyncFunctionDef | None = None
     best_span: float = float("inf")
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         start = getattr(node, "lineno", None)
@@ -4166,7 +4186,7 @@ def _is_ruamel_yaml_safe_load(tree: ast.AST, source: str, line: int) -> bool:
     """
     # 1. Find the Call on the matched line: <recv>.load(...).
     receiver_name: str | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         start = getattr(node, "lineno", None)
@@ -4217,7 +4237,7 @@ def _is_ruamel_yaml_safe_load(tree: ast.AST, source: str, line: int) -> bool:
             return False
         return id(assign_node) in module_body_ids
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         if not _assign_in_scope(node):
@@ -4288,7 +4308,7 @@ def _classdef_subclasses_safe_loader(tree: ast.AST, class_name: str, _depth: int
     against cycles / pathological inheritance graphs."""
     if _depth > 10:
         return False
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not (isinstance(node, ast.ClassDef) and node.name == class_name):
             continue
         for base in node.bases:
@@ -4313,7 +4333,7 @@ def _yaml_load_uses_safe_loader_subclass(tree: ast.AST, line: int) -> bool:
     (or its subclass) — including ``yaml.Loader`` / ``FullLoader`` /
     ``UnsafeLoader``, or an unresolved name — keeps the finding visible.
     """
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.Call):
             continue
         start = getattr(node, "lineno", None)
@@ -4379,7 +4399,7 @@ def _is_self_credentials_path(tree: ast.AST, line: int, match: str) -> bool:
         pass
 
     # Walk the assignment on this line.
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         n_line = getattr(node, "lineno", None)
@@ -4393,7 +4413,7 @@ def _is_self_credentials_path(tree: ast.AST, line: int, match: str) -> bool:
     # Also handle the case where the line is not an assignment but a
     # bare expression / function call argument that ends in a Path
     # chain (rare in practice).
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, ast.BinOp):
             continue
         n_line = getattr(node, "lineno", None)
@@ -4498,7 +4518,7 @@ def _match_inside_module_data_literal(tree: ast.AST, line: int, source: str, mat
     # `match` in its `.value`. Strings inside containers may span one
     # or many lines; we accept any covering Constant.
     target_const: ast.Constant | None = None
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
             continue
         start = getattr(node, "lineno", None)
@@ -4682,7 +4702,7 @@ def _module_container_name_flows_to_sink(tree: ast.AST, target: ast.AST) -> bool
                     return True
         return False
 
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         # (a) NAME (or an expression containing it) is an argument to a sink.
         if isinstance(node, ast.Call) and _node_qualname(node.func) in sinks and _name_in_call_args(node):
             return True
@@ -4764,7 +4784,7 @@ def _is_synthetic_secret_construction(tree: ast.AST, line: int, source: str) -> 
     reference disqualifies (real secrets read from env or config
     would have a Name/Attribute node somewhere in the RHS).
     """
-    for node in ast.walk(tree):
+    for node in _nodes(tree):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
             continue
         if getattr(node, "lineno", None) != line:
